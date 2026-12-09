@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/VSModToolkit.CLI/VSModToolkit.CLI.csproj" />
+    <Project Path="src/VSModToolkit.Core/VSModToolkit.Core.csproj" />
+    <Project Path="src/VSModToolkit.MCP/VSModToolkit.MCP.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/VSModToolkit.Tests/VSModToolkit.Tests.csproj" />
+  </Folder>
+</Solution>
