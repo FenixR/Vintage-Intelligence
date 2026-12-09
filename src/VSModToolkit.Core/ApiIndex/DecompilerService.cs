@@ -21,7 +21,18 @@ public sealed class DecompilerService
             throw new InvalidOperationException("fullTypeName must not be empty.");
         }
 
-        var assemblyPath = assemblyPathOverride ?? FindAssemblyContainingType(profile, fullTypeName.Trim());
+        string? assemblyPath = assemblyPathOverride;
+        string canonicalName = fullTypeName.Trim();
+        if (assemblyPath is null)
+        {
+            var found = FindAssemblyContainingType(profile, canonicalName);
+            if (found is not null)
+            {
+                assemblyPath = found.Value.AssemblyPath;
+                canonicalName = found.Value.CanonicalFullTypeName;
+            }
+        }
+
         if (assemblyPath is null || !File.Exists(assemblyPath))
         {
             throw new FileNotFoundException(
@@ -47,7 +58,7 @@ public sealed class DecompilerService
 
         using var peFile = new PEFile(assemblyPath);
         var decompiler = new CSharpDecompiler(peFile, resolver, settings);
-        var resolvedFullName = new FullTypeName(fullTypeName.Trim());
+        var resolvedFullName = new FullTypeName(canonicalName);
 
         if (string.IsNullOrWhiteSpace(memberName))
         {
@@ -73,8 +84,9 @@ public sealed class DecompilerService
         return decompiler.DecompileAsString(matchingHandles);
     }
 
-    private static string? FindAssemblyContainingType(VsInstallProfile profile, string fullTypeName)
+    private static (string AssemblyPath, string CanonicalFullTypeName)? FindAssemblyContainingType(VsInstallProfile profile, string typeOrFullName)
     {
+        (string AssemblyPath, string CanonicalFullTypeName)? shortMatch = null;
         foreach (var dllPath in ApiIndexService.GetCoreAssemblyPaths(profile))
         {
             try
@@ -86,17 +98,19 @@ public sealed class DecompilerService
                 foreach (var tdh in mr.TypeDefinitions)
                 {
                     var td = mr.GetTypeDefinition(tdh);
-                    var ns = mr.GetString(td.Namespace);
-                    var name = mr.GetString(td.Name);
-                    var full = string.IsNullOrEmpty(ns) ? name : $"{ns}.{name}";
-                    if (string.Equals(full, fullTypeName, StringComparison.OrdinalIgnoreCase))
+                    var (_, full, _) = ApiIndexService.BuildFullTypeName(mr, td);
+                    if (string.Equals(full, typeOrFullName, StringComparison.OrdinalIgnoreCase))
                     {
-                        return dllPath;
+                        return (dllPath, full);
+                    }
+                    if (shortMatch is null && string.Equals(mr.GetString(td.Name), typeOrFullName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        shortMatch = (dllPath, full);
                     }
                 }
             }
             catch { }
         }
-        return null;
+        return shortMatch;
     }
 }

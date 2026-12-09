@@ -136,20 +136,20 @@ public sealed class InstallRegistryTests : IDisposable
     }
 
     [Fact]
-    public void RegisterInstall_LivePre123Install_WhenPresent_DetectsNet10And123Pre3()
+    public void RegisterInstall_LiveInstallFromEnv_WhenPresent_DetectsTfmAndVersion()
     {
-        const string livePath = @"L:\Vintage Story\VintagestoryPre1.23.0";
-        if (!File.Exists(Path.Combine(livePath, "VintagestoryAPI.dll")))
+        var livePath = Environment.GetEnvironmentVariable("VINTAGE_STORY");
+        if (string.IsNullOrWhiteSpace(livePath) || !File.Exists(Path.Combine(livePath, "VintagestoryAPI.dll")))
         {
-            return; // Graceful skip on machines without local install
+            return; // Graceful skip when VINTAGE_STORY env var is unset
         }
 
         var home = Path.Combine(_tempRoot, "home_live");
         var svc = new InstallRegistryService(new ToolkitPaths(home));
         var profile = svc.RegisterInstall(livePath);
 
-        Assert.Equal("1.23.0-pre.3", profile.VersionId);
-        Assert.Equal("net10.0", profile.Tfm);
-        Assert.StartsWith("1.23", profile.ApiFileVersion);
+        Assert.False(string.IsNullOrWhiteSpace(profile.VersionId));
+        Assert.NotEqual("unknown", profile.Tfm);
+        Assert.False(string.IsNullOrWhiteSpace(profile.ApiFileVersion));
     }
 }

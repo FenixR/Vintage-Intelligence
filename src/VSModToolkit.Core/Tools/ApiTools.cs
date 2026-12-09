@@ -49,6 +49,8 @@ public sealed class ApiTools
                 var sbZero = new StringBuilder();
                 sbZero.AppendLine($"[Version: {res.VersionId} | Total: 0 | Returned: 0]");
                 sbZero.AppendLine($"No API types matched query='{query ?? "*"}', assembly='{assemblyName ?? "*"}', baseType='{baseType ?? "*"}', kind='{kind ?? "*"}'.");
+                if (res.Suggestions.Count > 0)
+                    sbZero.AppendLine($"Did you mean: {string.Join(", ", res.Suggestions)}");
                 if (res.AvailableAssemblies.Count > 0)
                     sbZero.AppendLine($"Available assemblies: {string.Join(", ", res.AvailableAssemblies)}");
                 return sbZero.ToString().TrimEnd();
@@ -91,8 +93,9 @@ public sealed class ApiTools
         try
         {
             var profile = _registry.ResolveInstall(version);
-            var asmPath = _apiIndex.FindAssemblyPathForType(profile, fullTypeName);
-            var code = _decompiler.DecompileType(profile, fullTypeName, memberName, asmPath);
+            var location = _apiIndex.FindTypeLocation(profile, fullTypeName);
+            var canonicalName = location?.CanonicalFullTypeName ?? fullTypeName;
+            var code = _decompiler.DecompileType(profile, canonicalName, memberName, location?.AssemblyPath);
 
             var lines = code.Replace("\r\n", "\n").Split('\n');
             var totalLines = lines.Length;
@@ -100,7 +103,7 @@ public sealed class ApiTools
             var e = Math.Clamp(endLine ?? Math.Min(totalLines, s + 249), s, Math.Max(1, totalLines));
             var sliced = string.Join('\n', lines.Skip(s - 1).Take(e - s + 1));
 
-            return $"// {fullTypeName}{(memberName is null ? "" : "." + memberName)} ({profile.VersionId} | lines {s}-{e} of {totalLines})\n{sliced}";
+            return $"// {canonicalName}{(memberName is null ? "" : "." + memberName)} ({profile.VersionId} | lines {s}-{e} of {totalLines})\n{sliced}";
         }
         catch (Exception ex)
         {

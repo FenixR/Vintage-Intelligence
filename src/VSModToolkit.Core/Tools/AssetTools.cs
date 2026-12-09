@@ -49,6 +49,8 @@ public sealed class AssetTools
             {
                 sb.AppendLine($"[Version: {res.VersionId} | Total: 0 | Returned: 0]");
                 sb.AppendLine($"No assets matched query='{query ?? "*"}', domain='{domain ?? "*"}', category='{category ?? "*"}', sourceModId='{sourceModId ?? "*"}'.");
+                if (res.Suggestions.Count > 0)
+                    sb.AppendLine($"Did you mean: {string.Join(", ", res.Suggestions)}");
                 if (res.AvailableDomains.Count > 0)
                     sb.AppendLine($"Available domains: {string.Join(", ", res.AvailableDomains)}");
                 if (res.AvailableCategories.Count > 0)

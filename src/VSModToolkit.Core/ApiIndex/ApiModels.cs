@@ -23,4 +23,5 @@ public sealed record ApiSearchResult(
     string VersionId,
     int TotalMatches,
     IReadOnlyList<ApiTypeSummary> Items,
-    IReadOnlyList<string> AvailableAssemblies);
+    IReadOnlyList<string> AvailableAssemblies,
+    IReadOnlyList<string> Suggestions);
