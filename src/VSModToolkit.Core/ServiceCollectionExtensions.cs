@@ -3,6 +3,7 @@ using VSModToolkit.Core.ApiIndex;
 using VSModToolkit.Core.Assets;
 using VSModToolkit.Core.InstallRegistry;
 using VSModToolkit.Core.Scaffolding;
+using VSModToolkit.Core.Validation;
 
 namespace VSModToolkit.Core;
 
@@ -18,6 +19,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<ApiIndexService>();
         services.AddSingleton<DecompilerService>();
         services.AddSingleton<ModScaffolderService>();
+        services.AddSingleton<ModValidatorService>();
         return services;
     }
 }
