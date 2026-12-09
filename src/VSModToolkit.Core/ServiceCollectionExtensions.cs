@@ -2,6 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 using VSModToolkit.Core.ApiIndex;
 using VSModToolkit.Core.Assets;
 using VSModToolkit.Core.InstallRegistry;
+using VSModToolkit.Core.Patches;
 using VSModToolkit.Core.Scaffolding;
 using VSModToolkit.Core.Validation;
 
@@ -20,6 +21,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<DecompilerService>();
         services.AddSingleton<ModScaffolderService>();
         services.AddSingleton<ModValidatorService>();
+        services.AddSingleton<JsonPatchSimulatorService>();
         return services;
     }
 }
