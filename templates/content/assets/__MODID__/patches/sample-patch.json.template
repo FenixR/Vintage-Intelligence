@@ -1,0 +1,10 @@
+[
+  {
+    "op": "add",
+    "path": "/attributes/__MODID__Example",
+    "value": true,
+    "file": "game:itemtypes/resource/stone.json",
+    "side": "Server",
+    "enabled": false
+  }
+]
