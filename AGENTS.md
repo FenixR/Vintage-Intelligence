@@ -8,9 +8,10 @@
   - `src/VSModToolkit.CLI/` — Reflection-driven CLI (`vsmod`) that auto-mirrors every `[McpServerTool]` in `Core`. Never add manual per-tool wiring in `CLI`.
   - `tests/VSModToolkit.Tests/` — `xUnit` + `FsCheck.Xunit` tests (`scripts/test.ps1`). Set `$env:VINTAGE_STORY` to a local VS folder to include live integration tests.
   - `scripts/` — `build.ps1`, `test.ps1`, `publish.ps1`, `setup.ps1`.
+  - `templates/` — Embedded Tier 1–6 mod scaffolds (`theme`, `content`, `code` targeting `net10.0`).
   - `docs/superpowers/` — Approved design specs (`specs/`) and milestone plans (`plans/`).
 
-## Implemented MCP / CLI Tools (Milestone 1)
+## Implemented MCP / CLI Tools (Milestones 1–2)
 
 | Tool | Purpose |
 | :--- | :--- |
@@ -20,6 +21,9 @@
 | `vs_read_asset` | Read vanilla or `.zip` mod asset by `domain:path` with optional relaxed-JSON normalization and line slicing. |
 | `vs_search_api` | Search `PEReader`-indexed C# types (including nested `Outer+Inner`), `VintagestoryAPI.xml` docs, and 1.23 `$type` definitions. |
 | `vs_decompile_type` | Decompile any vanilla/mod C# type or member via `ICSharpCode.Decompiler` (supports short & case-insensitive type names). |
+| `vs_scaffold_mod` | Scaffold Tier 1–6 mods (`theme`, `content`, `code` `.NET 10`, optional `0Harmony`) with `ModInfo.IsValidModID` validation and `<Private>false</Private>` refs. |
+| `vs_validate_mod` | Offline static & 1.23 CIL validator: `modinfo.json`, relaxed JSON (`BR-02`), `*byType` reachability (`BR-06`), variant explosion, 1.23 entity multiply & `$type`, missing asset refs, `dotnet build`, and 1.23 CIL side-isolation (`BR-05`). |
+| `vs_simulate_patches` | Dry-run VS-extended `JsonPatch` (`add`, `addmerge`, `addeach`, `remove`, `replace`, `copy`, `move`, wildcard `file`, `dependsOn`, `condition`, `compatibility/` remapping) with modpack load-order collision attribution and diffs. |
 
 ## Hard Project Rules
 1. **Relaxed JSON only for Vintage Story assets:** Vanilla VS `.json` files contain unquoted property names, `//` comments, and trailing commas. Always parse VS JSON via `VSModToolkit.Core.Assets.RelaxedJsonParser` (`Newtonsoft.Json`), never `System.Text.Json`.
