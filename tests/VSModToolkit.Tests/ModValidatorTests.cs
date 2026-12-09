@@ -1,0 +1,430 @@
+using System.Diagnostics;
+using System.IO.Compression;
+using FsCheck;
+using FsCheck.Xunit;
+using VSModToolkit.Core.ApiIndex;
+using VSModToolkit.Core.Assets;
+using VSModToolkit.Core.InstallRegistry;
+using VSModToolkit.Core.Scaffolding;
+using VSModToolkit.Core.Validation;
+using Xunit;
+
+namespace VSModToolkit.Tests;
+
+public sealed class ModValidatorTests : IDisposable
+{
+    private readonly string _tempRoot;
+    private readonly string _homeDir;
+    private readonly InstallRegistryService _registry;
+    private readonly AssetIndexService _assetIndex;
+    private readonly ApiIndexService _apiIndex;
+    private readonly ModValidatorService _validator;
+
+    public ModValidatorTests()
+    {
+        _tempRoot = Path.Combine(Path.GetTempPath(), "vsmodtoolkit_val_" + Guid.NewGuid().ToString("N"));
+        _homeDir = Path.Combine(_tempRoot, "home");
+        Directory.CreateDirectory(_tempRoot);
+        Directory.CreateDirectory(_homeDir);
+
+        _registry = new InstallRegistryService(new ToolkitPaths(_homeDir));
+        _assetIndex = new AssetIndexService(_registry);
+        _apiIndex = new ApiIndexService(_registry);
+        _validator = new ModValidatorService(_registry, _assetIndex, _apiIndex);
+    }
+
+    public void Dispose()
+    {
+        try { if (Directory.Exists(_tempRoot)) Directory.Delete(_tempRoot, recursive: true); } catch { }
+    }
+
+    [Property(MaxTest = 60)]
+    public bool WildcardSubsume_GlobalStarAlwaysSubsumesAnyPattern(NonEmptyString pattern)
+    {
+        var p = pattern.Get.Replace('\0', 'a');
+        return WildcardReachabilityAnalyzer.DoesPatternSubsume("*", p)
+            && WildcardReachabilityAnalyzer.DoesPatternSubsume(p, p);
+    }
+
+    [Fact]
+    public void WildcardSubsume_DistinguishesTrueShadowingFromDisjointPatterns()
+    {
+        Assert.True(WildcardReachabilityAnalyzer.DoesPatternSubsume("*", "*-copper"));
+        Assert.True(WildcardReachabilityAnalyzer.DoesPatternSubsume("rock-*", "rock-granite"));
+        Assert.True(WildcardReachabilityAnalyzer.DoesPatternSubsume("rock-*", "rock-granite-*"));
+        Assert.True(WildcardReachabilityAnalyzer.DoesPatternSubsume("*-*", "rock-granite-cobble"));
+        Assert.False(WildcardReachabilityAnalyzer.DoesPatternSubsume("rock-granite", "rock-*"));
+        Assert.False(WildcardReachabilityAnalyzer.DoesPatternSubsume("*-copper", "pickaxe-*"));
+        Assert.False(WildcardReachabilityAnalyzer.DoesPatternSubsume("*copper*", "*"));
+    }
+
+    [Fact]
+    public void Validate_ScaffoldedMods_PassWithZeroErrors()
+    {
+        var scaffolder = new ModScaffolderService();
+        foreach (var (id, type, side) in new[] { ("oktheme", "theme", "Universal"), ("okcontent", "content", "Universal"), ("okcode", "code", "Server") })
+        {
+            var dir = Path.Combine(_tempRoot, id);
+            scaffolder.Scaffold(new ScaffoldRequest(dir, id, id, TemplateType: type, Side: side));
+            var report = _validator.ValidateMod(dir, buildCode: false);
+            Assert.True(report.IsValid, $"Expected valid mod '{id}', got errors: {string.Join("; ", report.Diagnostics.Where(d => d.Severity == ValidationSeverity.Error).Select(d => $"{d.RuleId}: {d.Message}"))}");
+        }
+    }
+
+    [Fact]
+    public void Validate_InvalidModInfoAndJsonSyntax_ReportsExactRules()
+    {
+        var dir = Path.Combine(_tempRoot, "bad_mod");
+        Directory.CreateDirectory(Path.Combine(dir, "assets", "badmod", "blocktypes"));
+        Directory.CreateDirectory(Path.Combine(dir, "obj"));
+
+        // Invalid modid + invalid semver
+        File.WriteAllText(Path.Combine(dir, "modinfo.json"), """
+        {
+          "type": "Content",
+          "modid": "Bad-Mod_1",
+          "name": "Bad Mod",
+          "version": "not-a-semver",
+          "dependencies": { "game": "bad.ver" }
+        }
+        """);
+
+        // Valid relaxed JSON (unquoted keys, comments, trailing comma) should PASS
+        File.WriteAllText(Path.Combine(dir, "assets", "badmod", "blocktypes", "relaxed.json"), """
+        {
+          // comment allowed
+          code: "relaxedblock",
+          creativeinventory: { general: ["*"], },
+        }
+        """);
+
+        // Invalid JSON with trailing brace should FAIL
+        File.WriteAllText(Path.Combine(dir, "assets", "badmod", "blocktypes", "broken.json"), """
+        { "code": "broken" }}
+        """);
+
+        // Broken JSON inside obj/ MUST be ignored
+        File.WriteAllText(Path.Combine(dir, "obj", "project.assets.json"), "{ invalid");
+
+        var report = _validator.ValidateMod(dir, version: "unregistered-version", buildCode: false);
+        Assert.False(report.IsValid);
+        Assert.Contains(report.Diagnostics, d => d.RuleId == "MODINFO-INVALID-ID" && d.Severity == ValidationSeverity.Error);
+        Assert.Contains(report.Diagnostics, d => d.RuleId == "MODINFO-SEMVER");
+        Assert.Contains(report.Diagnostics, d => d.RuleId == "JSON-SYNTAX" && d.FilePath.Contains("broken.json"));
+        Assert.DoesNotContain(report.Diagnostics, d => d.FilePath.Contains("relaxed.json") && d.RuleId == "JSON-SYNTAX");
+        Assert.DoesNotContain(report.Diagnostics, d => d.FilePath.Contains("project.assets.json"));
+        Assert.Contains(report.Diagnostics, d => d.RuleId == "INSTALL-UNREGISTERED" && d.Severity == ValidationSeverity.Info);
+    }
+
+    [Fact]
+    public void Validate_ByTypeReachabilityAndVariantExplosion_DetectsBoth()
+    {
+        var dir = Path.Combine(_tempRoot, "bytype_mod");
+        Directory.CreateDirectory(Path.Combine(dir, "assets", "bytypemod", "blocktypes"));
+        File.WriteAllText(Path.Combine(dir, "modinfo.json"), """
+        { "type": "Content", "modid": "bytypemod", "name": "ByType Mod", "version": "1.0.0" }
+        """);
+
+        File.WriteAllText(Path.Combine(dir, "assets", "bytypemod", "blocktypes", "shadowed.json"), """
+        {
+          code: "testrock",
+          variantgroups: [
+            { code: "a", states: ["1","2","3","4","5","6","7","8","9","10","11","12","13","14","15","16","17","18","19","20"] },
+            { code: "b", states: ["1","2","3","4","5","6","7","8","9","10","11","12","13","14","15","16","17","18","19","20"] },
+            { code: "c", states: ["1","2","3","4","5","6","7","8","9","10","11","12","13","14","15","16","17","18","19","20","21","22","23","24","25","26"] }
+          ],
+          resistanceByType: {
+            "*": 1.0,
+            "*-copper": 5.0
+          },
+          texturesByType: {
+            "rock-granite": { all: { base: "bytypemod:block/ok" } },
+            "rock-*": { all: { base: "bytypemod:block/ok" } },
+            "*": { all: { base: "bytypemod:block/ok" } }
+          }
+        }
+        """);
+
+        var report = _validator.ValidateMod(dir, buildCode: false);
+        Assert.Contains(report.Diagnostics, d => d.RuleId == "UNREACHABLE-BYTYPE-BRANCH" && d.Message.Contains("*-copper"));
+        Assert.DoesNotContain(report.Diagnostics, d => d.RuleId == "UNREACHABLE-BYTYPE-BRANCH" && d.Message.Contains("texturesByType"));
+        Assert.Contains(report.Diagnostics, d => d.RuleId == "VARIANT-EXPLOSION" && d.Severity == ValidationSeverity.Warning);
+    }
+
+    [Fact]
+    public void Validate_EntityMultiplyDomainAndMissingAssetRefs_ReportsWithHelpfulHints()
+    {
+        var dir = Path.Combine(_tempRoot, "refs_mod");
+        Directory.CreateDirectory(Path.Combine(dir, "assets", "refsmod", "entities"));
+        Directory.CreateDirectory(Path.Combine(dir, "assets", "refsmod", "blocktypes"));
+        Directory.CreateDirectory(Path.Combine(dir, "assets", "refsmod", "textures", "block"));
+        File.WriteAllText(Path.Combine(dir, "modinfo.json"), """
+        { "type": "Content", "modid": "refsmod", "name": "Refs Mod", "version": "1.0.0" }
+        """);
+        File.WriteAllBytes(Path.Combine(dir, "assets", "refsmod", "textures", "block", "custom.png"), [1, 2, 3]);
+
+        File.WriteAllText(Path.Combine(dir, "assets", "refsmod", "entities", "critter.json"), """
+        {
+          code: "critter",
+          server: {
+            behaviors: [
+              {
+                code: "multiply",
+                requiresNearbyEntityCodes: ["pig-male", "game:pig-female"],
+                spawnEntityCode: "pig-piglet"
+              }
+            ]
+          }
+        }
+        """);
+
+        File.WriteAllText(Path.Combine(dir, "assets", "refsmod", "blocktypes", "myblock.json"), """
+        {
+          code: "myblock",
+          textures: {
+            side: { base: "block/custom" },
+            top: { base: "refsmod:block/{variant}" },
+            bottom: { base: "refsmod:block/missingtex" }
+          }
+        }
+        """);
+
+        var report = _validator.ValidateMod(dir, buildCode: false);
+        Assert.Contains(report.Diagnostics, d => d.RuleId == "1.23-ENTITY-MULTIPLY-DOMAIN" && d.Message.Contains("pig-male"));
+        Assert.Contains(report.Diagnostics, d => d.RuleId == "1.23-ENTITY-MULTIPLY-DOMAIN" && d.Message.Contains("pig-piglet"));
+        Assert.Contains(report.Diagnostics, d => d.RuleId == "MISSING-ASSET-REF" && d.Message.Contains("block/custom") && (d.Suggestion?.Contains("refsmod:") ?? false));
+        Assert.Contains(report.Diagnostics, d => d.RuleId == "MISSING-ASSET-REF" && d.Message.Contains("missingtex"));
+        Assert.DoesNotContain(report.Diagnostics, d => d.RuleId == "MISSING-ASSET-REF" && d.Message.Contains("{variant}"));
+    }
+
+    [Fact]
+    public void Validate_ZipArchive_DetectsBundledGameDllAndValidatesAssets()
+    {
+        var zipPath = Path.Combine(_tempRoot, "packaged.zip");
+        using (var zip = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+        {
+            WriteZipEntry(zip, "modinfo.json", """{ "type": "Code", "modid": "zipmod", "name": "Zip Mod", "version": "1.0.0" }""");
+            WriteZipEntry(zip, "VintagestoryAPI.dll", "fake");
+            WriteZipEntry(zip, "assets/zipmod/blocktypes/b.json", """{ "code": "b", "dropsByType": { "*": [], "b-1": [] } }""");
+        }
+
+        var report = _validator.ValidateMod(zipPath, buildCode: false);
+        Assert.Contains(report.Diagnostics, d => d.RuleId == "PACKAGED-GAME-DLL" && d.Severity == ValidationSeverity.Warning);
+        Assert.Contains(report.Diagnostics, d => d.RuleId == "UNREACHABLE-BYTYPE-BRANCH");
+    }
+
+    [Fact]
+    public void Validate_CilSideIsolation_CatchesServerAndUniversalViolationsWithoutFalsePositives()
+    {
+        var stubDll = CompileStubVsAssembly(Path.Combine(_tempRoot, "stubs"));
+
+        // 1. Server mod touching Vintagestory.API.Client -> VIOLATION
+        var serverModDir = CompileModAssembly(
+            Path.Combine(_tempRoot, "srv_bad"),
+            stubDll,
+            "srvbad",
+            "Server",
+            """
+            using Vintagestory.API.Common;
+            using Vintagestory.API.Client;
+            public class SrvBadMod : ModSystem
+            {
+                public void Touch(ICoreClientAPI c) => c.ShowChat();
+            }
+            """);
+        var srvReport = _validator.ValidateMod(serverModDir, buildCode: false);
+        Assert.Contains(srvReport.Diagnostics, d => d.RuleId == "1.23-SIDE-VIOLATION" && d.Severity == ValidationSeverity.Error);
+
+        // 2. Universal mod with StartServerSide -> private helper -> Cairo.Context -> VIOLATION
+        var uniTransitiveDir = CompileModAssembly(
+            Path.Combine(_tempRoot, "uni_trans"),
+            stubDll,
+            "unitrans",
+            "Universal",
+            """
+            using Vintagestory.API.Common;
+            using Vintagestory.API.Server;
+            public class UniTransMod : ModSystem
+            {
+                public override void StartServerSide(ICoreServerAPI api) => Helper();
+                private void Helper() { var ctx = new Cairo.Context(); ctx.Paint(); }
+            }
+            """);
+        var transReport = _validator.ValidateMod(uniTransitiveDir, buildCode: false);
+        Assert.Contains(transReport.Diagnostics, d => d.RuleId == "1.23-SIDE-VIOLATION" && d.Message.Contains("Cairo.Context"));
+
+        // 3. Universal mod referencing GuiDialog directly inside Start(ICoreAPI) -> VIOLATION
+        var uniStartDir = CompileModAssembly(
+            Path.Combine(_tempRoot, "uni_start"),
+            stubDll,
+            "unistart",
+            "Universal",
+            """
+            using Vintagestory.API.Common;
+            using Vintagestory.API.Client;
+            public class UniStartMod : ModSystem
+            {
+                public override void Start(ICoreAPI api)
+                {
+                    if (api.Side == EnumAppSide.Client)
+                    {
+                        var d = new GuiDialog();
+                        d.TryOpen();
+                    }
+                }
+            }
+            """);
+        var startReport = _validator.ValidateMod(uniStartDir, buildCode: false);
+        Assert.Contains(startReport.Diagnostics, d => d.RuleId == "1.23-SIDE-VIOLATION" && d.Message.Contains("GuiDialog"));
+
+        // 4. Clean Universal mod isolating ICoreClientAPI + GuiDialog + Cairo inside StartClientSide -> ZERO VIOLATIONS
+        var uniCleanDir = CompileModAssembly(
+            Path.Combine(_tempRoot, "uni_clean"),
+            stubDll,
+            "uniclean",
+            "Universal",
+            """
+            using Vintagestory.API.Common;
+            using Vintagestory.API.Client;
+            using Vintagestory.API.Server;
+            public class UniCleanMod : ModSystem
+            {
+                public override void Start(ICoreAPI api) { }
+                public override void StartServerSide(ICoreServerAPI api) { }
+                public override void StartClientSide(ICoreClientAPI api)
+                {
+                    api.ShowChat();
+                    var d = new MyDialog();
+                    d.Render();
+                }
+            }
+            public class MyDialog : GuiDialog
+            {
+                public void Render() { var c = new Cairo.Context(); c.Paint(); }
+            }
+            """);
+        var cleanReport = _validator.ValidateMod(uniCleanDir, buildCode: false);
+        Assert.DoesNotContain(cleanReport.Diagnostics, d => d.RuleId == "1.23-SIDE-VIOLATION");
+        Assert.True(cleanReport.IsValid, string.Join("; ", cleanReport.Diagnostics.Select(d => $"{d.RuleId}: {d.Message}")));
+    }
+
+    [Fact]
+    public void Validate_Live123DollarType_ValidatesAgainstIndexedApi()
+    {
+        var vsPath = Environment.GetEnvironmentVariable("VINTAGE_STORY");
+        if (string.IsNullOrWhiteSpace(vsPath) || !File.Exists(Path.Combine(vsPath, "VintagestoryAPI.dll")))
+        {
+            return;
+        }
+
+        _registry.RegisterInstall(vsPath, "live", setAsDefault: true);
+
+        var dir = Path.Combine(_tempRoot, "ability_mod");
+        Directory.CreateDirectory(Path.Combine(dir, "assets", "abmod", "abilities"));
+        File.WriteAllText(Path.Combine(dir, "modinfo.json"), """
+        { "type": "Content", "modid": "abmod", "name": "Ab Mod", "version": "1.0.0" }
+        """);
+        File.WriteAllText(Path.Combine(dir, "assets", "abmod", "abilities", "test.json"), """
+        {
+          "$type": "AbilityAsset",
+          "Id": "test",
+          "Action": { "$type": "ConeActionDefinitonTypo" }
+        }
+        """);
+
+        var report = _validator.ValidateMod(dir, version: "live", buildCode: false);
+        Assert.Contains(report.Diagnostics, d => d.RuleId == "1.23-INVALID-DOLLAR-TYPE" && d.Message.Contains("ConeActionDefinitonTypo"));
+        Assert.DoesNotContain(report.Diagnostics, d => d.RuleId == "1.23-INVALID-DOLLAR-TYPE" && d.Message.Contains("AbilityAsset"));
+    }
+
+    private static string CompileStubVsAssembly(string dir)
+    {
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir, "VsStubs.csproj"), """
+        <Project Sdk="Microsoft.NET.Sdk">
+          <PropertyGroup>
+            <TargetFramework>net10.0</TargetFramework>
+            <ImplicitUsings>enable</ImplicitUsings>
+          </PropertyGroup>
+        </Project>
+        """);
+        File.WriteAllText(Path.Combine(dir, "Stubs.cs"), """
+        namespace Vintagestory.API.Common
+        {
+            public enum EnumAppSide { Server = 1, Client = 2, Universal = 3 }
+            public interface ICoreAPI { EnumAppSide Side { get; } }
+            public abstract class ModSystem
+            {
+                public virtual void Start(ICoreAPI api) { }
+                public virtual void StartServerSide(Vintagestory.API.Server.ICoreServerAPI api) { }
+                public virtual void StartClientSide(Vintagestory.API.Client.ICoreClientAPI api) { }
+            }
+        }
+        namespace Vintagestory.API.Server
+        {
+            public interface ICoreServerAPI : Vintagestory.API.Common.ICoreAPI { }
+        }
+        namespace Vintagestory.API.Client
+        {
+            public interface ICoreClientAPI : Vintagestory.API.Common.ICoreAPI { void ShowChat(); }
+            public class GuiDialog { public void TryOpen() { } }
+        }
+        namespace Cairo
+        {
+            public class Context { public void Paint() { } }
+        }
+        """);
+
+        var outDir = Path.Combine(dir, "out");
+        RunDotnetBuild(Path.Combine(dir, "VsStubs.csproj"), outDir);
+        return Path.Combine(outDir, "VsStubs.dll");
+    }
+
+    private static string CompileModAssembly(string dir, string stubDll, string modId, string side, string sourceCode)
+    {
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir, "modinfo.json"),
+            $$"""{ "type": "Code", "modid": "{{modId}}", "name": "{{modId}}", "version": "1.0.0", "side": "{{side}}" }""");
+        File.WriteAllText(Path.Combine(dir, $"{modId}.csproj"), $"""
+        <Project Sdk="Microsoft.NET.Sdk">
+          <PropertyGroup>
+            <TargetFramework>net10.0</TargetFramework>
+          </PropertyGroup>
+          <ItemGroup>
+            <Reference Include="VsStubs">
+              <HintPath>{stubDll}</HintPath>
+              <Private>false</Private>
+            </Reference>
+          </ItemGroup>
+        </Project>
+        """);
+        File.WriteAllText(Path.Combine(dir, "Mod.cs"), sourceCode);
+        var buildOut = Path.Combine(dir, "build_out");
+        RunDotnetBuild(Path.Combine(dir, $"{modId}.csproj"), buildOut);
+        File.Copy(Path.Combine(buildOut, $"{modId}.dll"), Path.Combine(dir, $"{modId}.dll"), overwrite: true);
+        Directory.Delete(buildOut, recursive: true);
+        return dir;
+    }
+
+    private static void RunDotnetBuild(string csproj, string outDir)
+    {
+        var psi = new ProcessStartInfo("dotnet", $"build \"{csproj}\" --nologo -c Release -o \"{outDir}\"")
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false
+        };
+        using var proc = Process.Start(psi)!;
+        var stdout = proc.StandardOutput.ReadToEnd();
+        var stderr = proc.StandardError.ReadToEnd();
+        proc.WaitForExit(60_000);
+        Assert.True(proc.ExitCode == 0, $"Build failed for {csproj}:\n{stdout}\n{stderr}");
+    }
+
+    private static void WriteZipEntry(ZipArchive zip, string path, string content)
+    {
+        var entry = zip.CreateEntry(path);
+        using var sw = new StreamWriter(entry.Open());
+        sw.Write(content);
+    }
+}
