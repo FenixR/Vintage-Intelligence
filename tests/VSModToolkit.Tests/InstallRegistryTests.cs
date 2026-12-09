@@ -1,0 +1,155 @@
+using System.Reflection;
+using FsCheck;
+using FsCheck.Xunit;
+using VSModToolkit.Core.InstallRegistry;
+using VSModToolkit.Core.Tools;
+
+namespace VSModToolkit.Tests;
+
+public sealed class InstallRegistryTests : IDisposable
+{
+    private readonly string _tempRoot;
+
+    public InstallRegistryTests()
+    {
+        _tempRoot = Path.Combine(Path.GetTempPath(), "vsmodtoolkit_tests_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(_tempRoot);
+    }
+
+    public void Dispose()
+    {
+        try { if (Directory.Exists(_tempRoot)) Directory.Delete(_tempRoot, recursive: true); } catch { }
+    }
+
+    private string CreateFakeInstall(string name, string versionMarker, string tfm, bool withDataDir = true)
+    {
+        var dir = Path.Combine(_tempRoot, name);
+        Directory.CreateDirectory(dir);
+        Directory.CreateDirectory(Path.Combine(dir, "assets"));
+        File.Copy(typeof(InstallRegistryTests).Assembly.Location, Path.Combine(dir, "VintagestoryAPI.dll"), overwrite: true);
+        File.WriteAllText(Path.Combine(dir, "assets", $"version-{versionMarker}.txt"), versionMarker);
+        File.WriteAllText(
+            Path.Combine(dir, "Vintagestory.runtimeconfig.json"),
+            $$"""
+            {
+              "runtimeOptions": {
+                "tfm": "{{tfm}}"
+              }
+            }
+            """);
+        if (withDataDir)
+        {
+            Directory.CreateDirectory(Path.Combine(dir, "Data", "Mods"));
+        }
+        return dir;
+    }
+
+    [Fact]
+    public void RegisterInstall_MissingApiDll_ThrowsAndPreservesExistingRegistry()
+    {
+        var home = Path.Combine(_tempRoot, "home");
+        var paths = new ToolkitPaths(home);
+        var svc = new InstallRegistryService(paths);
+
+        var validDir = CreateFakeInstall("vs123", "1.23.0-pre.3", "net10.0");
+        var registered = svc.RegisterInstall(validDir);
+        Assert.Equal("1.23.0-pre.3", registered.VersionId);
+
+        var invalidDir = Path.Combine(_tempRoot, "not_vs");
+        Directory.CreateDirectory(invalidDir);
+
+        var ex = Assert.Throws<InvalidOperationException>(() => svc.RegisterInstall(invalidDir));
+        Assert.Contains("VintagestoryAPI.dll", ex.Message, StringComparison.OrdinalIgnoreCase);
+
+        var all = svc.ListInstalls();
+        Assert.Single(all);
+        Assert.Equal("1.23.0-pre.3", all[0].VersionId);
+    }
+
+    [Fact]
+    public void RegisterInstall_DetectsVersionTfmAndSiblingDataMods_AndPersistsAtomically()
+    {
+        var home = Path.Combine(_tempRoot, "home");
+        var paths = new ToolkitPaths(home);
+        var svc = new InstallRegistryService(paths);
+
+        var dir = CreateFakeInstall("vs123", "1.23.0-pre.3", "net10.0", withDataDir: true);
+        var profile = svc.RegisterInstall(dir, alias: "pre123", setAsDefault: true);
+
+        Assert.Equal("1.23.0-pre.3", profile.VersionId);
+        Assert.Equal("pre123", profile.Alias);
+        Assert.Equal("net10.0", profile.Tfm);
+        Assert.Equal(Path.Combine(dir, "Data"), profile.DefaultDataPath);
+        Assert.Contains(Path.Combine(dir, "Data", "Mods"), profile.ModPaths);
+
+        // Reload in fresh service instance to prove disk persistence
+        var reloaded = new InstallRegistryService(paths);
+        var resolved = reloaded.ResolveInstall("pre123");
+        Assert.Equal(profile.GamePath, resolved.GamePath);
+        Assert.Equal("1.23.0-pre.3", reloaded.GetDefaultVersionId());
+    }
+
+    [Fact]
+    public void ResolveInstall_EmptyRegistry_UsesVintageStoryEnvFallbackOrThrowsActionableMessage()
+    {
+        var home = Path.Combine(_tempRoot, "home_empty");
+        var paths = new ToolkitPaths(home);
+        var svcNoEnv = new InstallRegistryService(paths, envLookup: _ => null);
+
+        var ex = Assert.Throws<InvalidOperationException>(() => svcNoEnv.ResolveInstall());
+        Assert.Contains("vs_register_install", ex.Message, StringComparison.OrdinalIgnoreCase);
+
+        var fallbackDir = CreateFakeInstall("vs_env", "1.22.7", "net10.0");
+        var svcWithEnv = new InstallRegistryService(paths, envLookup: key => key == "VINTAGE_STORY" ? fallbackDir : null);
+        var profile = svcWithEnv.ResolveInstall();
+        Assert.Equal("1.22.7", profile.VersionId);
+        Assert.Equal("net10.0", profile.Tfm);
+    }
+
+    [Fact]
+    public void InstallTools_ListAndRegister_ReturnReadableSummaries()
+    {
+        var home = Path.Combine(_tempRoot, "home_tools");
+        var svc = new InstallRegistryService(new ToolkitPaths(home), envLookup: _ => null);
+        var tools = new InstallTools(svc);
+
+        var emptyMsg = tools.ListInstalls();
+        Assert.Contains("vs_register_install", emptyMsg, StringComparison.OrdinalIgnoreCase);
+
+        var dir = CreateFakeInstall("vs123", "1.23.0-pre.3", "net10.0");
+        var regMsg = tools.RegisterInstall(dir, alias: "latest");
+        Assert.Contains("1.23.0-pre.3", regMsg);
+        Assert.Contains("net10.0", regMsg);
+
+        var listMsg = tools.ListInstalls();
+        Assert.Contains("1.23.0-pre.3", listMsg);
+        Assert.Contains("latest", listMsg);
+    }
+
+    [Property(MaxTest = 50)]
+    public bool SanitizeVersionForFilename_NeverContainsInvalidChars(NonEmptyString raw)
+    {
+        var sanitized = ToolkitPaths.SanitizeVersionId(raw.Get);
+        if (string.IsNullOrWhiteSpace(sanitized)) return false;
+        var invalid = Path.GetInvalidFileNameChars();
+        return !sanitized.Any(c => invalid.Contains(c));
+    }
+
+    [Fact]
+    public void RegisterInstall_LivePre123Install_WhenPresent_DetectsNet10And123Pre3()
+    {
+        const string livePath = @"<path-to-Vintagestory>";
+        if (!File.Exists(Path.Combine(livePath, "VintagestoryAPI.dll")))
+        {
+            return; // Graceful skip on machines without local install
+        }
+
+        var home = Path.Combine(_tempRoot, "home_live");
+        var svc = new InstallRegistryService(new ToolkitPaths(home));
+        var profile = svc.RegisterInstall(livePath);
+
+        Assert.Equal("1.23.0-pre.3", profile.VersionId);
+        Assert.Equal("net10.0", profile.Tfm);
+        Assert.StartsWith("1.23", profile.ApiFileVersion);
+    }
+}
