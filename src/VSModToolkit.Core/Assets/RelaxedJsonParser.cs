@@ -27,7 +27,20 @@ public static class RelaxedJsonParser
             DateParseHandling = DateParseHandling.None,
             FloatParseHandling = FloatParseHandling.Double
         };
-        return JToken.Load(reader, LoadSettings);
+        var token = JToken.Load(reader, LoadSettings);
+        while (reader.Read())
+        {
+            if (reader.TokenType != JsonToken.Comment)
+            {
+                throw new JsonReaderException(
+                    $"Unexpected trailing token '{reader.TokenType}' after root JSON value.",
+                    reader.Path,
+                    reader.LineNumber,
+                    reader.LinePosition,
+                    null);
+            }
+        }
+        return token;
     }
 
     public static JsonSyntaxResult ValidateSyntax(string rawJson)

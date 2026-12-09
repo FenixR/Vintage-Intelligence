@@ -95,6 +95,20 @@ public sealed class McpAndCliParityTests : IDisposable
         var installsRes = runner.Execute(["vs_list_installs"]);
         Assert.Equal(0, installsRes.ExitCode);
         Assert.Contains("cli_test", installsRes.Output);
+
+        // Tool returning ERROR: must map to non-zero ExitCode
+        var missingInstallRes = runner.Execute(["vs_register_install", "--gamePath", Path.Combine(_tempRoot, "does_not_exist")]);
+        Assert.NotEqual(0, missingInstallRes.ExitCode);
+        Assert.StartsWith("ERROR:", missingInstallRes.Output);
+
+        // Bare non-bool flag must report missing value cleanly
+        var bareIntFlagRes = runner.Execute(["vs_search_api", "--limit"]);
+        Assert.NotEqual(0, bareIntFlagRes.ExitCode);
+        Assert.Contains("Missing value", bareIntFlagRes.Output, StringComparison.OrdinalIgnoreCase);
+
+        // JSON null for a value-type parameter with default must preserve default instead of turning into 0
+        var nullDefaultRes = runner.Execute(["vs_search_api", "--args", """{"limit":null}"""]);
+        Assert.Equal(0, nullDefaultRes.ExitCode);
     }
 
     [Fact]

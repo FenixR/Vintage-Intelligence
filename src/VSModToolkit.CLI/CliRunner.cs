@@ -87,16 +87,23 @@ public sealed class CliRunner
             var invokeArgs = BindParameters(tool.Method, rawArgs);
             var instance = ActivatorUtilities.CreateInstance(_services, tool.DeclaringType);
             var result = tool.Method.Invoke(instance, invokeArgs);
+            string output;
             if (result is Task<string> taskStr)
             {
-                return new CliResult(0, taskStr.GetAwaiter().GetResult());
+                output = taskStr.GetAwaiter().GetResult();
             }
-            if (result is Task task)
+            else if (result is Task task)
             {
                 task.GetAwaiter().GetResult();
-                return new CliResult(0, "OK");
+                output = "OK";
             }
-            return new CliResult(0, result?.ToString() ?? "");
+            else
+            {
+                output = result?.ToString() ?? "";
+            }
+
+            var exitCode = output.StartsWith("ERROR:", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+            return new CliResult(exitCode, output);
         }
         catch (TargetInvocationException tex) when (tex.InnerException is not null)
         {
@@ -151,7 +158,7 @@ public sealed class CliRunner
                     }
                     else
                     {
-                        values[key] = true;
+                        values[key] = BareFlagSentinel.Instance;
                     }
                 }
                 continue;
@@ -183,7 +190,30 @@ public sealed class CliRunner
             var p = parameters[i];
             if (rawArgs.TryGetValue(p.Name!, out var rawVal))
             {
-                bound[i] = ConvertValue(rawVal, p.ParameterType, p.Name!);
+                if (rawVal is BareFlagSentinel)
+                {
+                    var underlying = Nullable.GetUnderlyingType(p.ParameterType) ?? p.ParameterType;
+                    if (underlying == typeof(bool))
+                    {
+                        bound[i] = true;
+                    }
+                    else
+                    {
+                        throw new InvalidOperationException(
+                            $"Missing value for parameter '--{p.Name}' ({underlying.Name}).");
+                    }
+                }
+                else if ((rawVal is null || (rawVal is JToken jt && jt.Type == JTokenType.Null)) &&
+                         p.ParameterType.IsValueType &&
+                         Nullable.GetUnderlyingType(p.ParameterType) is null &&
+                         p.HasDefaultValue)
+                {
+                    bound[i] = p.DefaultValue;
+                }
+                else
+                {
+                    bound[i] = ConvertValue(rawVal, p.ParameterType, p.Name!);
+                }
             }
             else if (p.HasDefaultValue)
             {
@@ -197,6 +227,11 @@ public sealed class CliRunner
         }
 
         return bound;
+    }
+
+    private sealed class BareFlagSentinel
+    {
+        public static readonly BareFlagSentinel Instance = new();
     }
 
     private static object? ConvertValue(object? rawVal, Type targetType, string paramName)

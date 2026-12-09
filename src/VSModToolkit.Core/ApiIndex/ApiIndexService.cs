@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Reflection;
 using System.Reflection.Metadata;
@@ -9,6 +10,7 @@ namespace VSModToolkit.Core.ApiIndex;
 
 public sealed class ApiIndexService
 {
+    private static readonly ConcurrentDictionary<string, object> CacheLocks = new(StringComparer.OrdinalIgnoreCase);
     private readonly InstallRegistryService _registry;
 
     public ApiIndexService(InstallRegistryService registry)
@@ -37,143 +39,148 @@ public sealed class ApiIndexService
         var sw = Stopwatch.StartNew();
         Directory.CreateDirectory(_registry.Paths.CacheDirectory);
         var dbPath = _registry.Paths.GetApiCachePath(profile.VersionId);
-        var tmpDbPath = dbPath + ".building.db";
-        TryDeleteFile(tmpDbPath);
+        var cacheLock = CacheLocks.GetOrAdd(dbPath, _ => new object());
 
-        var assemblies = GetCoreAssemblyPaths(profile);
-        int assembliesIndexed = 0;
-        int totalTypes = 0;
-        int totalMembers = 0;
-        int xmlDocsLoaded = 0;
-
-        using (var conn = OpenConnection(tmpDbPath))
+        lock (cacheLock)
         {
-            CreateSchema(conn);
-            using var tx = conn.BeginTransaction();
-            using var insertType = conn.CreateCommand();
-            insertType.Transaction = tx;
-            insertType.CommandText = """
-                INSERT INTO api_types (assembly_name, assembly_path, namespace, type_name, full_type_name, kind, base_type, summary, members_text)
-                VALUES ($asm, $asmPath, $ns, $name, $full, $kind, $baseType, $summary, $members);
-                """;
-            var pAsm = insertType.Parameters.Add("$asm", SqliteType.Text);
-            var pAsmPath = insertType.Parameters.Add("$asmPath", SqliteType.Text);
-            var pNs = insertType.Parameters.Add("$ns", SqliteType.Text);
-            var pName = insertType.Parameters.Add("$name", SqliteType.Text);
-            var pFull = insertType.Parameters.Add("$full", SqliteType.Text);
-            var pKind = insertType.Parameters.Add("$kind", SqliteType.Text);
-            var pBase = insertType.Parameters.Add("$baseType", SqliteType.Text);
-            var pSummary = insertType.Parameters.Add("$summary", SqliteType.Text);
-            var pMembers = insertType.Parameters.Add("$members", SqliteType.Text);
+            var tmpDbPath = $"{dbPath}.{Guid.NewGuid():N}.building.db";
+            TryDeleteFile(tmpDbPath);
 
-            foreach (var dllPath in assemblies)
+            var assemblies = GetCoreAssemblyPaths(profile);
+            int assembliesIndexed = 0;
+            int totalTypes = 0;
+            int totalMembers = 0;
+            int xmlDocsLoaded = 0;
+
+            using (var conn = OpenConnection(tmpDbPath))
             {
-                var xmlPath = Path.ChangeExtension(dllPath, ".xml");
-                var xmlDocs = XmlDocReader.LoadFromFile(xmlPath);
-                xmlDocsLoaded += xmlDocs.Count;
+                CreateSchema(conn);
+                using var tx = conn.BeginTransaction();
+                using var insertType = conn.CreateCommand();
+                insertType.Transaction = tx;
+                insertType.CommandText = """
+                    INSERT INTO api_types (assembly_name, assembly_path, namespace, type_name, full_type_name, kind, base_type, summary, members_text)
+                    VALUES ($asm, $asmPath, $ns, $name, $full, $kind, $baseType, $summary, $members);
+                    """;
+                var pAsm = insertType.Parameters.Add("$asm", SqliteType.Text);
+                var pAsmPath = insertType.Parameters.Add("$asmPath", SqliteType.Text);
+                var pNs = insertType.Parameters.Add("$ns", SqliteType.Text);
+                var pName = insertType.Parameters.Add("$name", SqliteType.Text);
+                var pFull = insertType.Parameters.Add("$full", SqliteType.Text);
+                var pKind = insertType.Parameters.Add("$kind", SqliteType.Text);
+                var pBase = insertType.Parameters.Add("$baseType", SqliteType.Text);
+                var pSummary = insertType.Parameters.Add("$summary", SqliteType.Text);
+                var pMembers = insertType.Parameters.Add("$members", SqliteType.Text);
 
-                try
+                foreach (var dllPath in assemblies)
                 {
-                    using var fs = File.OpenRead(dllPath);
-                    using var pe = new PEReader(fs);
-                    if (!pe.HasMetadata) continue;
-                    var mr = pe.GetMetadataReader();
-                    var asmName = mr.GetString(mr.GetAssemblyDefinition().Name);
-                    assembliesIndexed++;
+                    var xmlPath = Path.ChangeExtension(dllPath, ".xml");
+                    var xmlDocs = XmlDocReader.LoadFromFile(xmlPath);
+                    xmlDocsLoaded += xmlDocs.Count;
 
-                    foreach (var tdHandle in mr.TypeDefinitions)
+                    try
                     {
-                        var td = mr.GetTypeDefinition(tdHandle);
-                        var vis = td.Attributes & TypeAttributes.VisibilityMask;
-                        if (vis is not (TypeAttributes.Public or TypeAttributes.NestedPublic or TypeAttributes.NestedFamily))
+                        using var fs = File.OpenRead(dllPath);
+                        using var pe = new PEReader(fs);
+                        if (!pe.HasMetadata) continue;
+                        var mr = pe.GetMetadataReader();
+                        var asmName = mr.GetString(mr.GetAssemblyDefinition().Name);
+                        assembliesIndexed++;
+
+                        foreach (var tdHandle in mr.TypeDefinitions)
                         {
-                            continue;
-                        }
-
-                        var typeName = mr.GetString(td.Name);
-                        if (typeName.StartsWith('<') || typeName == "<Module>") continue;
-
-                        var ns = mr.GetString(td.Namespace);
-                        var fullName = string.IsNullOrEmpty(ns) ? typeName : $"{ns}.{typeName}";
-                        var baseType = ResolveBaseTypeName(mr, td.BaseType);
-                        var kind = DetermineKind(td.Attributes, baseType);
-
-                        var members = new List<string>();
-                        foreach (var mdh in td.GetMethods())
-                        {
-                            var md = mr.GetMethodDefinition(mdh);
-                            var mVis = md.Attributes & MethodAttributes.MemberAccessMask;
-                            if (mVis is not (MethodAttributes.Public or MethodAttributes.Family)) continue;
-                            var mName = mr.GetString(md.Name);
-                            if (mName.StartsWith("get_", StringComparison.Ordinal) ||
-                                mName.StartsWith("set_", StringComparison.Ordinal) ||
-                                mName.StartsWith("add_", StringComparison.Ordinal) ||
-                                mName.StartsWith("remove_", StringComparison.Ordinal) ||
-                                mName.StartsWith('.'))
+                            var td = mr.GetTypeDefinition(tdHandle);
+                            var vis = td.Attributes & TypeAttributes.VisibilityMask;
+                            if (vis is not (TypeAttributes.Public or TypeAttributes.NestedPublic or TypeAttributes.NestedFamily))
                             {
                                 continue;
                             }
-                            members.Add(mName);
-                            totalMembers++;
+
+                            var typeName = mr.GetString(td.Name);
+                            if (typeName.StartsWith('<') || typeName == "<Module>") continue;
+
+                            var (ns, fullName, xmlDocKey) = BuildFullTypeName(mr, td);
+                            if (fullName.Contains('<')) continue;
+                            var baseType = ResolveBaseTypeName(mr, td.BaseType);
+                            var kind = DetermineKind(td.Attributes, baseType);
+
+                            var members = new List<string>();
+                            foreach (var mdh in td.GetMethods())
+                            {
+                                var md = mr.GetMethodDefinition(mdh);
+                                var mVis = md.Attributes & MethodAttributes.MemberAccessMask;
+                                if (mVis is not (MethodAttributes.Public or MethodAttributes.Family)) continue;
+                                var mName = mr.GetString(md.Name);
+                                if (mName.StartsWith("get_", StringComparison.Ordinal) ||
+                                    mName.StartsWith("set_", StringComparison.Ordinal) ||
+                                    mName.StartsWith("add_", StringComparison.Ordinal) ||
+                                    mName.StartsWith("remove_", StringComparison.Ordinal) ||
+                                    mName.StartsWith('.'))
+                                {
+                                    continue;
+                                }
+                                members.Add(mName);
+                                totalMembers++;
+                            }
+
+                            foreach (var pdh in td.GetProperties())
+                            {
+                                var pd = mr.GetPropertyDefinition(pdh);
+                                members.Add(mr.GetString(pd.Name));
+                                totalMembers++;
+                            }
+
+                            foreach (var fdh in td.GetFields())
+                            {
+                                var fd = mr.GetFieldDefinition(fdh);
+                                var fVis = fd.Attributes & FieldAttributes.FieldAccessMask;
+                                if (fVis is not (FieldAttributes.Public or FieldAttributes.Family)) continue;
+                                var fName = mr.GetString(fd.Name);
+                                if (fName.StartsWith('<') || fName == "value__") continue;
+                                members.Add(fName);
+                                totalMembers++;
+                            }
+
+                            var distinctMembers = members.Distinct(StringComparer.Ordinal).Take(80).ToList();
+                            xmlDocs.TryGetValue(xmlDocKey, out var summary);
+
+                            pAsm.Value = asmName;
+                            pAsmPath.Value = dllPath;
+                            pNs.Value = ns;
+                            pName.Value = typeName;
+                            pFull.Value = fullName;
+                            pKind.Value = kind;
+                            pBase.Value = baseType;
+                            pSummary.Value = summary ?? "";
+                            pMembers.Value = string.Join(", ", distinctMembers);
+                            insertType.ExecuteNonQuery();
+                            totalTypes++;
                         }
-
-                        foreach (var pdh in td.GetProperties())
-                        {
-                            var pd = mr.GetPropertyDefinition(pdh);
-                            members.Add(mr.GetString(pd.Name));
-                            totalMembers++;
-                        }
-
-                        foreach (var fdh in td.GetFields())
-                        {
-                            var fd = mr.GetFieldDefinition(fdh);
-                            var fVis = fd.Attributes & FieldAttributes.FieldAccessMask;
-                            if (fVis is not (FieldAttributes.Public or FieldAttributes.Family)) continue;
-                            var fName = mr.GetString(fd.Name);
-                            if (fName.StartsWith('<') || fName == "value__") continue;
-                            members.Add(fName);
-                            totalMembers++;
-                        }
-
-                        var distinctMembers = members.Distinct(StringComparer.Ordinal).Take(80).ToList();
-                        xmlDocs.TryGetValue($"T:{fullName}", out var summary);
-
-                        pAsm.Value = asmName;
-                        pAsmPath.Value = dllPath;
-                        pNs.Value = ns;
-                        pName.Value = typeName;
-                        pFull.Value = fullName;
-                        pKind.Value = kind;
-                        pBase.Value = baseType;
-                        pSummary.Value = summary ?? "";
-                        pMembers.Value = string.Join(", ", distinctMembers);
-                        insertType.ExecuteNonQuery();
-                        totalTypes++;
+                    }
+                    catch
+                    {
+                        // Skip unreadable native/mixed DLLs gracefully
                     }
                 }
-                catch
+
+                using (var fts = conn.CreateCommand())
                 {
-                    // Skip unreadable native/mixed DLLs gracefully
+                    fts.Transaction = tx;
+                    fts.CommandText = """
+                        INSERT INTO api_fts(rowid, full_type_name, base_type, summary, members_text)
+                        SELECT id, full_type_name, base_type, summary, members_text FROM api_types;
+                        """;
+                    fts.ExecuteNonQuery();
                 }
+
+                tx.Commit();
             }
 
-            using (var fts = conn.CreateCommand())
-            {
-                fts.Transaction = tx;
-                fts.CommandText = """
-                    INSERT INTO api_fts(rowid, full_type_name, base_type, summary, members_text)
-                    SELECT id, full_type_name, base_type, summary, members_text FROM api_types;
-                    """;
-                fts.ExecuteNonQuery();
-            }
-
-            tx.Commit();
+            SqliteConnection.ClearAllPools();
+            File.Move(tmpDbPath, dbPath, overwrite: true);
+            sw.Stop();
+            return new ApiIndexStats(profile.VersionId, assembliesIndexed, totalTypes, totalMembers, xmlDocsLoaded, sw.ElapsedMilliseconds, dbPath);
         }
-
-        SqliteConnection.ClearAllPools();
-        File.Move(tmpDbPath, dbPath, overwrite: true);
-        sw.Stop();
-        return new ApiIndexStats(profile.VersionId, assembliesIndexed, totalTypes, totalMembers, xmlDocsLoaded, sw.ElapsedMilliseconds, dbPath);
     }
 
     public ApiSearchResult SearchApi(
@@ -266,22 +273,63 @@ public sealed class ApiIndexService
         }
 
         var assemblies = total == 0 ? ReadDistinctAssemblies(conn) : Array.Empty<string>();
-        return new ApiSearchResult(profile.VersionId, total, items, assemblies);
+        var suggestions = total == 0 && !string.IsNullOrWhiteSpace(query)
+            ? FindNearestTypes(conn, query, assemblyName)
+            : Array.Empty<string>();
+        return new ApiSearchResult(profile.VersionId, total, items, assemblies, suggestions);
     }
 
-    public string? FindAssemblyPathForType(VsInstallProfile profile, string fullTypeName)
+    public (string AssemblyPath, string CanonicalFullTypeName)? FindTypeLocation(VsInstallProfile profile, string typeOrFullName)
     {
         var dbPath = EnsureIndexExists(profile);
         using var conn = OpenConnection(dbPath, readOnly: true);
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            SELECT assembly_path FROM api_types
+            SELECT assembly_path, full_type_name FROM api_types
             WHERE lower(full_type_name) = lower($full) OR lower(type_name) = lower($full)
             ORDER BY CASE WHEN lower(full_type_name) = lower($full) THEN 0 ELSE 1 END
             LIMIT 1;
             """;
-        cmd.Parameters.AddWithValue("$full", fullTypeName.Trim());
-        return cmd.ExecuteScalar() as string;
+        cmd.Parameters.AddWithValue("$full", typeOrFullName.Trim());
+        using var r = cmd.ExecuteReader();
+        return r.Read() ? (r.GetString(0), r.GetString(1)) : null;
+    }
+
+    private static IReadOnlyList<string> FindNearestTypes(SqliteConnection conn, string query, string? assemblyName)
+    {
+        var candidates = new List<string>();
+        using var cmd = conn.CreateCommand();
+        var whereSql = string.IsNullOrWhiteSpace(assemblyName) ? "" : "WHERE lower(assembly_name) = lower($asm)";
+        if (!string.IsNullOrWhiteSpace(assemblyName)) cmd.Parameters.AddWithValue("$asm", assemblyName.Trim());
+        cmd.CommandText = $"SELECT DISTINCT full_type_name FROM api_types {whereSql} LIMIT 25000;";
+        using var r = cmd.ExecuteReader();
+        while (r.Read()) candidates.Add(r.GetString(0));
+        return FuzzySuggester.Suggest(query, candidates, 5);
+    }
+
+    internal static (string Namespace, string FullName, string XmlDocKey) BuildFullTypeName(MetadataReader mr, TypeDefinition td)
+    {
+        var chain = new Stack<string>();
+        var cur = td;
+        string rootNs;
+
+        while (true)
+        {
+            chain.Push(mr.GetString(cur.Name));
+            var declaring = cur.GetDeclaringType();
+            if (declaring.IsNil)
+            {
+                rootNs = mr.GetString(cur.Namespace);
+                break;
+            }
+            cur = mr.GetTypeDefinition(declaring);
+        }
+
+        var nestedReflection = string.Join("+", chain);
+        var nestedXml = string.Join(".", chain);
+        var fullName = string.IsNullOrEmpty(rootNs) ? nestedReflection : $"{rootNs}.{nestedReflection}";
+        var xmlKey = string.IsNullOrEmpty(rootNs) ? $"T:{nestedXml}" : $"T:{rootNs}.{nestedXml}";
+        return (rootNs, fullName, xmlKey);
     }
 
     private string EnsureIndexExists(VsInstallProfile profile)
@@ -302,9 +350,8 @@ public sealed class ApiIndexService
             HandleKind.TypeReference => FormatName(
                 mr.GetString(mr.GetTypeReference((TypeReferenceHandle)baseTypeHandle).Namespace),
                 mr.GetString(mr.GetTypeReference((TypeReferenceHandle)baseTypeHandle).Name)),
-            HandleKind.TypeDefinition => FormatName(
-                mr.GetString(mr.GetTypeDefinition((TypeDefinitionHandle)baseTypeHandle).Namespace),
-                mr.GetString(mr.GetTypeDefinition((TypeDefinitionHandle)baseTypeHandle).Name)),
+            HandleKind.TypeDefinition => BuildFullTypeName(mr, mr.GetTypeDefinition((TypeDefinitionHandle)baseTypeHandle)).FullName,
+            HandleKind.TypeSpecification => "GenericType",
             _ => ""
         };
     }

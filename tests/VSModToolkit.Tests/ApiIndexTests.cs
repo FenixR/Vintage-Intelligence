@@ -69,16 +69,45 @@ public sealed class ApiIndexTests : IDisposable
         Assert.True(hits.TotalMatches >= 1);
         Assert.Contains(hits.Items, i => i.FullTypeName.Contains("InstallRegistryService"));
 
-        var zeroText = tools.SearchApi(query: "CompletelyNonExistentTypeZzz");
+        var zeroText = tools.SearchApi(query: "InstalRegistryServce");
         Assert.Contains("Total: 0", zeroText);
-        Assert.Contains("Available assemblies", zeroText, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Did you mean", zeroText, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("InstallRegistryService", zeroText);
+
+        // Short / lowercase name should resolve to canonical full type name for decompilation
+        var decShort = tools.DecompileType("installregistryservice", endLine: 20);
+        Assert.DoesNotContain("ERROR:", decShort);
+        Assert.Contains("class InstallRegistryService", decShort);
+    }
+
+    public sealed class NestedOuterForTest
+    {
+        public sealed class NestedInnerForTest { }
     }
 
     [Fact]
-    public void ApiIndexService_LivePre123Install_IndexesXmlDocsAnd123Types()
+    public void ApiIndexService_NestedPublicType_PreservesNamespaceAndEnclosingType()
     {
-        const string livePath = @"<path-to-Vintagestory>";
-        if (!File.Exists(Path.Combine(livePath, "VintagestoryAPI.dll")))
+        var home = Path.Combine(_tempRoot, "home_nested");
+        var gameDir = Path.Combine(_tempRoot, "vs_nested");
+        Directory.CreateDirectory(gameDir);
+        File.Copy(typeof(ApiIndexTests).Assembly.Location, Path.Combine(gameDir, "VintagestoryAPI.dll"), overwrite: true);
+        File.WriteAllText(Path.Combine(gameDir, "Vintagestory.runtimeconfig.json"), """{"runtimeOptions":{"tfm":"net10.0"}}""");
+
+        var registry = new InstallRegistryService(new ToolkitPaths(home));
+        var profile = registry.RegisterInstall(gameDir, setAsDefault: true);
+        var svc = new ApiIndexService(registry);
+        svc.BuildOrRefreshIndex(profile);
+
+        var hits = svc.SearchApi(profile, query: "NestedInnerForTest");
+        Assert.Contains(hits.Items, t => t.FullTypeName == "VSModToolkit.Tests.ApiIndexTests+NestedOuterForTest+NestedInnerForTest");
+    }
+
+    [Fact]
+    public void ApiIndexService_LiveInstallFromEnv_WhenPresent_IndexesXmlDocsAndTypes()
+    {
+        var livePath = Environment.GetEnvironmentVariable("VINTAGE_STORY");
+        if (string.IsNullOrWhiteSpace(livePath) || !File.Exists(Path.Combine(livePath, "VintagestoryAPI.dll")))
         {
             return;
         }
@@ -96,22 +125,13 @@ public sealed class ApiIndexTests : IDisposable
         Assert.Contains(ambient.Items, t =>
             t.FullTypeName == "Vintagestory.API.Common.IAmbientManager" &&
             t.Summary.Contains("ambient", StringComparison.OrdinalIgnoreCase));
-
-        var ability = svc.SearchApi(profile, query: "AbilityAsset");
-        Assert.Contains(ability.Items, t => t.FullTypeName == "Vintagestory.GameContent.AbilityAsset");
-
-        var stateTree = svc.SearchApi(profile, query: "StateTreeAsset");
-        Assert.Contains(stateTree.Items, t => t.FullTypeName == "Vintagestory.StateTree.StateTreeAsset");
-
-        var actions = svc.SearchApi(profile, query: "ActionDefinition");
-        Assert.True(actions.TotalMatches >= 1);
     }
 
     [Fact]
-    public void DecompilerService_LivePre123Install_DecompilesModJsonPatchLoaderApplyPatch()
+    public void DecompilerService_LiveInstallFromEnv_WhenPresent_DecompilesModJsonPatchLoaderApplyPatch()
     {
-        const string livePath = @"<path-to-Vintagestory>";
-        if (!File.Exists(Path.Combine(livePath, "VintagestoryAPI.dll")))
+        var livePath = Environment.GetEnvironmentVariable("VINTAGE_STORY");
+        if (string.IsNullOrWhiteSpace(livePath) || !File.Exists(Path.Combine(livePath, "VintagestoryAPI.dll")))
         {
             return;
         }

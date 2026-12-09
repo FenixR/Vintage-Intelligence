@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Text;
@@ -11,6 +12,7 @@ public sealed class AssetIndexService
 {
     private const int MaxJsonSnippetBytes = 128 * 1024;
     private const int MaxSnippetChars = 4000;
+    private static readonly ConcurrentDictionary<string, object> CacheLocks = new(StringComparer.OrdinalIgnoreCase);
     private readonly InstallRegistryService _registry;
 
     public AssetIndexService(InstallRegistryService registry)
@@ -23,109 +25,114 @@ public sealed class AssetIndexService
         var sw = Stopwatch.StartNew();
         Directory.CreateDirectory(_registry.Paths.CacheDirectory);
         var dbPath = _registry.Paths.GetAssetsCachePath(profile.VersionId);
-        var tmpDbPath = dbPath + ".building.db";
-        TryDeleteFile(tmpDbPath);
+        var cacheLock = CacheLocks.GetOrAdd(dbPath, _ => new object());
 
-        int totalAssets = 0;
-        int jsonAssets = 0;
-        int modZips = 0;
-
-        using (var conn = OpenConnection(tmpDbPath))
+        lock (cacheLock)
         {
-            CreateSchema(conn);
-            using var tx = conn.BeginTransaction();
-            using var insertAsset = conn.CreateCommand();
-            insertAsset.Transaction = tx;
-            insertAsset.CommandText = """
-                INSERT INTO assets (domain, category, rel_path, full_asset_path, source_mod_id, origin_type, origin_path, entry_path, extension, size_bytes, snippet)
-                VALUES ($domain, $category, $relPath, $fullPath, $sourceModId, $originType, $originPath, $entryPath, $ext, $size, $snippet);
-                """;
-            var pDomain = insertAsset.Parameters.Add("$domain", SqliteType.Text);
-            var pCategory = insertAsset.Parameters.Add("$category", SqliteType.Text);
-            var pRelPath = insertAsset.Parameters.Add("$relPath", SqliteType.Text);
-            var pFullPath = insertAsset.Parameters.Add("$fullPath", SqliteType.Text);
-            var pModId = insertAsset.Parameters.Add("$sourceModId", SqliteType.Text);
-            var pOriginType = insertAsset.Parameters.Add("$originType", SqliteType.Text);
-            var pOriginPath = insertAsset.Parameters.Add("$originPath", SqliteType.Text);
-            var pEntryPath = insertAsset.Parameters.Add("$entryPath", SqliteType.Text);
-            var pExt = insertAsset.Parameters.Add("$ext", SqliteType.Text);
-            var pSize = insertAsset.Parameters.Add("$size", SqliteType.Integer);
-            var pSnippet = insertAsset.Parameters.Add("$snippet", SqliteType.Text);
+            var tmpDbPath = $"{dbPath}.{Guid.NewGuid():N}.building.db";
+            TryDeleteFile(tmpDbPath);
 
-            void AddRow(string domain, string category, string relPath, string sourceModId, string originType, string originPath, string entryPath, string ext, long size, string snippet)
-            {
-                pDomain.Value = domain;
-                pCategory.Value = category;
-                pRelPath.Value = relPath;
-                pFullPath.Value = $"{domain}:{relPath}";
-                pModId.Value = sourceModId;
-                pOriginType.Value = originType;
-                pOriginPath.Value = originPath;
-                pEntryPath.Value = entryPath;
-                pExt.Value = ext;
-                pSize.Value = size;
-                pSnippet.Value = snippet;
-                insertAsset.ExecuteNonQuery();
-                totalAssets++;
-                if (ext.Equals(".json", StringComparison.OrdinalIgnoreCase)) jsonAssets++;
-            }
+            int totalAssets = 0;
+            int jsonAssets = 0;
+            int modZips = 0;
 
-            // 1. Index vanilla game assets/<domain>/...
-            var vanillaAssetsRoot = Path.Combine(profile.GamePath, "assets");
-            if (Directory.Exists(vanillaAssetsRoot))
+            using (var conn = OpenConnection(tmpDbPath))
             {
-                IndexAssetsDirectory(vanillaAssetsRoot, "vanilla", AddRow);
-            }
+                CreateSchema(conn);
+                using var tx = conn.BeginTransaction();
+                using var insertAsset = conn.CreateCommand();
+                insertAsset.Transaction = tx;
+                insertAsset.CommandText = """
+                    INSERT INTO assets (domain, category, rel_path, full_asset_path, source_mod_id, origin_type, origin_path, entry_path, extension, size_bytes, snippet)
+                    VALUES ($domain, $category, $relPath, $fullPath, $sourceModId, $originType, $originPath, $entryPath, $ext, $size, $snippet);
+                    """;
+                var pDomain = insertAsset.Parameters.Add("$domain", SqliteType.Text);
+                var pCategory = insertAsset.Parameters.Add("$category", SqliteType.Text);
+                var pRelPath = insertAsset.Parameters.Add("$relPath", SqliteType.Text);
+                var pFullPath = insertAsset.Parameters.Add("$fullPath", SqliteType.Text);
+                var pModId = insertAsset.Parameters.Add("$sourceModId", SqliteType.Text);
+                var pOriginType = insertAsset.Parameters.Add("$originType", SqliteType.Text);
+                var pOriginPath = insertAsset.Parameters.Add("$originPath", SqliteType.Text);
+                var pEntryPath = insertAsset.Parameters.Add("$entryPath", SqliteType.Text);
+                var pExt = insertAsset.Parameters.Add("$ext", SqliteType.Text);
+                var pSize = insertAsset.Parameters.Add("$size", SqliteType.Integer);
+                var pSnippet = insertAsset.Parameters.Add("$snippet", SqliteType.Text);
 
-            // 2. Optionally index ModPaths (*.zip and unpacked mod folders)
-            if (includeModPaths)
-            {
-                foreach (var modDir in profile.ModPaths.Where(Directory.Exists))
+                void AddRow(string domain, string category, string relPath, string sourceModId, string originType, string originPath, string entryPath, string ext, long size, string snippet)
                 {
-                    foreach (var zipFile in Directory.EnumerateFiles(modDir, "*.zip", SearchOption.TopDirectoryOnly))
-                    {
-                        modZips++;
-                        IndexModZip(zipFile, AddRow);
-                    }
+                    pDomain.Value = domain;
+                    pCategory.Value = category;
+                    pRelPath.Value = relPath;
+                    pFullPath.Value = $"{domain}:{relPath}";
+                    pModId.Value = sourceModId;
+                    pOriginType.Value = originType;
+                    pOriginPath.Value = originPath;
+                    pEntryPath.Value = entryPath;
+                    pExt.Value = ext;
+                    pSize.Value = size;
+                    pSnippet.Value = snippet;
+                    insertAsset.ExecuteNonQuery();
+                    totalAssets++;
+                    if (ext.Equals(".json", StringComparison.OrdinalIgnoreCase)) jsonAssets++;
+                }
 
-                    foreach (var subDir in Directory.EnumerateDirectories(modDir))
+                // 1. Index vanilla game assets/<domain>/...
+                var vanillaAssetsRoot = Path.Combine(profile.GamePath, "assets");
+                if (Directory.Exists(vanillaAssetsRoot))
+                {
+                    IndexAssetsDirectory(vanillaAssetsRoot, "vanilla", AddRow);
+                }
+
+                // 2. Optionally index ModPaths (*.zip and unpacked mod folders)
+                if (includeModPaths)
+                {
+                    foreach (var modDir in profile.ModPaths.Where(Directory.Exists))
                     {
-                        var subAssets = Path.Combine(subDir, "assets");
-                        if (!Directory.Exists(subAssets)) continue;
-                        var modId = TryReadModIdFromFolder(subDir) ?? Path.GetFileName(subDir).ToLowerInvariant();
-                        IndexAssetsDirectory(subAssets, modId, AddRow);
+                        foreach (var zipFile in Directory.EnumerateFiles(modDir, "*.zip", SearchOption.TopDirectoryOnly))
+                        {
+                            modZips++;
+                            IndexModZip(zipFile, AddRow);
+                        }
+
+                        foreach (var subDir in Directory.EnumerateDirectories(modDir))
+                        {
+                            var subAssets = Path.Combine(subDir, "assets");
+                            if (!Directory.Exists(subAssets)) continue;
+                            var modId = TryReadModIdFromFolder(subDir) ?? Path.GetFileName(subDir).ToLowerInvariant();
+                            IndexAssetsDirectory(subAssets, modId, AddRow);
+                        }
                     }
                 }
+
+                using (var metaCmd = conn.CreateCommand())
+                {
+                    metaCmd.Transaction = tx;
+                    metaCmd.CommandText = """
+                        INSERT INTO metadata (key, value) VALUES ('version_id', $v), ('include_mod_paths', $m), ('indexed_at_utc', $t);
+                        """;
+                    metaCmd.Parameters.AddWithValue("$v", profile.VersionId);
+                    metaCmd.Parameters.AddWithValue("$m", includeModPaths ? "1" : "0");
+                    metaCmd.Parameters.AddWithValue("$t", DateTimeOffset.UtcNow.ToString("O"));
+                    metaCmd.ExecuteNonQuery();
+                }
+
+                using (var ftsCmd = conn.CreateCommand())
+                {
+                    ftsCmd.Transaction = tx;
+                    ftsCmd.CommandText = "INSERT INTO assets_fts(rowid, full_asset_path, snippet) SELECT id, full_asset_path, snippet FROM assets;";
+                    ftsCmd.ExecuteNonQuery();
+                }
+
+                tx.Commit();
             }
 
-            using (var metaCmd = conn.CreateCommand())
-            {
-                metaCmd.Transaction = tx;
-                metaCmd.CommandText = """
-                    INSERT INTO metadata (key, value) VALUES ('version_id', $v), ('include_mod_paths', $m), ('indexed_at_utc', $t);
-                    """;
-                metaCmd.Parameters.AddWithValue("$v", profile.VersionId);
-                metaCmd.Parameters.AddWithValue("$m", includeModPaths ? "1" : "0");
-                metaCmd.Parameters.AddWithValue("$t", DateTimeOffset.UtcNow.ToString("O"));
-                metaCmd.ExecuteNonQuery();
-            }
+            SqliteConnection.ClearAllPools();
+            File.Move(tmpDbPath, dbPath, overwrite: true);
+            _registry.UpdateIndexedTimestamp(profile.VersionId, DateTimeOffset.UtcNow);
 
-            using (var ftsCmd = conn.CreateCommand())
-            {
-                ftsCmd.Transaction = tx;
-                ftsCmd.CommandText = "INSERT INTO assets_fts(rowid, full_asset_path, snippet) SELECT id, full_asset_path, snippet FROM assets;";
-                ftsCmd.ExecuteNonQuery();
-            }
-
-            tx.Commit();
+            sw.Stop();
+            return new AssetIndexStats(profile.VersionId, totalAssets, jsonAssets, modZips, sw.ElapsedMilliseconds, dbPath);
         }
-
-        SqliteConnection.ClearAllPools();
-        File.Move(tmpDbPath, dbPath, overwrite: true);
-        _registry.UpdateIndexedTimestamp(profile.VersionId, DateTimeOffset.UtcNow);
-
-        sw.Stop();
-        return new AssetIndexStats(profile.VersionId, totalAssets, jsonAssets, modZips, sw.ElapsedMilliseconds, dbPath);
     }
 
     public AssetSearchResult SearchAssets(
@@ -231,8 +238,11 @@ public sealed class AssetIndexService
 
         var domains = total == 0 ? ReadDistinctColumn(conn, "domain", 20) : Array.Empty<string>();
         var categories = total == 0 ? ReadDistinctColumn(conn, "category", 20) : Array.Empty<string>();
+        var suggestions = total == 0 && !string.IsNullOrWhiteSpace(query)
+            ? FindNearestAssetPaths(conn, query, domain, category)
+            : Array.Empty<string>();
 
-        return new AssetSearchResult(profile.VersionId, total, items, domains, categories);
+        return new AssetSearchResult(profile.VersionId, total, items, domains, categories, suggestions);
     }
 
     public AssetReadResult ReadAsset(
@@ -363,7 +373,22 @@ public sealed class AssetIndexService
             total,
             items,
             total == 0 ? ReadDistinctColumn(conn, "domain", 20) : Array.Empty<string>(),
-            total == 0 ? ReadDistinctColumn(conn, "category", 20) : Array.Empty<string>());
+            total == 0 ? ReadDistinctColumn(conn, "category", 20) : Array.Empty<string>(),
+            total == 0 ? FindNearestAssetPaths(conn, query, domain, category) : Array.Empty<string>());
+    }
+
+    private static IReadOnlyList<string> FindNearestAssetPaths(SqliteConnection conn, string query, string? domain, string? category)
+    {
+        var candidates = new List<string>();
+        using var cmd = conn.CreateCommand();
+        var where = new List<string>();
+        if (!string.IsNullOrWhiteSpace(domain)) { where.Add("domain = $d"); cmd.Parameters.AddWithValue("$d", domain.Trim().ToLowerInvariant()); }
+        if (!string.IsNullOrWhiteSpace(category)) { where.Add("category = $c"); cmd.Parameters.AddWithValue("$c", category.Trim().ToLowerInvariant()); }
+        var whereSql = where.Count == 0 ? "" : "WHERE " + string.Join(" AND ", where);
+        cmd.CommandText = $"SELECT DISTINCT full_asset_path FROM assets {whereSql} LIMIT 25000;";
+        using var r = cmd.ExecuteReader();
+        while (r.Read()) candidates.Add(r.GetString(0));
+        return FuzzySuggester.Suggest(query, candidates, 5);
     }
 
     private string EnsureIndexExists(VsInstallProfile profile, bool includeModPaths)
@@ -372,8 +397,30 @@ public sealed class AssetIndexService
         if (!File.Exists(dbPath))
         {
             BuildOrRefreshIndex(profile, includeModPaths);
+            return dbPath;
         }
+
+        if (includeModPaths && !CacheIncludesModPaths(dbPath))
+        {
+            BuildOrRefreshIndex(profile, includeModPaths: true);
+        }
+
         return dbPath;
+    }
+
+    private static bool CacheIncludesModPaths(string dbPath)
+    {
+        try
+        {
+            using var conn = OpenConnection(dbPath, readOnly: true);
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT value FROM metadata WHERE key = 'include_mod_paths' LIMIT 1;";
+            return string.Equals(cmd.ExecuteScalar() as string, "1", StringComparison.Ordinal);
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static void IndexAssetsDirectory(
@@ -479,7 +526,7 @@ public sealed class AssetIndexService
         {
             using var sr = new StreamReader(entry.Open(), Encoding.UTF8, true);
             var buf = new char[MaxSnippetChars];
-            var read = sr.Read(buf, 0, buf.Length);
+            var read = sr.ReadBlock(buf, 0, buf.Length);
             return new string(buf, 0, read);
         }
         catch { return ""; }

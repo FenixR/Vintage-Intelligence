@@ -22,7 +22,8 @@ public sealed record AssetSearchResult(
     int TotalMatches,
     IReadOnlyList<AssetSummary> Items,
     IReadOnlyList<string> AvailableDomains,
-    IReadOnlyList<string> AvailableCategories);
+    IReadOnlyList<string> AvailableCategories,
+    IReadOnlyList<string> Suggestions);
 
 public sealed record AssetReadResult(
     string VersionId,

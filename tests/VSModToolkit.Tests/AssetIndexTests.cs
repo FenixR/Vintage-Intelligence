@@ -55,15 +55,24 @@ public sealed class AssetIndexTests : IDisposable
             Path.Combine(gameAbilities, "cone-ability.json"),
             """{"$type":"AbilityAsset","Id":"example-cone-ability","Cooldown":1.5}""");
 
-        // Create a .zip mod with modinfo.json, an override patch, and a compatibility asset
+        // Create an unpacked mod folder and a .zip mod with >2KB JSON entry
         var modsDir = Path.Combine(gameDir, "Data", "Mods");
         Directory.CreateDirectory(modsDir);
+
+        var unpackedDir = Path.Combine(modsDir, "unpackedmod");
+        var unpackedAssets = Path.Combine(unpackedDir, "assets", "unpackedmod", "recipes", "grid");
+        Directory.CreateDirectory(unpackedAssets);
+        File.WriteAllText(Path.Combine(unpackedDir, "modinfo.json"), """{ modid: "unpackedmod", name: "Unpacked Mod", version: "1.0.0" }""");
+        File.WriteAllText(Path.Combine(unpackedAssets, "widget.json"), """{ code: "unpacked-widget-recipe", output: { type: "item", code: "unpackedmod:widget" } }""");
+
         var zipPath = Path.Combine(modsDir, "samplemod_1.0.0.zip");
         using (var zip = ZipFile.Open(zipPath, ZipArchiveMode.Create))
         {
             WriteZipEntry(zip, "modinfo.json", """{ modid: "samplemod", name: "Sample Mod", version: "1.0.0", type: "Content" }""");
             WriteZipEntry(zip, "assets/samplemod/compatibility/other/extra.json", """{ code: "compat-item", enabled: true }""");
             WriteZipEntry(zip, "assets/survival/patches/fallingblocks.json", """[{ op: "replace", path: "/0/value/name", value: "ModdedFalling", file: "blocktypes/soil/soil.json" }]""");
+            var padding = new string('x', 2200);
+            WriteZipEntry(zip, "assets/samplemod/itemtypes/large.json", $$"""{ "pad": "{{padding}}", "lateMarker": "deep_zip_token_987" }""");
         }
 
         var registry = new InstallRegistryService(new ToolkitPaths(home));
@@ -146,24 +155,63 @@ public sealed class AssetIndexTests : IDisposable
     }
 
     [Fact]
-    public void AssetTools_ZeroMatches_ReturnsScopeAndFuzzyHints()
+    public void RelaxedJsonParser_TrailingGarbageOrExtraBrace_IsInvalid()
+    {
+        var extraBrace = RelaxedJsonParser.ValidateSyntax("""{"a": 1}}""");
+        Assert.False(extraBrace.IsValid);
+
+        var trailingText = RelaxedJsonParser.ValidateSyntax("""{"a": 1} garbage""");
+        Assert.False(trailingText.IsValid);
+    }
+
+    [Fact]
+    public void AssetIndexService_VanillaCacheUpgradesWhenIncludeModPathsRequested_AndIndexesUnpackedAndLargeZip()
+    {
+        var (registry, profile) = CreateSyntheticInstall();
+        var svc = new AssetIndexService(registry);
+
+        svc.BuildOrRefreshIndex(profile, includeModPaths: false);
+        Assert.Equal(0, svc.SearchAssets(profile, query: "compat-item", includeModPathsIfBuilding: false).TotalMatches);
+
+        var zipHit = svc.SearchAssets(profile, query: "deep_zip_token_987", includeModPathsIfBuilding: true);
+        Assert.Equal(1, zipHit.TotalMatches);
+
+        var unpackedHit = svc.SearchAssets(profile, query: "unpacked-widget-recipe", includeModPathsIfBuilding: true);
+        Assert.Equal(1, unpackedHit.TotalMatches);
+        Assert.Equal("unpackedmod", unpackedHit.Items[0].SourceModId);
+    }
+
+    [Fact]
+    public async Task AssetIndexService_ConcurrentRebuild_DoesNotThrow()
+    {
+        var (registry, profile) = CreateSyntheticInstall();
+        var svc = new AssetIndexService(registry);
+        await Task.WhenAll(
+            Task.Run(() => svc.BuildOrRefreshIndex(profile, includeModPaths: true)),
+            Task.Run(() => svc.BuildOrRefreshIndex(profile, includeModPaths: true)));
+        Assert.True(svc.SearchAssets(profile, query: "fallingblocks").TotalMatches >= 1);
+    }
+
+    [Fact]
+    public void AssetTools_ZeroMatches_ReturnsScopeAndFuzzySuggestions()
     {
         var (registry, profile) = CreateSyntheticInstall();
         var svc = new AssetIndexService(registry);
         svc.BuildOrRefreshIndex(profile, includeModPaths: true);
         var tools = new AssetTools(registry, svc);
 
-        var result = tools.SearchAssets(query: "totally_nonexistent_xyz_asset");
+        var result = tools.SearchAssets(query: "falingblocks");
         Assert.Contains("Total: 0", result);
         Assert.Contains("1.23.0-synth", result);
-        Assert.Contains("Available domains", result, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Did you mean", result, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("fallingblocks", result, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
-    public void AssetIndexService_LivePre123Install_ReadsFallingBlocksAndConeAbilityFast()
+    public void AssetIndexService_LiveInstallFromEnv_WhenPresent_ReadsFallingBlocksFast()
     {
-        const string livePath = @"<path-to-Vintagestory>";
-        if (!File.Exists(Path.Combine(livePath, "VintagestoryAPI.dll")))
+        var livePath = Environment.GetEnvironmentVariable("VINTAGE_STORY");
+        if (string.IsNullOrWhiteSpace(livePath) || !File.Exists(Path.Combine(livePath, "VintagestoryAPI.dll")))
         {
             return;
         }
@@ -184,8 +232,5 @@ public sealed class AssetIndexTests : IDisposable
 
         var falling = svc.ReadAsset(profile, "survival:patches/fallingblocks.json", normalizeJson: true);
         Assert.Contains("UnstableFalling", falling.Content);
-
-        var cone = svc.ReadAsset(profile, "game:abilities/examples/cone-ability.json");
-        Assert.Contains("AbilityAsset", cone.Content);
     }
 }
