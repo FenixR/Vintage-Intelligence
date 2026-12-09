@@ -245,6 +245,96 @@ public sealed class AssetIndexService
         return new AssetSearchResult(profile.VersionId, total, items, domains, categories, suggestions);
     }
 
+    public IReadOnlyList<string> ListJsonAssetPathsByPrefix(
+        VsInstallProfile profile,
+        string domain,
+        string relPathPrefix,
+        string? sourceModId = "vanilla")
+    {
+        var dbPath = EnsureIndexExists(profile, includeModPaths: false);
+        using var conn = OpenConnection(dbPath, readOnly: true);
+        using var cmd = conn.CreateCommand();
+
+        var escapedPrefix = EscapeLike(relPathPrefix.TrimStart('/').Replace('\\', '/').ToLowerInvariant()) + "%";
+        if (string.IsNullOrWhiteSpace(sourceModId))
+        {
+            cmd.CommandText = """
+                SELECT DISTINCT full_asset_path
+                FROM assets
+                WHERE domain = $domain AND extension = '.json' AND lower(rel_path) LIKE $prefix ESCAPE '\'
+                ORDER BY full_asset_path;
+                """;
+        }
+        else
+        {
+            cmd.CommandText = """
+                SELECT DISTINCT full_asset_path
+                FROM assets
+                WHERE domain = $domain AND extension = '.json' AND lower(source_mod_id) = lower($mod) AND lower(rel_path) LIKE $prefix ESCAPE '\'
+                ORDER BY full_asset_path;
+                """;
+            cmd.Parameters.AddWithValue("$mod", sourceModId.Trim());
+        }
+
+        cmd.Parameters.AddWithValue("$domain", domain.Trim().ToLowerInvariant());
+        cmd.Parameters.AddWithValue("$prefix", escapedPrefix);
+
+        var results = new List<string>();
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+            results.Add(reader.GetString(0));
+        }
+        return results;
+    }
+
+    public bool AssetExists(VsInstallProfile profile, string fullAssetPath, string? sourceModId = "vanilla")
+    {
+        var dbPath = EnsureIndexExists(profile, includeModPaths: false);
+        using var conn = OpenConnection(dbPath, readOnly: true);
+        using var cmd = conn.CreateCommand();
+        if (string.IsNullOrWhiteSpace(sourceModId))
+        {
+            cmd.CommandText = "SELECT 1 FROM assets WHERE lower(full_asset_path) = lower($path) LIMIT 1;";
+        }
+        else
+        {
+            cmd.CommandText = "SELECT 1 FROM assets WHERE lower(full_asset_path) = lower($path) AND lower(source_mod_id) = lower($mod) LIMIT 1;";
+            cmd.Parameters.AddWithValue("$mod", sourceModId.Trim());
+        }
+        cmd.Parameters.AddWithValue("$path", fullAssetPath.Trim().Replace('\\', '/'));
+        return cmd.ExecuteScalar() is not null;
+    }
+
+    public bool AssetExistsByPrefix(
+        VsInstallProfile profile,
+        string domain,
+        string relPathPrefix,
+        string extension,
+        string? sourceModId = "vanilla")
+    {
+        var dbPath = EnsureIndexExists(profile, includeModPaths: false);
+        using var conn = OpenConnection(dbPath, readOnly: true);
+        using var cmd = conn.CreateCommand();
+        var escapedPrefix = EscapeLike(relPathPrefix.TrimStart('/').Replace('\\', '/').ToLowerInvariant()) + "%";
+        if (string.IsNullOrWhiteSpace(sourceModId))
+        {
+            cmd.CommandText = "SELECT 1 FROM assets WHERE domain = $domain AND extension = $ext AND lower(rel_path) LIKE $prefix ESCAPE '\\' LIMIT 1;";
+        }
+        else
+        {
+            cmd.CommandText = "SELECT 1 FROM assets WHERE domain = $domain AND extension = $ext AND lower(source_mod_id) = lower($mod) AND lower(rel_path) LIKE $prefix ESCAPE '\\' LIMIT 1;";
+            cmd.Parameters.AddWithValue("$mod", sourceModId.Trim());
+        }
+        cmd.Parameters.AddWithValue("$domain", domain.Trim().ToLowerInvariant());
+        cmd.Parameters.AddWithValue("$ext", extension.Trim().ToLowerInvariant());
+        cmd.Parameters.AddWithValue("$prefix", escapedPrefix);
+        return cmd.ExecuteScalar() is not null;
+    }
+
+    private static string EscapeLike(string value) =>
+        value.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_");
+
     public AssetReadResult ReadAsset(
         VsInstallProfile profile,
         string assetPath,

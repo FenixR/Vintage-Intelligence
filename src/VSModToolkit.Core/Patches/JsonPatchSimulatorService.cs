@@ -122,8 +122,11 @@ public sealed class JsonPatchSimulatorService
             }
         }
 
-        // 2. Deterministic topological sort matching VS ModLoader dependency order + ModID ordinal tie-break
-        var orderedMods = SortModsByDependencies(collected.Values.ToList());
+        // 2. Filter side-incompatible modpack mods (matching ModLoader.cs), then sort by dependencies
+        var eligibleMods = collected.Values
+            .Where(m => m.IsTarget || IsModCompatibleWithSide(m.Side, normalizedSide))
+            .ToList();
+        var orderedMods = SortModsByDependencies(eligibleMods);
         var loadOrderIds = orderedMods.Select(m => m.ModId).ToList();
 
         var activeModIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -171,6 +174,7 @@ public sealed class JsonPatchSimulatorService
                     overlayJsonAssets[remappedKey] = content;
                 }
             }
+            remappedPatches.Sort((a, b) => StringComparer.OrdinalIgnoreCase.Compare(a.PatchFile, b.PatchFile));
             compatPatchesByMod[mod.ModId] = remappedPatches;
         }
 
@@ -243,14 +247,9 @@ public sealed class JsonPatchSimulatorService
                     }
                 }
 
-                var search = _assetIndex.SearchAssets(profile, query: prefix + "*", domain: domain, sourceModId: "vanilla", limit: 200);
-                foreach (var item in search.Items)
+                foreach (var fullAssetPath in _assetIndex.ListJsonAssetPathsByPrefix(profile, domain, prefix, sourceModId: "vanilla"))
                 {
-                    if (item.FullAssetPath.StartsWith($"{domain}:{prefix}", StringComparison.OrdinalIgnoreCase) &&
-                        item.FullAssetPath.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
-                    {
-                        matches.Add(item.FullAssetPath);
-                    }
+                    matches.Add(fullAssetPath);
                 }
 
                 return matches.OrderBy(m => m, StringComparer.OrdinalIgnoreCase).ToList();
@@ -309,6 +308,11 @@ public sealed class JsonPatchSimulatorService
                     }
 
                     var patch = ParsePatchObject(patchObj);
+                    if (!string.IsNullOrWhiteSpace(targetFilter) &&
+                        !MatchesTargetFilter(patch.File, targetFilter))
+                    {
+                        continue;
+                    }
 
                     if (!patch.Enabled)
                     {
@@ -552,7 +556,7 @@ public sealed class JsonPatchSimulatorService
         {
             var id = Path.GetFileNameWithoutExtension(fullPath).ToLowerInvariant();
             var content = File.ReadAllText(fullPath, Encoding.UTF8);
-            return new LoadedMod(id, isTarget, Array.Empty<string>(), new(), new(), [(Path.GetFileName(fullPath), content)]);
+            return new LoadedMod(id, "Universal", isTarget, Array.Empty<string>(), new(), new(), [(Path.GetFileName(fullPath), content)]);
         }
 
         var regular = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -603,9 +607,12 @@ public sealed class JsonPatchSimulatorService
             }
         }
 
-        var (modId, deps) = ParseModInfoMeta(modInfoRaw, Path.GetFileNameWithoutExtension(fullPath).ToLowerInvariant());
+        var fallbackId = Directory.Exists(fullPath)
+            ? Path.GetFileName(fullPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)).ToLowerInvariant()
+            : Path.GetFileNameWithoutExtension(fullPath).ToLowerInvariant();
+        var (modId, modSide, deps) = ParseModInfoMeta(modInfoRaw, fallbackId);
         patches.Sort((a, b) => StringComparer.OrdinalIgnoreCase.Compare(a.PatchFile, b.PatchFile));
-        return new LoadedMod(modId, isTarget, deps, regular, compat, patches);
+        return new LoadedMod(modId, modSide, isTarget, deps, regular, compat, patches);
     }
 
     private static IEnumerable<string> EnumerateJsonFiles(string dir)
@@ -660,22 +667,24 @@ public sealed class JsonPatchSimulatorService
         regular[$"{domain}:{rel}"] = content;
     }
 
-    private static (string ModId, IReadOnlyList<string> Dependencies) ParseModInfoMeta(string? raw, string fallbackId)
+    private static (string ModId, string Side, IReadOnlyList<string> Dependencies) ParseModInfoMeta(string? raw, string fallbackId)
     {
         if (string.IsNullOrWhiteSpace(raw))
         {
-            return (fallbackId, Array.Empty<string>());
+            return (fallbackId, "Universal", Array.Empty<string>());
         }
 
         try
         {
             if (RelaxedJsonParser.Parse(raw) is not JObject obj)
             {
-                return (fallbackId, Array.Empty<string>());
+                return (fallbackId, "Universal", Array.Empty<string>());
             }
 
             var id = obj.Properties().FirstOrDefault(p => p.Name.Equals("modid", StringComparison.OrdinalIgnoreCase))?.Value?.ToString();
             var modId = string.IsNullOrWhiteSpace(id) ? fallbackId : id.Trim().ToLowerInvariant();
+            var sideRaw = obj.Properties().FirstOrDefault(p => p.Name.Equals("side", StringComparison.OrdinalIgnoreCase))?.Value?.ToString();
+            var modSide = string.IsNullOrWhiteSpace(sideRaw) ? "Universal" : sideRaw.Trim();
 
             var deps = new List<string>();
             var depProp = obj.Properties().FirstOrDefault(p => p.Name.Equals("dependencies", StringComparison.OrdinalIgnoreCase));
@@ -687,12 +696,29 @@ public sealed class JsonPatchSimulatorService
                 }
             }
 
-            return (modId, deps);
+            return (modId, modSide, deps);
         }
         catch
         {
-            return (fallbackId, Array.Empty<string>());
+            return (fallbackId, "Universal", Array.Empty<string>());
         }
+    }
+
+    private static bool IsModCompatibleWithSide(string modSide, string simulatedSide)
+    {
+        if (simulatedSide.Equals("Universal", StringComparison.OrdinalIgnoreCase) ||
+            modSide.Equals("Universal", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        return modSide.Equals(simulatedSide, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool MatchesTargetFilter(string? fileSpec, string targetFilter)
+    {
+        if (string.IsNullOrWhiteSpace(fileSpec)) return false;
+        if (fileSpec.EndsWith('*')) return true;
+        return fileSpec.Contains(targetFilter, StringComparison.OrdinalIgnoreCase);
     }
 
     private static List<LoadedMod> SortModsByDependencies(List<LoadedMod> mods)
@@ -803,6 +829,7 @@ public sealed class JsonPatchSimulatorService
 
     private sealed record LoadedMod(
         string ModId,
+        string Side,
         bool IsTarget,
         IReadOnlyList<string> Dependencies,
         Dictionary<string, string> RegularJsonAssets,

@@ -139,7 +139,8 @@ public sealed partial class ModValidatorService
                 }
             }
 
-            // 3. Optional C# build when folder has .csproj
+            // 3. Optional C# build when folder has .csproj (freshly built DLLs take precedence over stale disk DLLs)
+            var builtDlls = new List<(string DisplayPath, string DiskPath, bool IsTemp)>();
             if (isDir && buildCode)
             {
                 var csprojs = Directory.EnumerateFiles(fullPath, "*.csproj", SearchOption.TopDirectoryOnly).ToList();
@@ -152,7 +153,7 @@ public sealed partial class ModValidatorService
                         {
                             var buildOut = Path.Combine(Path.GetTempPath(), "vsmodtoolkit_build_" + Guid.NewGuid().ToString("N"));
                             tempDirs.Add(buildOut);
-                            TryBuildCsproj(csproj, gamePath, buildOut, fullPath, dllFiles, diagnostics);
+                            TryBuildCsproj(csproj, gamePath, buildOut, fullPath, builtDlls, diagnostics);
                         }
                     }
                 }
@@ -160,7 +161,7 @@ public sealed partial class ModValidatorService
 
             // 4. Inspect DLLs (bundled game DLL warning + BR-05 1.23 CIL side-isolation)
             var scannedDllNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var (displayPath, diskPath, _) in dllFiles)
+            foreach (var (displayPath, diskPath, _) in builtDlls.Concat(dllFiles))
             {
                 var fileName = Path.GetFileName(displayPath);
                 if (GameProvidedDlls.Contains(fileName))
@@ -573,9 +574,10 @@ public sealed partial class ModValidatorService
         List<ValidationDiagnostic> diagnostics)
     {
         var vanillaLookupCache = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
-        VisitRefs(root, null);
+        var assetDomain = ResolveAssetDomain(relPath, root, modId);
+        VisitRefs(root);
 
-        void VisitRefs(JToken token, string? parentPropName)
+        void VisitRefs(JToken token)
         {
             if (token is JObject obj)
             {
@@ -587,6 +589,17 @@ public sealed partial class ModValidatorService
                     {
                         CheckBaseRef(prop.Value, "shapes", ".json");
                     }
+                    else if (pName.Equals("shapeByType", StringComparison.OrdinalIgnoreCase) ||
+                             pName.Equals("shapeInventoryByType", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (prop.Value is JObject byTypeObj)
+                        {
+                            foreach (var branch in byTypeObj.Properties())
+                            {
+                                CheckBaseRef(branch.Value, "shapes", ".json");
+                            }
+                        }
+                    }
                     else if (pName.Equals("textures", StringComparison.OrdinalIgnoreCase) && prop.Value is JObject texObj)
                     {
                         foreach (var texProp in texObj.Properties())
@@ -594,26 +607,36 @@ public sealed partial class ModValidatorService
                             CheckBaseRef(texProp.Value, "textures", ".png");
                         }
                     }
-                    else if (pName.Equals("sounds", StringComparison.OrdinalIgnoreCase) && prop.Value is JObject sndObj)
+                    else if (pName.Equals("texturesByType", StringComparison.OrdinalIgnoreCase) && prop.Value is JObject texByTypeObj)
                     {
-                        foreach (var sndProp in sndObj.Properties())
+                        foreach (var branch in texByTypeObj.Properties())
                         {
-                            if (sndProp.Value is JValue { Type: JTokenType.String } sv)
+                            if (branch.Value is JObject branchTexObj)
                             {
-                                VerifyAssetRef(sv.Value<string>()!, "sounds", ".ogg", sndProp);
+                                foreach (var texProp in branchTexObj.Properties())
+                                {
+                                    CheckBaseRef(texProp.Value, "textures", ".png");
+                                }
                             }
                         }
                     }
-                    else if (pName.Equals("base", StringComparison.OrdinalIgnoreCase) &&
-                             parentPropName is not null &&
-                             parentPropName.Contains("texture", StringComparison.OrdinalIgnoreCase) &&
-                             prop.Value is JValue { Type: JTokenType.String } tv)
+                    else if (pName.Equals("sounds", StringComparison.OrdinalIgnoreCase) && prop.Value is JObject sndObj)
                     {
-                        VerifyAssetRef(tv.Value<string>()!, "textures", ".png", prop);
+                        CheckSoundsObject(sndObj);
+                    }
+                    else if (pName.Equals("soundsByType", StringComparison.OrdinalIgnoreCase) && prop.Value is JObject sndByTypeObj)
+                    {
+                        foreach (var branch in sndByTypeObj.Properties())
+                        {
+                            if (branch.Value is JObject branchSndObj)
+                            {
+                                CheckSoundsObject(branchSndObj);
+                            }
+                        }
                     }
                     else
                     {
-                        VisitRefs(prop.Value, pName);
+                        VisitRefs(prop.Value);
                     }
                 }
             }
@@ -621,7 +644,30 @@ public sealed partial class ModValidatorService
             {
                 foreach (var item in arr)
                 {
-                    VisitRefs(item, parentPropName);
+                    VisitRefs(item);
+                }
+            }
+        }
+
+        void CheckSoundsObject(JObject sndObj)
+        {
+            foreach (var sndProp in sndObj.Properties())
+            {
+                if (sndProp.Value is JValue { Type: JTokenType.String } sv)
+                {
+                    VerifyAssetRef(sv.Value<string>()!, "sounds", ".ogg", sndProp);
+                }
+                else if (sndProp.Value is JObject nestedObj)
+                {
+                    var pathProp = nestedObj.Properties().FirstOrDefault(p => p.Name.Equals("path", StringComparison.OrdinalIgnoreCase));
+                    if (pathProp?.Value is JValue { Type: JTokenType.String } pv)
+                    {
+                        VerifyAssetRef(pv.Value<string>()!, "sounds", ".ogg", pathProp);
+                    }
+                    else if (sndProp.Name.Equals("byTool", StringComparison.OrdinalIgnoreCase))
+                    {
+                        CheckSoundsObject(nestedObj);
+                    }
                 }
             }
         }
@@ -640,21 +686,25 @@ public sealed partial class ModValidatorService
 
         void VerifyAssetRef(string rawRef, string category, string ext, JProperty prop)
         {
-            if (string.IsNullOrWhiteSpace(rawRef) || rawRef.Contains('{') || rawRef.Contains('}') || rawRef.Contains('*'))
+            if (string.IsNullOrWhiteSpace(rawRef) ||
+                rawRef.Equals("inherit", StringComparison.OrdinalIgnoreCase) ||
+                rawRef.Contains('{') ||
+                rawRef.Contains('}') ||
+                rawRef.Contains('*'))
             {
                 return;
             }
 
             var hasDomain = rawRef.Contains(':');
-            var domain = hasDomain ? rawRef[..rawRef.IndexOf(':')].ToLowerInvariant() : "game";
+            // VS JsonUtil.CreateSerializerForDomain(baseType.Code.Domain) defaults unprefixed refs to the asset's own domain
+            var domain = hasDomain ? rawRef[..rawRef.IndexOf(':')].ToLowerInvariant() : assetDomain;
             var pathPart = (hasDomain ? rawRef[(rawRef.IndexOf(':') + 1)..] : rawRef).TrimStart('/').Replace('\\', '/');
-            var normalizedRel = pathPart.StartsWith(category + "/", StringComparison.OrdinalIgnoreCase)
+            var normalizedRelNoExt = pathPart.StartsWith(category + "/", StringComparison.OrdinalIgnoreCase)
                 ? pathPart
                 : $"{category}/{pathPart}";
-            if (!normalizedRel.EndsWith(ext, StringComparison.OrdinalIgnoreCase))
-            {
-                normalizedRel += ext;
-            }
+            var normalizedRel = normalizedRelNoExt.EndsWith(ext, StringComparison.OrdinalIgnoreCase)
+                ? normalizedRelNoExt
+                : normalizedRelNoExt + ext;
 
             var fullAsset = $"{domain}:{normalizedRel}";
             if (modAssets.Contains(fullAsset))
@@ -662,32 +712,38 @@ public sealed partial class ModValidatorService
                 return;
             }
 
+            // Numbered sound prefixes (e.g. 'walk/wood' -> 'sounds/walk/wood1.ogg')
+            if (category == "sounds")
+            {
+                var prefix = $"{domain}:{normalizedRelNoExt}";
+                if (modAssets.Any(a => a.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && a.EndsWith(ext, StringComparison.OrdinalIgnoreCase)))
+                {
+                    return;
+                }
+                if (profile is not null && _assetIndex.AssetExistsByPrefix(profile, domain, normalizedRelNoExt, ext, "vanilla"))
+                {
+                    return;
+                }
+            }
+
             if (profile is not null && AssetExistsInVanilla(profile, fullAsset, vanillaLookupCache))
             {
                 return;
             }
 
-            // If no profile is registered and the ref points to game:/survival:/creative:, don't false-positive unless mod-local asset exists
             if (profile is null && domain is "game" or "survival" or "creative")
             {
-                if (!hasDomain && !string.IsNullOrEmpty(modId) && modAssets.Contains($"{modId}:{normalizedRel}"))
-                {
-                    var lineHint = (prop as IJsonLineInfo)?.HasLineInfo() == true ? ((IJsonLineInfo)prop).LineNumber : (int?)null;
-                    diagnostics.Add(new ValidationDiagnostic(
-                        "MISSING-ASSET-REF",
-                        ValidationSeverity.Warning,
-                        relPath,
-                        lineHint,
-                        $"Asset reference '{rawRef}' resolves to '{fullAsset}' which was not found.",
-                        $"Did you forget the domain prefix '{modId}:'? Found '{modId}:{normalizedRel}' inside this mod."));
-                }
                 return;
             }
 
             string? suggestion = null;
-            if (!hasDomain && !string.IsNullOrEmpty(modId) && modAssets.Contains($"{modId}:{normalizedRel}"))
+            if (!hasDomain && !domain.Equals("game", StringComparison.OrdinalIgnoreCase) && profile is not null)
             {
-                suggestion = $"Did you forget the domain prefix '{modId}:'? Vanilla defaults unprefixed paths to 'game:', and '{modId}:{normalizedRel}' exists in this mod.";
+                var gameAsset = $"game:{normalizedRel}";
+                if (AssetExistsInVanilla(profile, gameAsset, vanillaLookupCache))
+                {
+                    suggestion = $"Found '{gameAsset}' in vanilla. Prefix with 'game:' if referencing the vanilla asset.";
+                }
             }
 
             var line = (prop as IJsonLineInfo)?.HasLineInfo() == true ? ((IJsonLineInfo)prop).LineNumber : (int?)null;
@@ -701,6 +757,26 @@ public sealed partial class ModValidatorService
         }
     }
 
+    private static string ResolveAssetDomain(string relPath, JToken root, string? modId)
+    {
+        if (root is JObject obj)
+        {
+            var code = obj.Properties().FirstOrDefault(p => p.Name.Equals("code", StringComparison.OrdinalIgnoreCase))?.Value?.ToString();
+            if (!string.IsNullOrWhiteSpace(code) && code.Contains(':'))
+            {
+                return code[..code.IndexOf(':')].Trim().ToLowerInvariant();
+            }
+        }
+
+        var parts = relPath.Replace('\\', '/').Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length >= 2 && parts[0].Equals("assets", StringComparison.OrdinalIgnoreCase))
+        {
+            return parts[1].ToLowerInvariant();
+        }
+
+        return string.IsNullOrWhiteSpace(modId) ? "game" : modId.Trim().ToLowerInvariant();
+    }
+
     private bool AssetExistsInVanilla(VsInstallProfile profile, string fullAssetPath, Dictionary<string, bool> cache)
     {
         if (cache.TryGetValue(fullAssetPath, out var cached))
@@ -708,11 +784,7 @@ public sealed partial class ModValidatorService
             return cached;
         }
 
-        var colon = fullAssetPath.IndexOf(':');
-        var domain = fullAssetPath[..colon];
-        var rel = fullAssetPath[(colon + 1)..];
-        var res = _assetIndex.SearchAssets(profile, query: rel, domain: domain, limit: 5);
-        var found = res.Items.Any(i => i.FullAssetPath.Equals(fullAssetPath, StringComparison.OrdinalIgnoreCase));
+        var found = _assetIndex.AssetExists(profile, fullAssetPath, sourceModId: "vanilla");
         cache[fullAssetPath] = found;
         return found;
     }
@@ -742,14 +814,22 @@ public sealed partial class ModValidatorService
             return;
         }
 
-        var stdout = proc.StandardOutput.ReadToEnd();
-        var stderr = proc.StandardError.ReadToEnd();
-        if (!proc.WaitForExit(90_000))
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        var stdoutTask = proc.StandardOutput.ReadToEndAsync(cts.Token);
+        var stderrTask = proc.StandardError.ReadToEndAsync(cts.Token);
+        try
+        {
+            proc.WaitForExitAsync(cts.Token).GetAwaiter().GetResult();
+        }
+        catch (OperationCanceledException)
         {
             try { proc.Kill(entireProcessTree: true); } catch { }
             diagnostics.Add(new ValidationDiagnostic("CSHARP-BUILD-FAILED", ValidationSeverity.Error, relCsproj, null, "'dotnet build' timed out after 90s."));
             return;
         }
+
+        var stdout = stdoutTask.IsCompletedSuccessfully ? stdoutTask.Result : "";
+        var stderr = stderrTask.IsCompletedSuccessfully ? stderrTask.Result : "";
 
         if (proc.ExitCode != 0)
         {

@@ -108,6 +108,10 @@ public sealed class JsonPatchSimulatorTests : IDisposable
         TavisJsonPatchEngine.Apply(doc, new VsJsonPatch("remove", "/arr/0"));
         Assert.Equal(2, doc["arr"]![0]!.Value<int>());
 
+        // root replace throws PatchApplicationException (not raw InvalidOperationException)
+        Assert.Throws<PatchApplicationException>(() =>
+            TavisJsonPatchEngine.Apply(doc, new VsJsonPatch("replace", "", JToken.Parse("{}"))));
+
         // missing pointer path reports exact traversed prefix
         var notFound = Assert.Throws<PatchPathNotFoundException>(() =>
             TavisJsonPatchEngine.Apply(doc, new VsJsonPatch("replace", "/a/missing/deep", JToken.Parse("1"))));
@@ -266,6 +270,55 @@ public sealed class JsonPatchSimulatorTests : IDisposable
         var with = _simulator.SimulatePatches(modDir, version: "fake", enabledModIds: ["othermod"]);
         Assert.Equal(1, with.AppliedCount);
         Assert.Contains("\"compatApplied\": true", with.ModifiedAssets.Single().AfterJson);
+    }
+
+    [Fact]
+    public void Simulate_WildcardOver200Assets_TargetFilter_AndClientModpackSideExclusion()
+    {
+        // Populate 215 JSON files + 20 PNG files under game:blocktypes/many/ to prove no 200-row truncation
+        var manyDir = Path.Combine(_fakeVsDir, "assets", "game", "blocktypes", "many");
+        Directory.CreateDirectory(manyDir);
+        for (int i = 0; i < 215; i++)
+        {
+            File.WriteAllText(Path.Combine(manyDir, $"b{i:D3}.json"), $$"""{ "code": "b{{i}}", "attributes": {} }""");
+        }
+        for (int i = 0; i < 20; i++)
+        {
+            File.WriteAllBytes(Path.Combine(manyDir, $"tex{i:D2}.png"), [1, 2, 3]);
+        }
+        _assetIndex.BuildOrRefreshIndex(_registry.ResolveInstall("fake"), includeModPaths: false);
+
+        // Client-only modpack mod must be skipped when simulating Server side
+        var clientOnlyMod = Path.Combine(_tempRoot, "clientonly");
+        Directory.CreateDirectory(Path.Combine(clientOnlyMod, "assets", "clientonly", "patches"));
+        File.WriteAllText(Path.Combine(clientOnlyMod, "modinfo.json"), """
+        { "type": "Content", "modid": "clientonly", "name": "Client Only", "version": "1.0.0", "side": "Client" }
+        """);
+        File.WriteAllText(Path.Combine(clientOnlyMod, "assets", "clientonly", "patches", "strip.json"), """
+        [ { "op": "remove", "path": "/attributes", "file": "game:blocktypes/many/b000.json" } ]
+        """);
+
+        var patchMod = Path.Combine(_tempRoot, "bulkpatch");
+        Directory.CreateDirectory(Path.Combine(patchMod, "assets", "bulkpatch", "patches"));
+        File.WriteAllText(Path.Combine(patchMod, "modinfo.json"), """
+        { "type": "Content", "modid": "bulkpatch", "name": "Bulk Patch", "version": "1.0.0" }
+        """);
+        File.WriteAllText(Path.Combine(patchMod, "assets", "bulkpatch", "patches", "all.json"), """
+        [
+          { "op": "add", "path": "/attributes/bulk", "value": true, "file": "game:blocktypes/many/*" },
+          { "op": "add", "path": "/attributes/skipme", "value": true, "file": "game:blocktypes/stone/basalt.json", "enabled": false }
+        ]
+        """);
+
+        var fullReport = _simulator.SimulatePatches(patchMod, version: "fake", side: "Server", extraModPaths: [clientOnlyMod]);
+        Assert.Equal(0, fullReport.ErrorCount);
+        Assert.Equal(215, fullReport.AppliedCount);
+        Assert.DoesNotContain("clientonly", fullReport.LoadOrder);
+
+        // targetFilter excludes unrelated skipped basalt entry
+        var filtered = _simulator.SimulatePatches(patchMod, version: "fake", side: "Server", targetFilter: "many/b000");
+        Assert.Equal(1, filtered.AppliedCount);
+        Assert.Equal(0, filtered.SkippedCount);
     }
 
     [Fact]

@@ -241,6 +241,11 @@ public static class TavisJsonPatchEngine
 
     private static void ApplyReplace(JToken root, ParsedPointer pointer, JToken value)
     {
+        if (pointer.Tokens.Count == 0)
+        {
+            throw new PatchApplicationException("Cannot replace root document via 'replace' with empty pointer.");
+        }
+
         var target = Find(root, pointer, skipLast: false);
         target.Replace(value);
     }

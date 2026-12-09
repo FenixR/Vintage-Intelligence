@@ -69,7 +69,9 @@ public sealed class ModScaffolderTests : IDisposable
         var contentDir = Path.Combine(_tempRoot, "content_mod");
         var contentRes = svc.Scaffold(new ScaffoldRequest(contentDir, "mycontent", "My Content", TemplateType: "content"));
         Assert.True(File.Exists(Path.Combine(contentDir, "modinfo.json")));
-        Assert.True(File.Exists(Path.Combine(contentDir, "assets", "mycontent", "patches", "sample-patch.json")));
+        var samplePatchPath = Path.Combine(contentDir, "assets", "mycontent", "patches", "sample-patch.json");
+        Assert.True(File.Exists(samplePatchPath));
+        Assert.Contains("survival:itemtypes/resource/stone.json", File.ReadAllText(samplePatchPath));
         AssertAllJsonValidAndClean(contentDir);
     }
 

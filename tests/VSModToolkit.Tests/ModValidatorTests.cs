@@ -184,16 +184,34 @@ public sealed class ModValidatorTests : IDisposable
           textures: {
             side: { base: "block/custom" },
             top: { base: "refsmod:block/{variant}" },
-            bottom: { base: "refsmod:block/missingtex" }
+            bottom: { base: "refsmod:block/missingtex" },
+            inherited: { base: "inherit" }
+          },
+          texturesByType: {
+            "*-extra": {
+              all: { base: "refsmod:block/missingbytype" }
+            }
+          },
+          sounds: {
+            walk: "walk/customstep",
+            place: { path: "refsmod:block/missingsound" }
           }
         }
         """);
+        Directory.CreateDirectory(Path.Combine(dir, "assets", "refsmod", "sounds", "walk"));
+        File.WriteAllBytes(Path.Combine(dir, "assets", "refsmod", "sounds", "walk", "customstep1.ogg"), [1, 2, 3]);
 
         var report = _validator.ValidateMod(dir, buildCode: false);
         Assert.Contains(report.Diagnostics, d => d.RuleId == "1.23-ENTITY-MULTIPLY-DOMAIN" && d.Message.Contains("pig-male"));
         Assert.Contains(report.Diagnostics, d => d.RuleId == "1.23-ENTITY-MULTIPLY-DOMAIN" && d.Message.Contains("pig-piglet"));
-        Assert.Contains(report.Diagnostics, d => d.RuleId == "MISSING-ASSET-REF" && d.Message.Contains("block/custom") && (d.Suggestion?.Contains("refsmod:") ?? false));
+        // Unprefixed 'block/custom' resolves to asset's own domain (refsmod:textures/block/custom.png) -> NO warning!
+        Assert.DoesNotContain(report.Diagnostics, d => d.RuleId == "MISSING-ASSET-REF" && d.Message.Contains("block/custom"));
+        // 'inherit' sentinel and numbered sound prefix 'walk/customstep' -> customstep1.ogg -> NO warning!
+        Assert.DoesNotContain(report.Diagnostics, d => d.RuleId == "MISSING-ASSET-REF" && d.Message.Contains("inherit"));
+        Assert.DoesNotContain(report.Diagnostics, d => d.RuleId == "MISSING-ASSET-REF" && d.Message.Contains("customstep"));
         Assert.Contains(report.Diagnostics, d => d.RuleId == "MISSING-ASSET-REF" && d.Message.Contains("missingtex"));
+        Assert.Contains(report.Diagnostics, d => d.RuleId == "MISSING-ASSET-REF" && d.Message.Contains("missingbytype"));
+        Assert.Contains(report.Diagnostics, d => d.RuleId == "MISSING-ASSET-REF" && d.Message.Contains("missingsound"));
         Assert.DoesNotContain(report.Diagnostics, d => d.RuleId == "MISSING-ASSET-REF" && d.Message.Contains("{variant}"));
     }
 
@@ -306,6 +324,52 @@ public sealed class ModValidatorTests : IDisposable
         var cleanReport = _validator.ValidateMod(uniCleanDir, buildCode: false);
         Assert.DoesNotContain(cleanReport.Diagnostics, d => d.RuleId == "1.23-SIDE-VIOLATION");
         Assert.True(cleanReport.IsValid, string.Join("; ", cleanReport.Diagnostics.Select(d => $"{d.RuleId}: {d.Message}")));
+
+        // 5. Universal BlockEntityContainer subclass touching OpenTK in Initialize + generic MethodSpecification in Start -> VIOLATIONS
+        var uniBeDir = CompileModAssembly(
+            Path.Combine(_tempRoot, "uni_be"),
+            stubDll,
+            "unibe",
+            "Universal",
+            """
+            using Vintagestory.API.Common;
+            using Vintagestory.GameContent;
+            public class MyChest : BlockEntityContainer
+            {
+                public override void Initialize(ICoreAPI api)
+                {
+                    OpenTK.Graphics.GL.Clear();
+                }
+            }
+            public class GenericCallMod : ModSystem
+            {
+                public override void Start(ICoreAPI api) => Touch<Cairo.Context>();
+                private void Touch<T>() { }
+            }
+            """);
+        var beReport = _validator.ValidateMod(uniBeDir, buildCode: false);
+        Assert.Contains(beReport.Diagnostics, d => d.RuleId == "1.23-SIDE-VIOLATION" && d.Message.Contains("OpenTK.Graphics.GL"));
+        Assert.Contains(beReport.Diagnostics, d => d.RuleId == "1.23-SIDE-VIOLATION" && d.Message.Contains("Cairo.Context"));
+    }
+
+    [Fact]
+    public void Validate_CaseInsensitiveVariantGroupsAndMissingModInfo_Detected()
+    {
+        var dir = Path.Combine(_tempRoot, "no_modinfo");
+        Directory.CreateDirectory(Path.Combine(dir, "assets", "nomod", "blocktypes"));
+        File.WriteAllText(Path.Combine(dir, "assets", "nomod", "blocktypes", "huge.json"), """
+        {
+          code: "huge",
+          variantGroups: [
+            { code: "a", states: ["1","2","3","4","5","6","7","8","9","10","11","12","13","14","15","16","17","18","19","20","21","22","23","24","25","26","27","28","29","30","31","32","33","34","35","36","37","38","39","40","41","42","43","44","45","46","47","48","49","50","51","52","53","54","55","56","57","58","59","60","61","62","63","64","65","66","67","68","69","70","71","72","73","74","75","76","77","78","79","80","81","82","83","84","85","86","87","88","89","90","91","92","93","94","95","96","97","98","99","100","101"] },
+            { code: "b", states: ["1","2","3","4","5","6","7","8","9","10","11","12","13","14","15","16","17","18","19","20","21","22","23","24","25","26","27","28","29","30","31","32","33","34","35","36","37","38","39","40","41","42","43","44","45","46","47","48","49","50","51","52","53","54","55","56","57","58","59","60","61","62","63","64","65","66","67","68","69","70","71","72","73","74","75","76","77","78","79","80","81","82","83","84","85","86","87","88","89","90","91","92","93","94","95","96","97","98","99","100","101"] }
+          ]
+        }
+        """);
+
+        var report = _validator.ValidateMod(dir, version: "unregistered", buildCode: false);
+        Assert.Contains(report.Diagnostics, d => d.RuleId == "MODINFO-MISSING" && d.Severity == ValidationSeverity.Error);
+        Assert.Contains(report.Diagnostics, d => d.RuleId == "VARIANT-EXPLOSION" && d.Severity == ValidationSeverity.Warning);
     }
 
     [Fact]
@@ -372,6 +436,17 @@ public sealed class ModValidatorTests : IDisposable
         namespace Cairo
         {
             public class Context { public void Paint() { } }
+        }
+        namespace OpenTK.Graphics
+        {
+            public static class GL { public static void Clear() { } }
+        }
+        namespace Vintagestory.GameContent
+        {
+            public class BlockEntityContainer
+            {
+                public virtual void Initialize(Vintagestory.API.Common.ICoreAPI api) { }
+            }
         }
         """);
 
