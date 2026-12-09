@@ -1,0 +1,55 @@
+# OS / System
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Secrets & Credentials
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+certs/
+config_admin.json
+*.pfx
+*.p12
+*.p8
+*.crt
+*.csr
+id_rsa*
+id_ed25519*
+id_ecdsa*
+
+# Databases & Local Caches
+*.sqlite
+*.sqlite3
+*.db
+*.db-wal
+*.db-shm
+installs.json
+
+# .NET Build & Publish Outputs
+bin/
+obj/
+publish/
+dist/
+*.suo
+*.user
+.vs/
+.vscode/
+.idea/
+TestResults/
+!*.slnx
+
+# Local Agent, Scratch & Obsidian Notes
+_notes/
+.serena/
+.claude/
+.superpowers/
+sandbox/
+temp/
+logs/
+reports/
+*.pyc
+__pycache__/
+.venv/

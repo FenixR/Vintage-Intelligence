@@ -1,0 +1,28 @@
+# Dual Non-Commercial License — VintageStoryModding (VSModToolkit)
+
+Copyright (c) 2026 FNXR
+
+This repository is dual-licensed by file category for free, non-commercial use:
+
+## 1. Software, MCP Server, CLI, Tests, and Scripts
+All source code and executable scripts under `src/`, `tests/`, and `scripts/` (as well as
+solution/project build files) are licensed under the **PolyForm Noncommercial License 1.0.0**.
+
+- Full license terms: https://polyformproject.org/licenses/noncommercial/1.0.0/
+- Summary: Free to use, copy, modify, and distribute for non-commercial purposes (including
+  personal modding, education, research, and non-profit projects). Commercial use requires
+  separate permission from the copyright holder.
+
+## 2. Agent Skills, Documentation, and Mod Templates
+All documentation, agent skill definitions, and mod templates under `skills/`, `docs/`,
+`templates/`, `AGENTS.md`, and `README.md` are licensed under the **Creative Commons
+Attribution-NonCommercial-ShareAlike 4.0 International License (CC BY-NC-SA 4.0)**.
+
+- Full license terms: https://creativecommons.org/licenses/by-nc-sa/4.0/
+- Summary: Free to share and adapt for non-commercial purposes with attribution and under the
+  same license terms.
+
+## 3. Third-Party & Game Assets Notice
+Vintage Story is a trademark and copyrighted work of Anego Studios. This repository does NOT
+contain or redistribute Vintage Story game binaries, vanilla assets, or third-party mods.
+All tooling operates read-only against the user's own legally obtained local game installation.
