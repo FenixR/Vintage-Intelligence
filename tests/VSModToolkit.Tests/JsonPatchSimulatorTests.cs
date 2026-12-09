@@ -1,0 +1,305 @@
+using Newtonsoft.Json.Linq;
+using VSModToolkit.Core.Assets;
+using VSModToolkit.Core.InstallRegistry;
+using VSModToolkit.Core.Patches;
+using Xunit;
+
+namespace VSModToolkit.Tests;
+
+public sealed class JsonPatchSimulatorTests : IDisposable
+{
+    private readonly string _tempRoot;
+    private readonly string _homeDir;
+    private readonly string _fakeVsDir;
+    private readonly InstallRegistryService _registry;
+    private readonly AssetIndexService _assetIndex;
+    private readonly JsonPatchSimulatorService _simulator;
+
+    public JsonPatchSimulatorTests()
+    {
+        _tempRoot = Path.Combine(Path.GetTempPath(), "vsmodtoolkit_patch_" + Guid.NewGuid().ToString("N"));
+        _homeDir = Path.Combine(_tempRoot, "home");
+        _fakeVsDir = Path.Combine(_tempRoot, "vs_game");
+        Directory.CreateDirectory(_homeDir);
+        Directory.CreateDirectory(Path.Combine(_fakeVsDir, "assets", "game", "blocktypes", "stone"));
+        Directory.CreateDirectory(Path.Combine(_fakeVsDir, "assets", "survival", "blocktypes"));
+
+        File.Copy(typeof(JsonPatchSimulatorTests).Assembly.Location, Path.Combine(_fakeVsDir, "VintagestoryAPI.dll"), overwrite: true);
+        File.WriteAllText(Path.Combine(_fakeVsDir, "Vintagestory.runtimeconfig.json"), """{"runtimeOptions":{"tfm":"net10.0"}}""");
+        File.WriteAllText(Path.Combine(_fakeVsDir, "assets", "game", "blocktypes", "stone", "granite.json"), """
+        {
+          code: "rock-granite",
+          attributes: {
+            handbook: { exclude: false },
+            existing: { a: 1 }
+          },
+          behaviors: [ { name: "Base" } ]
+        }
+        """);
+        File.WriteAllText(Path.Combine(_fakeVsDir, "assets", "game", "blocktypes", "stone", "basalt.json"), """
+        {
+          code: "rock-basalt",
+          attributes: { handbook: { exclude: false } },
+          behaviors: []
+        }
+        """);
+
+        _registry = new InstallRegistryService(new ToolkitPaths(_homeDir));
+        _registry.RegisterInstall(_fakeVsDir, "fake", setAsDefault: true);
+        _assetIndex = new AssetIndexService(_registry);
+        _simulator = new JsonPatchSimulatorService(_registry, _assetIndex);
+    }
+
+    public void Dispose()
+    {
+        try { if (Directory.Exists(_tempRoot)) Directory.Delete(_tempRoot, recursive: true); } catch { }
+    }
+
+    [Fact]
+    public void TavisEngine_SupportsAllSevenOperationsAndPointerErrors()
+    {
+        var doc = RelaxedJsonParser.Parse("""
+        {
+          "a": { "x": 1 },
+          "arr": [10, 20],
+          "src": { "k": "v" },
+          "slash/key": 42
+        }
+        """);
+
+        // add (replaces key)
+        TavisJsonPatchEngine.Apply(doc, new VsJsonPatch("add", "/newKey", JToken.Parse("123")));
+        Assert.Equal(123, doc["newKey"]!.Value<int>());
+
+        // addmerge (merges JObject without wiping x)
+        TavisJsonPatchEngine.Apply(doc, new VsJsonPatch("addmerge", "/a", JToken.Parse("""{"y": 2}""")));
+        Assert.Equal(1, doc["a"]!["x"]!.Value<int>());
+        Assert.Equal(2, doc["a"]!["y"]!.Value<int>());
+
+        // addeach at '-' and '0'
+        TavisJsonPatchEngine.Apply(doc, new VsJsonPatch("addeach", "/arr/-", JToken.Parse("[30, 40]")));
+        TavisJsonPatchEngine.Apply(doc, new VsJsonPatch("addeach", "/arr/0", JToken.Parse("[1, 2]")));
+        Assert.Equal([1, 2, 10, 20, 30, 40], doc["arr"]!.Select(x => x.Value<int>()).ToArray());
+
+        // addeach missing index/'-' must fail cleanly
+        var badEach = Assert.Throws<PatchApplicationException>(() =>
+            TavisJsonPatchEngine.Apply(doc, new VsJsonPatch("addeach", "/arr", JToken.Parse("[99]"))));
+        Assert.Contains("-", badEach.Message);
+
+        // replace with ~1 escape
+        TavisJsonPatchEngine.Apply(doc, new VsJsonPatch("replace", "/slash~1key", JToken.Parse("99")));
+        Assert.Equal(99, doc["slash/key"]!.Value<int>());
+
+        // copy & move
+        TavisJsonPatchEngine.Apply(doc, new VsJsonPatch("copy", "/copied", null, FromPath: "/src"));
+        Assert.Equal("v", doc["copied"]!["k"]!.Value<string>());
+
+        TavisJsonPatchEngine.Apply(doc, new VsJsonPatch("move", "/moved", null, FromPath: "/src"));
+        Assert.Null(doc["src"]);
+        Assert.Equal("v", doc["moved"]!["k"]!.Value<string>());
+
+        // self-descendant move rejected
+        Assert.Throws<PatchApplicationException>(() =>
+            TavisJsonPatchEngine.Apply(doc, new VsJsonPatch("move", "/moved/sub", null, FromPath: "/moved")));
+
+        // remove property and array element
+        TavisJsonPatchEngine.Apply(doc, new VsJsonPatch("remove", "/copied"));
+        Assert.Null(doc["copied"]);
+        TavisJsonPatchEngine.Apply(doc, new VsJsonPatch("remove", "/arr/0"));
+        Assert.Equal(2, doc["arr"]![0]!.Value<int>());
+
+        // missing pointer path reports exact traversed prefix
+        var notFound = Assert.Throws<PatchPathNotFoundException>(() =>
+            TavisJsonPatchEngine.Apply(doc, new VsJsonPatch("replace", "/a/missing/deep", JToken.Parse("1"))));
+        Assert.Contains("/a", notFound.Message);
+        Assert.Contains("missing", notFound.Message);
+    }
+
+    [Fact]
+    public void Simulate_WildcardFile_DependsOn_Condition_Enabled_AndSide()
+    {
+        var modDir = Path.Combine(_tempRoot, "my_patch_mod");
+        Directory.CreateDirectory(Path.Combine(modDir, "assets", "mypatch", "patches"));
+        File.WriteAllText(Path.Combine(modDir, "modinfo.json"), """
+        { "type": "Content", "modid": "mypatch", "name": "My Patch", "version": "1.0.0" }
+        """);
+
+        File.WriteAllText(Path.Combine(modDir, "assets", "mypatch", "patches", "test.json"), """
+        [
+          {
+            "op": "add",
+            "path": "/attributes/patchedAllStones",
+            "value": true,
+            "file": "blocktypes/stone/*"
+          },
+          {
+            "op": "add",
+            "path": "/attributes/disabledFlag",
+            "value": true,
+            "file": "game:blocktypes/stone/granite",
+            "enabled": false
+          },
+          {
+            "op": "add",
+            "path": "/attributes/clientOnlyFlag",
+            "value": true,
+            "file": "game:blocktypes/stone/granite.json",
+            "side": "Client"
+          },
+          {
+            "op": "add",
+            "path": "/attributes/depPresent",
+            "value": true,
+            "file": "game:blocktypes/stone/granite.json",
+            "dependsOn": [{ "modid": "othermod", "invert": false }]
+          },
+          {
+            "op": "add",
+            "path": "/attributes/depInverted",
+            "value": true,
+            "file": "game:blocktypes/stone/granite.json",
+            "dependsOn": [{ "modid": "absentmod", "invert": true }]
+          },
+          {
+            "op": "replace",
+            "path": "/attributes/handbook/exclude",
+            "value": true,
+            "file": "game:blocktypes/stone/granite.json",
+            "condition": { "when": "hideRocks", "isValue": "true" }
+          },
+          {
+            "op": "add",
+            "path": "/attributes/customRate",
+            "value": 1,
+            "file": "game:blocktypes/stone/granite.json",
+            "condition": { "when": "dropRate", "useValue": true }
+          }
+        ]
+        """);
+
+        var report = _simulator.SimulatePatches(
+            modDir,
+            version: "fake",
+            side: "Server",
+            enabledModIds: ["othermod"],
+            worldConfigJson: """{"hideRocks": true, "dropRate": 2.5}""");
+
+        Assert.Equal(0, report.ErrorCount);
+        Assert.Equal(0, report.NotFoundCount);
+        // Wildcard matched 2 stones + depPresent + depInverted + hideRocks + dropRate = 6 applied
+        Assert.Equal(6, report.AppliedCount);
+        // disabled + Client side skipped = 2 skipped
+        Assert.Equal(2, report.SkippedCount);
+
+        var graniteDiff = report.ModifiedAssets.Single(a => a.AssetPath == "game:blocktypes/stone/granite.json");
+        Assert.Contains("\"customRate\": 2.5", graniteDiff.AfterJson);
+        Assert.Contains("\"exclude\": true", graniteDiff.AfterJson);
+        Assert.Contains("\"patchedAllStones\": true", graniteDiff.AfterJson);
+    }
+
+    [Fact]
+    public void Simulate_ModpackLoadOrderCollision_AttributesEarlierMod()
+    {
+        var modA = Path.Combine(_tempRoot, "modalpha");
+        Directory.CreateDirectory(Path.Combine(modA, "assets", "modalpha", "patches"));
+        File.WriteAllText(Path.Combine(modA, "modinfo.json"), """
+        { "type": "Content", "modid": "modalpha", "name": "Mod Alpha", "version": "1.0.0" }
+        """);
+        File.WriteAllText(Path.Combine(modA, "assets", "modalpha", "patches", "strip.json"), """
+        [
+          {
+            "op": "remove",
+            "path": "/attributes/handbook",
+            "file": "game:blocktypes/stone/granite.json"
+          }
+        ]
+        """);
+
+        var modB = Path.Combine(_tempRoot, "modbeta");
+        Directory.CreateDirectory(Path.Combine(modB, "assets", "modbeta", "patches"));
+        File.WriteAllText(Path.Combine(modB, "modinfo.json"), """
+        { "type": "Content", "modid": "modbeta", "name": "Mod Beta", "version": "1.0.0", "dependencies": { "modalpha": "" } }
+        """);
+        File.WriteAllText(Path.Combine(modB, "assets", "modbeta", "patches", "break.json"), """
+        [
+          {
+            "op": "replace",
+            "path": "/attributes/handbook/exclude",
+            "value": true,
+            "file": "game:blocktypes/stone/granite.json"
+          }
+        ]
+        """);
+
+        var report = _simulator.SimulatePatches(modB, version: "fake", extraModPaths: [modA]);
+        Assert.True(report.ErrorCount > 0);
+        var fail = report.Entries.Single(e => e.Status == PatchOutcomeStatus.InvalidPointerPath);
+        Assert.Contains("handbook", fail.Message);
+        Assert.Contains("modalpha", fail.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Simulate_CompatibilityFolderRemapping_RunsOnlyWhenTargetModActive()
+    {
+        var modDir = Path.Combine(_tempRoot, "compat_mod");
+        Directory.CreateDirectory(Path.Combine(modDir, "assets", "compatmod", "compatibility", "othermod", "patches"));
+        File.WriteAllText(Path.Combine(modDir, "modinfo.json"), """
+        { "type": "Content", "modid": "compatmod", "name": "Compat Mod", "version": "1.0.0" }
+        """);
+        File.WriteAllText(Path.Combine(modDir, "assets", "compatmod", "compatibility", "othermod", "patches", "compat.json"), """
+        [
+          {
+            "op": "add",
+            "path": "/attributes/compatApplied",
+            "value": true,
+            "file": "game:blocktypes/stone/granite.json"
+          }
+        ]
+        """);
+
+        // Without othermod enabled: compatibility patch is NOT remapped
+        var without = _simulator.SimulatePatches(modDir, version: "fake");
+        Assert.Equal(0, without.AppliedCount);
+        Assert.Empty(without.ModifiedAssets);
+
+        // With othermod enabled: remapped to othermod:patches/compat.json and applied
+        var with = _simulator.SimulatePatches(modDir, version: "fake", enabledModIds: ["othermod"]);
+        Assert.Equal(1, with.AppliedCount);
+        Assert.Contains("\"compatApplied\": true", with.ModifiedAssets.Single().AfterJson);
+    }
+
+    [Fact]
+    public void Simulate_LiveVanillaAssetPatch_AppliesCleanlyAgainst123()
+    {
+        var vsPath = Environment.GetEnvironmentVariable("VINTAGE_STORY");
+        if (string.IsNullOrWhiteSpace(vsPath) || !File.Exists(Path.Combine(vsPath, "VintagestoryAPI.dll")))
+        {
+            return;
+        }
+
+        _registry.RegisterInstall(vsPath, "live", setAsDefault: false);
+
+        var modDir = Path.Combine(_tempRoot, "live_patch");
+        Directory.CreateDirectory(Path.Combine(modDir, "assets", "livepatch", "patches"));
+        File.WriteAllText(Path.Combine(modDir, "modinfo.json"), """
+        { "type": "Content", "modid": "livepatch", "name": "Live Patch", "version": "1.0.0" }
+        """);
+        File.WriteAllText(Path.Combine(modDir, "assets", "livepatch", "patches", "stone.json"), """
+        [
+          {
+            "op": "add",
+            "path": "/attributes/livePatchTested",
+            "value": true,
+            "file": "survival:blocktypes/stone/rock.json"
+          }
+        ]
+        """);
+
+        var report = _simulator.SimulatePatches(modDir, version: "live");
+        Assert.Equal(0, report.ErrorCount);
+        Assert.Equal(0, report.NotFoundCount);
+        Assert.Equal(1, report.AppliedCount);
+        Assert.Single(report.ModifiedAssets);
+        Assert.Contains("livePatchTested", report.ModifiedAssets[0].UnifiedDiff);
+    }
+}
