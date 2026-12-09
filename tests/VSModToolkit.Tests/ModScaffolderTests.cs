@@ -96,8 +96,7 @@ public sealed class ModScaffolderTests : IDisposable
         Assert.Contains("$(VintageStoryPath)", csproj);
         Assert.Contains("0Harmony.dll", csproj);
         Assert.Contains("<Private>false</Private>", csproj);
-        Assert.DoesNotContain("L:\\", csproj);
-        Assert.DoesNotContain("S:\\", csproj);
+        Assert.DoesNotMatch(@"[A-Za-z]:\\", csproj);
         Assert.Contains("Harmony.HasAnyPatches", cs);
         Assert.Contains("UnpatchAll", cs);
         AssertAllJsonValidAndClean(harmonyDir);
@@ -167,8 +166,7 @@ public sealed class ModScaffolderTests : IDisposable
             var text = File.ReadAllText(jsonFile);
             var syntax = RelaxedJsonParser.ValidateSyntax(text);
             Assert.True(syntax.IsValid, $"Invalid JSON in {jsonFile}: {syntax.ErrorMessage}");
-            Assert.DoesNotContain("L:\\", text);
-            Assert.DoesNotContain("S:\\", text);
+            Assert.DoesNotMatch(@"[A-Za-z]:\\", text);
         }
     }
 }
