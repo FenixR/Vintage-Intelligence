@@ -96,7 +96,8 @@ public static class WildcardReachabilityAnalyzer
 
     private static void CheckVariantExplosion(string filePath, JObject obj, List<ValidationDiagnostic> diagnostics)
     {
-        if (obj["variantgroups"] is not JArray groups || groups.Count == 0)
+        var vgProp = obj.Properties().FirstOrDefault(p => p.Name.Equals("variantgroups", StringComparison.OrdinalIgnoreCase));
+        if (vgProp?.Value is not JArray groups || groups.Count == 0)
         {
             return;
         }

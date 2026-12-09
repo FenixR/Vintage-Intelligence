@@ -31,6 +31,8 @@ public static class CilSideIsolationScanner
 
     private static readonly HashSet<string> SharedJitModSystemMethods = new(StringComparer.Ordinal)
     {
+        "ShouldLoad",
+        "ExecuteOrder",
         "StartPre",
         "Start",
         "AssetsLoaded",
@@ -47,13 +49,26 @@ public static class CilSideIsolationScanner
         "CollectibleBehavior",
         "BlockEntity",
         "BlockEntityBehavior",
-        "EntityBehavior"
+        "EntityBehavior",
+        "EntityAgent",
+        "Entity"
     };
+
+    private static readonly string[] SharedGameplayBasePrefixes =
+    [
+        "BlockEntity",
+        "BlockBehavior",
+        "CollectibleBehavior",
+        "EntityBehavior",
+        "Block",
+        "Item"
+    ];
 
     private static readonly HashSet<string> SharedGameplayMethods = new(StringComparer.Ordinal)
     {
         ".ctor",
         ".cctor",
+        "Initialize",
         "OnLoaded"
     };
 
@@ -143,11 +158,7 @@ public static class CilSideIsolationScanner
 
             // Universal mod rules
             var isModSystem = InheritsFrom(tdh, b => b is "Vintagestory.API.Common.ModSystem" or "ModSystem");
-            var isGameplay = !isModSystem && InheritsFrom(tdh, b =>
-            {
-                var shortName = b.Contains('.') ? b[(b.LastIndexOf('.') + 1)..] : b;
-                return SharedGameplayBaseTypes.Contains(shortName);
-            });
+            var isGameplay = !isModSystem && InheritsFrom(tdh, IsSharedGameplayBaseType);
 
             if (isModSystem)
             {
@@ -348,19 +359,37 @@ public static class CilSideIsolationScanner
             switch (handle.Kind)
             {
                 case HandleKind.MethodDefinition:
-                    internalCalls.Add((MethodDefinitionHandle)handle);
+                {
+                    var calleeHandle = (MethodDefinitionHandle)handle;
+                    internalCalls.Add(calleeHandle);
+                    AddMethodDefSignatureTypes(mr, calleeHandle, provider, referencedTypes);
                     break;
+                }
                 case HandleKind.MethodSpecification:
+                {
                     var ms = mr.GetMethodSpecification((MethodSpecificationHandle)handle);
+                    try
+                    {
+                        var genArgs = ms.DecodeSignature(provider, genericContext: null);
+                        foreach (var ga in genArgs)
+                        {
+                            referencedTypes.AddRange(ExtractTypeNames(ga));
+                        }
+                    }
+                    catch { }
+
                     if (ms.Method.Kind == HandleKind.MethodDefinition)
                     {
-                        internalCalls.Add((MethodDefinitionHandle)ms.Method);
+                        var calleeHandle = (MethodDefinitionHandle)ms.Method;
+                        internalCalls.Add(calleeHandle);
+                        AddMethodDefSignatureTypes(mr, calleeHandle, provider, referencedTypes);
                     }
                     else if (ms.Method.Kind == HandleKind.MemberReference)
                     {
                         AddMemberRefTypes(mr, (MemberReferenceHandle)ms.Method, provider, referencedTypes);
                     }
                     break;
+                }
                 case HandleKind.MemberReference:
                     AddMemberRefTypes(mr, (MemberReferenceHandle)handle, provider, referencedTypes);
                     break;
@@ -374,6 +403,48 @@ public static class CilSideIsolationScanner
         }
 
         return referencedTypes;
+    }
+
+    private static bool IsSharedGameplayBaseType(string baseTypeName)
+    {
+        if (string.IsNullOrEmpty(baseTypeName)) return false;
+        var dot = baseTypeName.LastIndexOf('.');
+        var shortName = dot >= 0 ? baseTypeName[(dot + 1)..] : baseTypeName;
+        if (SharedGameplayBaseTypes.Contains(shortName))
+        {
+            return true;
+        }
+
+        if (baseTypeName.StartsWith("Vintagestory.", StringComparison.Ordinal))
+        {
+            foreach (var prefix in SharedGameplayBasePrefixes)
+            {
+                if (shortName.StartsWith(prefix, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static void AddMethodDefSignatureTypes(
+        MetadataReader mr,
+        MethodDefinitionHandle handle,
+        FullTypeNameProvider provider,
+        List<string> referencedTypes)
+    {
+        try
+        {
+            var sig = mr.GetMethodDefinition(handle).DecodeSignature(provider, genericContext: null);
+            referencedTypes.AddRange(ExtractTypeNames(sig.ReturnType));
+            foreach (var p in sig.ParameterTypes)
+            {
+                referencedTypes.AddRange(ExtractTypeNames(p));
+            }
+        }
+        catch { }
     }
 
     private static void AddMemberRefTypes(
