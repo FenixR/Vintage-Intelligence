@@ -11,7 +11,7 @@
   - `templates/` — Embedded Tier 1–6 mod scaffolds (`theme`, `content`, `code` targeting `net10.0`).
   - `docs/superpowers/` — Approved design specs (`specs/`) and milestone plans (`plans/`).
 
-## Implemented MCP / CLI Tools (Milestones 1–2)
+## Implemented MCP / CLI Tools (Milestones 1–3)
 
 | Tool | Purpose |
 | :--- | :--- |
@@ -24,6 +24,8 @@
 | `vs_scaffold_mod` | Scaffold Tier 1–6 mods (`theme`, `content`, `code` `.NET 10`, optional `0Harmony`) with `ModInfo.IsValidModID` validation and `<Private>false</Private>` refs. |
 | `vs_validate_mod` | Offline static & 1.23 CIL validator: `modinfo.json`, relaxed JSON (`BR-02`), `*byType` reachability (`BR-06`), variant explosion, 1.23 entity multiply & `$type`, missing asset refs, `dotnet build`, and 1.23 CIL side-isolation (`BR-05`). |
 | `vs_simulate_patches` | Dry-run VS-extended `JsonPatch` (`add`, `addmerge`, `addeach`, `remove`, `replace`, `copy`, `move`, wildcard `file`, `dependsOn`, `condition`, `compatibility/` remapping) with modpack load-order collision attribution and diffs. |
+| `vs_run_smoke_test` | Isolated `sandbox/` headless `VintagestoryServer.exe` & client `Vintagestory.exe` smoke runner (`BR-07`), zero-copy `--addModPath` layering, `.csproj` staging, `BR-08` Client-on-Server refusal, and post-launch log analysis. |
+| `vs_analyze_logs` | Multi-mod log parser (`server-main/debug/crash`, `client-main/debug/crash`) with 6-source `modid` attribution separating target-mod errors from background modpack noise. |
 
 ## Hard Project Rules
 1. **Relaxed JSON only for Vintage Story assets:** Vanilla VS `.json` files contain unquoted property names, `//` comments, and trailing commas. Always parse VS JSON via `VSModToolkit.Core.Assets.RelaxedJsonParser` (`Newtonsoft.Json`), never `System.Text.Json`.

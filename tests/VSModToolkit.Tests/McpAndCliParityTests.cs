@@ -35,7 +35,7 @@ public sealed class McpAndCliParityTests : IDisposable
             .Where(x => x.Attr is not null)
             .ToList();
 
-        Assert.Equal(9, expectedTools.Count);
+        Assert.Equal(11, expectedTools.Count);
 
         var discovered = CliRunner.DiscoverTools(coreAssembly);
         Assert.Equal(expectedTools.Count, discovered.Count);
@@ -70,6 +70,8 @@ public sealed class McpAndCliParityTests : IDisposable
         Assert.Contains("vs_scaffold_mod", listRes.Output);
         Assert.Contains("vs_validate_mod", listRes.Output);
         Assert.Contains("vs_simulate_patches", listRes.Output);
+        Assert.Contains("vs_run_smoke_test", listRes.Output);
+        Assert.Contains("vs_analyze_logs", listRes.Output);
 
         var helpRes = runner.Execute(["vs_search_api", "--help"]);
         Assert.Equal(0, helpRes.ExitCode);
