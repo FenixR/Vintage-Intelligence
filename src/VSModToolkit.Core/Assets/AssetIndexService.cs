@@ -332,6 +332,51 @@ public sealed class AssetIndexService
         return cmd.ExecuteScalar() is not null;
     }
 
+    public Dictionary<string, VanillaAssetDiffRow> LoadVanillaAssetsForDiff(
+        VsInstallProfile profile,
+        string? domainFilter = null,
+        string? categoryFilter = null)
+    {
+        var dbPath = EnsureIndexExists(profile, includeModPaths: false);
+        using var conn = OpenConnection(dbPath, readOnly: true);
+        using var cmd = conn.CreateCommand();
+
+        var where = new List<string> { "source_mod_id = 'vanilla'" };
+        if (!string.IsNullOrWhiteSpace(domainFilter))
+        {
+            where.Add("domain = $domain");
+            cmd.Parameters.AddWithValue("$domain", domainFilter.Trim().ToLowerInvariant());
+        }
+        if (!string.IsNullOrWhiteSpace(categoryFilter))
+        {
+            where.Add("category = $category");
+            cmd.Parameters.AddWithValue("$category", categoryFilter.Trim().ToLowerInvariant());
+        }
+
+        cmd.CommandText = $"""
+            SELECT full_asset_path, domain, category, origin_path, extension, size_bytes, snippet
+            FROM assets
+            WHERE {string.Join(" AND ", where)};
+            """;
+
+        var map = new Dictionary<string, VanillaAssetDiffRow>(StringComparer.OrdinalIgnoreCase);
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+            var fullPath = reader.GetString(0);
+            map[fullPath] = new VanillaAssetDiffRow(
+                fullPath,
+                reader.GetString(1),
+                reader.GetString(2),
+                reader.GetString(3),
+                reader.GetString(4),
+                reader.GetInt64(5),
+                reader.GetString(6));
+        }
+
+        return map;
+    }
+
     private static string EscapeLike(string value) =>
         value.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_");
 
