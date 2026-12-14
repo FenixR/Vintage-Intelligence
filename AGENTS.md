@@ -38,5 +38,6 @@
 ## Serena Project Memories
 - `project/architecture_overview` — 3-project reflection parity, caching, and design rules (`BR-01`–`BR-10`).
 - `project/vs_engine_facts_123` — Live-verified Vintage Story 1.22.7 / 1.23.0 engine, JSON, CLI, and Harmony mechanics.
-- `project/milestone_roadmap` — Remaining Milestones 4–5 (`#11`–`#15`) and deferred polish/live-GUI backlog (`#16`–`#17`).
+- `project/milestone_roadmap` — Completed M1–M4 (`#1`–`#12`), remaining Milestone 5 (`#13`–`#15`), and deferred polish/live-GUI backlog (`#16`–`#17`).
 - `project/SandboxSmokeRunnerService/vs-cli-stdin-and-modcontainer-staging` — M3 CLI `--addModPath`, `ServerConsole` stdin `/stop`, `ModContainer` staging, and `main`/`debug` log dedup rules.
+- `project/Porting/pereader-signatures-obsolete-and-sqlite-diff` — M4 PEReader signature/obsolete accessor rules, duplicate-key/JArray JSON diffing, and SQLite snippet fast path.
