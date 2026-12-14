@@ -35,3 +35,12 @@ public sealed record AssetReadResult(
     int StartLine,
     int EndLine,
     string Content);
+
+public sealed record VanillaAssetDiffRow(
+    string FullAssetPath,
+    string Domain,
+    string Category,
+    string OriginPath,
+    string Extension,
+    long SizeBytes,
+    string Snippet);

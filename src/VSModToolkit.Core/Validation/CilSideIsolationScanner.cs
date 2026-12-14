@@ -480,7 +480,7 @@ public static class CilSideIsolationScanner
     /// <summary>
     /// Decodes ECMA-335 CIL instruction stream and yields all 32-bit metadata token operands.
     /// </summary>
-    private static IEnumerable<int> ExtractCilMetadataTokens(byte[] il)
+    internal static IEnumerable<int> ExtractCilMetadataTokens(byte[] il)
     {
         int i = 0;
         while (i < il.Length)
