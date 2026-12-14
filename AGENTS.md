@@ -11,7 +11,7 @@
   - `templates/` — Embedded Tier 1–6 mod scaffolds (`theme`, `content`, `code` targeting `net10.0`).
   - `docs/superpowers/` — Approved design specs (`specs/`) and milestone plans (`plans/`).
 
-## Implemented MCP / CLI Tools (Milestones 1–3)
+## Implemented MCP / CLI Tools (Milestones 1–4)
 
 | Tool | Purpose |
 | :--- | :--- |
@@ -26,6 +26,7 @@
 | `vs_simulate_patches` | Dry-run VS-extended `JsonPatch` (`add`, `addmerge`, `addeach`, `remove`, `replace`, `copy`, `move`, wildcard `file`, `dependsOn`, `condition`, `compatibility/` remapping) with modpack load-order collision attribution and diffs. |
 | `vs_run_smoke_test` | Isolated `sandbox/` headless `VintagestoryServer.exe` & client `Vintagestory.exe` smoke runner (`BR-07`), zero-copy `--addModPath` layering, `.csproj` staging, `BR-08` Client-on-Server refusal, and post-launch log analysis. |
 | `vs_analyze_logs` | Multi-mod log parser (`server-main/debug/crash`, `client-main/debug/crash`) with 6-source `modid` attribution separating target-mod errors from background modpack noise. |
+| `vs_diff_versions` | Binary C# API signature & `[Obsolete]` diff (`PEReader`), vanilla relaxed-JSON path/schema diff, built-in `1.22.7 <-> 1.23.0` migration rules (`BR-09`), and mod folder/`.zip` porting auditor. |
 
 ## Hard Project Rules
 1. **Relaxed JSON only for Vintage Story assets:** Vanilla VS `.json` files contain unquoted property names, `//` comments, and trailing commas. Always parse VS JSON via `VSModToolkit.Core.Assets.RelaxedJsonParser` (`Newtonsoft.Json`), never `System.Text.Json`.
