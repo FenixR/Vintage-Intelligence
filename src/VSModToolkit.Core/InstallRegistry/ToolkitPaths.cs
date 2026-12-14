@@ -7,6 +7,9 @@ public sealed class ToolkitPaths
     public string HomeDirectory { get; }
     public string InstallsFilePath => Path.Combine(HomeDirectory, "installs.json");
     public string CacheDirectory => Path.Combine(HomeDirectory, "cache");
+    public string SandboxDirectory => Path.Combine(HomeDirectory, "sandbox");
+    public string SandboxRunsDirectory => Path.Combine(SandboxDirectory, "runs");
+    public string SandboxClientDataDirectory => Path.Combine(SandboxDirectory, "client-data");
 
     public ToolkitPaths(string? homeDirectoryOverride = null)
     {
