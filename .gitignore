@@ -47,6 +47,7 @@ _notes/
 .claude/
 .superpowers/
 .repowise/
+.github/copilot-instructions.md
 .mcp.json
 graphify-out/
 sandbox/
