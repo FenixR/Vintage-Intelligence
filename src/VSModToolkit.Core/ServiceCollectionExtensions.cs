@@ -4,6 +4,7 @@ using VSModToolkit.Core.Assets;
 using VSModToolkit.Core.InstallRegistry;
 using VSModToolkit.Core.Logging;
 using VSModToolkit.Core.Patches;
+using VSModToolkit.Core.Porting;
 using VSModToolkit.Core.Scaffolding;
 using VSModToolkit.Core.Smoke;
 using VSModToolkit.Core.Validation;
@@ -27,6 +28,8 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<LogAnalyzerService>();
         services.AddSingleton<ISmokeProcessRunner, SystemSmokeProcessRunner>();
         services.AddSingleton<SandboxSmokeRunnerService>();
+        services.AddSingleton<ModPortingAuditor>();
+        services.AddSingleton<VersionDiffService>();
         return services;
     }
 }
