@@ -23,7 +23,7 @@ public sealed class ModPortingAuditorTests : IDisposable
         Directory.CreateDirectory(_tempRoot);
         Directory.CreateDirectory(_homeDir);
 
-        _registry = new InstallRegistryService(new ToolkitPaths(_homeDir));
+        _registry = new InstallRegistryService(new ToolkitPaths(_homeDir), _ => null);
         _assetIndex = new AssetIndexService(_registry);
         _auditor = new ModPortingAuditor(_assetIndex);
         _diffService = new VersionDiffService(_registry, _assetIndex, _auditor);
