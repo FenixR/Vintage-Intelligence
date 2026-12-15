@@ -9,6 +9,8 @@
   - `tests/VSModToolkit.Tests/` — `xUnit` + `FsCheck.Xunit` tests (`scripts/test.ps1`). Set `$env:VINTAGE_STORY` to a local VS folder to include live integration tests.
   - `scripts/` — `build.ps1`, `test.ps1`, `publish.ps1`, `setup.ps1`.
   - `templates/` — Embedded Tier 1–6 mod scaffolds (`theme`, `content`, `code` targeting `net10.0`).
+  - `skills/` — 4 TDD-verified cross-harness skills (`modding-vintage-story`, `authoring-vs-json-assets`, `building-vs-code-mods`, `porting-and-debugging-vs-mods`).
+  - `plugin.json`, `.claude-plugin/plugin.json`, `mcp_config.json`, `.mcp.json.example`, `assets/logo.svg` — Cross-harness plugin & MCP packaging manifests.
   - `docs/superpowers/` — Approved design specs (`specs/`) and milestone plans (`plans/`).
 
 ## Implemented MCP / CLI Tools (Milestones 1–4)
