@@ -401,6 +401,36 @@ public sealed class ModValidatorTests : IDisposable
         Assert.DoesNotContain(report.Diagnostics, d => d.RuleId == "1.23-INVALID-DOLLAR-TYPE" && d.Message.Contains("AbilityAsset"));
     }
 
+    [Fact]
+    public void ValidateMod_ZipSkipsIgnoredDirs_AndDollarTypeAcceptsModOwnDllTypes()
+    {
+        var fakeGame = Path.Combine(_tempRoot, "fake_vs_game");
+        Directory.CreateDirectory(fakeGame);
+        File.Copy(typeof(InstallRegistryService).Assembly.Location, Path.Combine(fakeGame, "VintagestoryAPI.dll"), overwrite: true);
+        File.WriteAllText(Path.Combine(fakeGame, "Vintagestory.runtimeconfig.json"), """{"runtimeOptions":{"tfm":"net10.0"}}""");
+        _registry.RegisterInstall(fakeGame, "synth123", setAsDefault: true);
+
+        var zipPath = Path.Combine(_tempRoot, "custom_dollar_mod.zip");
+        using (var zip = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+        {
+            WriteZipEntry(zip, "modinfo.json", """{ "type": "Code", "modid": "customdollar", "name": "Custom Dollar", "version": "1.0.0" }""");
+            WriteZipEntry(zip, "obj/project.assets.json", "{ broken json in obj");
+            WriteZipEntry(zip, "bin/Debug/junk.json", "{ broken json in bin");
+            zip.CreateEntryFromFile(typeof(ModValidatorTests).Assembly.Location, "CustomDollarMod.dll");
+            WriteZipEntry(zip, "assets/customdollar/abilities/test.json", """
+            {
+              "$type": "VSModToolkit.Tests.ModValidatorTests",
+              "Action": { "$type": "MyCustomMod.DoesNotExistDefinition" }
+            }
+            """);
+        }
+
+        var report = _validator.ValidateMod(zipPath, version: "synth123", buildCode: false);
+        Assert.DoesNotContain(report.Diagnostics, d => d.FilePath.Contains("project.assets.json") || d.FilePath.Contains("junk.json"));
+        Assert.DoesNotContain(report.Diagnostics, d => d.RuleId == "1.23-INVALID-DOLLAR-TYPE" && d.Message.Contains("ModValidatorTests"));
+        Assert.Contains(report.Diagnostics, d => d.RuleId == "1.23-INVALID-DOLLAR-TYPE" && d.Message.Contains("DoesNotExistDefinition"));
+    }
+
     private static string CompileStubVsAssembly(string dir)
     {
         Directory.CreateDirectory(dir);
