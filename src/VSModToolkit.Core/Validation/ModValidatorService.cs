@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.IO.Compression;
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
 using System.Text;
 using System.Text.RegularExpressions;
 using Newtonsoft.Json;
@@ -96,7 +98,30 @@ public sealed partial class ModValidatorService
             // 1. Validate modinfo.json
             var (modId, modType, modSide) = ValidateModInfo(modInfoContent, diagnostics);
 
-            // 2. Validate JSON syntax & domain-specific rules
+            // 2. Optional C# build when folder has .csproj (freshly built DLLs take precedence over stale disk DLLs)
+            var builtDlls = new List<(string DisplayPath, string DiskPath, bool IsTemp)>();
+            if (isDir && buildCode)
+            {
+                var csprojs = Directory.EnumerateFiles(fullPath, "*.csproj", SearchOption.TopDirectoryOnly).ToList();
+                if (csprojs.Count > 0)
+                {
+                    var gamePath = profile?.GamePath ?? Environment.GetEnvironmentVariable("VINTAGE_STORY");
+                    if (!string.IsNullOrWhiteSpace(gamePath) && File.Exists(Path.Combine(gamePath, "VintagestoryAPI.dll")))
+                    {
+                        foreach (var csproj in csprojs)
+                        {
+                            var buildOut = Path.Combine(Path.GetTempPath(), "vsmodtoolkit_build_" + Guid.NewGuid().ToString("N"));
+                            tempDirs.Add(buildOut);
+                            TryBuildCsproj(csproj, gamePath, buildOut, fullPath, builtDlls, diagnostics);
+                        }
+                    }
+                }
+            }
+
+            // Collect custom C# types defined by the mod's own DLLs so CheckDollarTypes recognizes mod-defined *Definition types
+            var modDefinedTypes = CollectModDefinedTypes(builtDlls.Concat(dllFiles));
+
+            // 3. Validate JSON syntax & domain-specific rules
             foreach (var (relPath, content) in jsonEntries)
             {
                 var syntax = RelaxedJsonParser.ValidateSyntax(content);
@@ -135,27 +160,7 @@ public sealed partial class ModValidatorService
 
                 if (IsAssetCategory(norm, "abilities") || IsAssetCategory(norm, "statetrees"))
                 {
-                    CheckDollarTypes(norm, root, profile, diagnostics);
-                }
-            }
-
-            // 3. Optional C# build when folder has .csproj (freshly built DLLs take precedence over stale disk DLLs)
-            var builtDlls = new List<(string DisplayPath, string DiskPath, bool IsTemp)>();
-            if (isDir && buildCode)
-            {
-                var csprojs = Directory.EnumerateFiles(fullPath, "*.csproj", SearchOption.TopDirectoryOnly).ToList();
-                if (csprojs.Count > 0)
-                {
-                    var gamePath = profile?.GamePath ?? Environment.GetEnvironmentVariable("VINTAGE_STORY");
-                    if (!string.IsNullOrWhiteSpace(gamePath) && File.Exists(Path.Combine(gamePath, "VintagestoryAPI.dll")))
-                    {
-                        foreach (var csproj in csprojs)
-                        {
-                            var buildOut = Path.Combine(Path.GetTempPath(), "vsmodtoolkit_build_" + Guid.NewGuid().ToString("N"));
-                            tempDirs.Add(buildOut);
-                            TryBuildCsproj(csproj, gamePath, buildOut, fullPath, builtDlls, diagnostics);
-                        }
-                    }
+                    CheckDollarTypes(norm, root, profile, modDefinedTypes, diagnostics);
                 }
             }
 
@@ -317,6 +322,11 @@ public sealed partial class ModValidatorService
         {
             if (string.IsNullOrEmpty(entry.Name)) continue;
             var norm = entry.FullName.Replace('\\', '/').TrimStart('/');
+            var segments = norm.Split('/');
+            if (segments.Length > 1 && segments.Take(segments.Length - 1).Any(s => IgnoredDirNames.Contains(s)))
+            {
+                continue;
+            }
 
             if (norm.StartsWith("assets/", StringComparison.OrdinalIgnoreCase))
             {
@@ -520,7 +530,68 @@ public sealed partial class ModValidatorService
         }
     }
 
-    private void CheckDollarTypes(string relPath, JToken token, VsInstallProfile? profile, List<ValidationDiagnostic> diagnostics)
+    private static HashSet<string> CollectModDefinedTypes(IEnumerable<(string DisplayPath, string DiskPath, bool IsTemp)> dlls)
+    {
+        var types = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var (displayPath, diskPath, _) in dlls)
+        {
+            var fileName = Path.GetFileName(displayPath);
+            if (GameProvidedDlls.Contains(fileName) || !seenFiles.Add(fileName) || string.IsNullOrEmpty(diskPath) || !File.Exists(diskPath))
+            {
+                continue;
+            }
+
+            try
+            {
+                using var fs = File.OpenRead(diskPath);
+                using var peReader = new PEReader(fs);
+                if (!peReader.HasMetadata) continue;
+                var reader = peReader.GetMetadataReader();
+                foreach (var handle in reader.TypeDefinitions)
+                {
+                    var td = reader.GetTypeDefinition(handle);
+                    var shortName = reader.GetString(td.Name);
+                    if (string.IsNullOrEmpty(shortName) || shortName == "<Module>") continue;
+
+                    types.Add(shortName);
+                    var fullPlus = ResolveTypeDefFullName(reader, td, "+");
+                    types.Add(fullPlus);
+                    if (fullPlus.Contains('+'))
+                    {
+                        types.Add(fullPlus.Replace('+', '.'));
+                    }
+                }
+            }
+            catch
+            {
+                // Corrupt/unreadable DLLs are reported in Step 4 (DLL-INSPECT-ERROR).
+            }
+        }
+
+        return types;
+    }
+
+    private static string ResolveTypeDefFullName(MetadataReader reader, TypeDefinition td, string nestedSep)
+    {
+        var name = reader.GetString(td.Name);
+        if (td.IsNested)
+        {
+            var declaring = reader.GetTypeDefinition(td.GetDeclaringType());
+            return ResolveTypeDefFullName(reader, declaring, nestedSep) + nestedSep + name;
+        }
+
+        var ns = reader.GetString(td.Namespace);
+        return string.IsNullOrEmpty(ns) ? name : $"{ns}.{name}";
+    }
+
+    private void CheckDollarTypes(
+        string relPath,
+        JToken token,
+        VsInstallProfile? profile,
+        HashSet<string> modDefinedTypes,
+        List<ValidationDiagnostic> diagnostics)
     {
         if (profile is null) return;
 
@@ -533,7 +604,7 @@ public sealed partial class ModValidatorService
                 if (!string.IsNullOrEmpty(rawType))
                 {
                     var typeName = rawType.Contains(',') ? rawType[..rawType.IndexOf(',')].Trim() : rawType;
-                    if (_apiIndex.FindTypeLocation(profile, typeName) is null)
+                    if (!modDefinedTypes.Contains(typeName) && _apiIndex.FindTypeLocation(profile, typeName) is null)
                     {
                         var search = _apiIndex.SearchApi(profile, query: typeName, limit: 3);
                         var suggestion = search.Suggestions.Count > 0
@@ -553,14 +624,14 @@ public sealed partial class ModValidatorService
 
             foreach (var prop in obj.Properties())
             {
-                CheckDollarTypes(relPath, prop.Value, profile, diagnostics);
+                CheckDollarTypes(relPath, prop.Value, profile, modDefinedTypes, diagnostics);
             }
         }
         else if (token is JArray arr)
         {
             foreach (var item in arr)
             {
-                CheckDollarTypes(relPath, item, profile, diagnostics);
+                CheckDollarTypes(relPath, item, profile, modDefinedTypes, diagnostics);
             }
         }
     }

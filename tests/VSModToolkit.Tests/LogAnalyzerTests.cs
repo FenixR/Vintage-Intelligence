@@ -217,4 +217,30 @@ public sealed class LogAnalyzerTests : IDisposable
         Assert.Equal("mytargetmod", crashErr.AttributedModId);
         Assert.True(crashErr.IsTargetMod);
     }
+
+    [Fact]
+    public void AnalyzeLogs_ParsesSingularPatchSummary_AndStreamsInterleavedDebugLogs()
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine("15.12.2026 00:15:00 [Notification] Mods, sorted by dependency: game, survival, mymod");
+        sb.AppendLine("15.12.2026 00:15:01 [Notification] JsonPatch Loader: Nothing seem to have broken. 1 patch applied, 1 file not found, unmet conditions on 1 patch, had errors on 1 patch");
+        sb.AppendLine("15.12.2026 00:15:02 [Error] [mymod] Failed to initialize:");
+        for (int i = 0; i < 2000; i++)
+        {
+            sb.AppendLine($"15.12.2026 00:15:02.100 [VerboseDebug] Noisy debug line {i}");
+        }
+        sb.AppendLine("15.12.2026 00:15:02 [Error] [mymod] System.Exception: Boom");
+        sb.AppendLine("   at MyMod.System.Run()");
+        sb.AppendLine("15.12.2026 00:15:03 [Notification] Server validation response: Bad");
+        File.WriteAllText(Path.Combine(_tempDir, "server-debug.log"), sb.ToString());
+
+        var report = _analyzer.AnalyzeLogs(_tempDir, targetModId: "mymod");
+        Assert.NotNull(report.PatchSummary);
+        Assert.Equal(1, report.PatchSummary!.Applied);
+        Assert.Equal(1, report.PatchSummary.NotFound);
+        Assert.Equal(1, report.PatchSummary.UnmetConditions);
+        Assert.Equal(1, report.PatchSummary.Errors);
+        Assert.Equal(1, report.TargetModErrorCount);
+        Assert.True(report.Milestones.ClientLoginRequired);
+    }
 }
