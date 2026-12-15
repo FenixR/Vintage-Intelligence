@@ -194,7 +194,8 @@ public sealed class SandboxSmokeRunnerService
                 }
                 else
                 {
-                    if (combined.Contains("Cached session key is invalid, require login", StringComparison.OrdinalIgnoreCase))
+                    if (combined.Contains("Cached session key is invalid, require login", StringComparison.OrdinalIgnoreCase) ||
+                        combined.Contains("Server validation response: Bad", StringComparison.OrdinalIgnoreCase))
                     {
                         authRequiredObserved = true;
                         return SmokeSignal.TerminateClientWindow;
@@ -264,7 +265,9 @@ public sealed class SandboxSmokeRunnerService
             bool modLoaded = !string.IsNullOrWhiteSpace(modId) &&
                 (logReport?.LoadedModIds.Any(m => m.Equals(modId, StringComparison.OrdinalIgnoreCase)) ?? false);
             bool modDisabled = !string.IsNullOrWhiteSpace(modId) &&
-                (logReport?.DisabledMods.Any(d => d.ModId.Equals(modId, StringComparison.OrdinalIgnoreCase)) ?? false);
+                (logReport?.DisabledMods.Any(d =>
+                    d.ModId.Equals(modId, StringComparison.OrdinalIgnoreCase) &&
+                    IsUnexpectedSideDisable(mode, modSide, d.Side)) ?? false);
             int crashes = logReport?.CrashCount ?? 0;
             int targetErrors = logReport?.TargetModErrorCount ?? 0;
             int bgErrors = logReport?.BackgroundErrorCount ?? 0;
@@ -703,6 +706,18 @@ public sealed class SandboxSmokeRunnerService
         text.Contains("Dedicated Server now running", StringComparison.OrdinalIgnoreCase) ||
         text.Contains("Singleplayer Server now running", StringComparison.OrdinalIgnoreCase) ||
         text.Contains("Threaded Server now running", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsUnexpectedSideDisable(string mode, string? declaredModSide, string disabledOnSide)
+    {
+        if (mode == "client" &&
+            string.Equals(declaredModSide, "Client", StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(disabledOnSide, "Server", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return true;
+    }
 
     private static string BuildSummaryMessage(
         bool isSuccess,

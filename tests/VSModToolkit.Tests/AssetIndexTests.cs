@@ -208,6 +208,61 @@ public sealed class AssetIndexTests : IDisposable
     }
 
     [Fact]
+    public void SearchAssets_HandlesMultiWordFts_LiteralDollarType_AndUnderscoreEscaping()
+    {
+        var (registry, profile) = CreateSyntheticInstall();
+        var gameBlocks = Path.Combine(profile.GamePath, "assets", "game", "blocktypes");
+        Directory.CreateDirectory(gameBlocks);
+        File.WriteAllText(
+            Path.Combine(gameBlocks, "block_metal.json"),
+            """{ "code": "copper-tool", "desc": "heavy mining pickaxe", "$type": "Vintagestory.CustomDef" }""");
+        File.WriteAllText(
+            Path.Combine(gameBlocks, "blockXmetal.json"),
+            """{ "code": "plain-block", "type": "block" }""");
+
+        var svc = new AssetIndexService(registry);
+        svc.BuildOrRefreshIndex(profile, includeModPaths: false);
+
+        var multiWord = svc.SearchAssets(profile, query: "copper pickaxe");
+        Assert.Contains(multiWord.Items, i => i.FullAssetPath == "game:blocktypes/block_metal.json");
+
+        var dollarType = svc.SearchAssets(profile, query: "$type", domain: "game", category: "blocktypes");
+        Assert.Single(dollarType.Items);
+        Assert.Equal("game:blocktypes/block_metal.json", dollarType.Items[0].FullAssetPath);
+
+        var underscore = svc.SearchAssets(profile, query: "block_metal.json");
+        Assert.Single(underscore.Items);
+        Assert.Equal("game:blocktypes/block_metal.json", underscore.Items[0].FullAssetPath);
+    }
+
+    [Fact]
+    public void ReadAsset_RejectsBinaryAssetsCleanly()
+    {
+        var (registry, profile) = CreateSyntheticInstall();
+        var texDir = Path.Combine(profile.GamePath, "assets", "game", "textures", "block");
+        Directory.CreateDirectory(texDir);
+        File.WriteAllBytes(Path.Combine(texDir, "sample.png"), [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+        var sndDir = Path.Combine(profile.GamePath, "assets", "game", "sounds");
+        Directory.CreateDirectory(sndDir);
+        File.WriteAllBytes(Path.Combine(sndDir, "clip.ogg"), [0x4F, 0x67, 0x67, 0x53, 0x00, 0x02]);
+
+        var svc = new AssetIndexService(registry);
+        svc.BuildOrRefreshIndex(profile, includeModPaths: false);
+
+        var pngEx = Assert.Throws<InvalidOperationException>(() => svc.ReadAsset(profile, "game:textures/block/sample.png"));
+        Assert.Contains("binary", pngEx.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(".png", pngEx.Message, StringComparison.OrdinalIgnoreCase);
+
+        var oggEx = Assert.Throws<InvalidOperationException>(() => svc.ReadAsset(profile, "game:sounds/clip.ogg"));
+        Assert.Contains(".ogg", oggEx.Message, StringComparison.OrdinalIgnoreCase);
+
+        var tools = new AssetTools(registry, svc);
+        var toolRes = tools.ReadAsset("game:textures/block/sample.png");
+        Assert.StartsWith("ERROR:", toolRes, StringComparison.Ordinal);
+        Assert.Contains("binary", toolRes, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public void AssetIndexService_LiveInstallFromEnv_WhenPresent_ReadsFallingBlocksFast()
     {
         var livePath = Environment.GetEnvironmentVariable("VINTAGE_STORY");

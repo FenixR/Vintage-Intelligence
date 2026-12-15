@@ -306,6 +306,71 @@ public sealed class SandboxSmokeRunnerTests : IDisposable
     }
 
     [Fact]
+    public void RunSmokeTest_ClientMode_IgnoresEmbeddedServerDisableForClientMod_FailsOnClientDisable()
+    {
+        var modDir = CreateModDir("clienthud", "Content", "Client");
+
+        // Embedded singleplayer server-main.log disables Client-only mod on Server; client-main.log loads it -> PASS
+        var spFake = new FakeProcessRunner((spec, monitor) =>
+        {
+            File.WriteAllText(Path.Combine(spec.LogDirectory, "server-main.log"), """
+                15.12.2026 00:10:00 [Notification] Mods, sorted by dependency: game, survival, clienthud
+                15.12.2026 00:10:01 [Notification] Mod clienthud is disabled because it is not compatible with the current side (Server)
+                """);
+            var clientLog = Path.Combine(spec.LogDirectory, "client-main.log");
+            File.WriteAllText(clientLog, """
+                15.12.2026 00:10:00 [Notification] Mods, sorted by dependency: game, survival, clienthud
+                15.12.2026 00:10:05 [Notification] Received level finalize
+                """);
+            var sig = monitor(new SmokeMonitorContext(null, File.ReadAllText(clientLog)));
+            Assert.Equal(SmokeSignal.TerminateClientWindow, sig);
+            return new SmokeProcessResult(0, false, true, "", "");
+        });
+
+        var runnerOk = new SandboxSmokeRunnerService(_registry, new LogAnalyzerService(), spFake);
+        var okReport = runnerOk.RunSmokeTest(new SmokeRunRequest(modDir, Mode: "client", KeepLogs: false));
+        Assert.True(okReport.IsSuccess, okReport.SummaryMessage);
+        Assert.Equal(SmokeOutcome.Completed, okReport.Outcome);
+
+        // Disabled on Client side itself -> FAIL
+        var clientDisabledFake = new FakeProcessRunner((spec, monitor) =>
+        {
+            var clientLog = Path.Combine(spec.LogDirectory, "client-main.log");
+            File.WriteAllText(clientLog, """
+                15.12.2026 00:10:00 [Notification] Mods, sorted by dependency: game, survival, clienthud
+                15.12.2026 00:10:01 [Notification] Mod clienthud is disabled because it is not compatible with the current side (Client)
+                15.12.2026 00:10:05 [Notification] Received level finalize
+                """);
+            monitor(new SmokeMonitorContext(null, File.ReadAllText(clientLog)));
+            return new SmokeProcessResult(0, false, true, "", "");
+        });
+
+        var runnerFail = new SandboxSmokeRunnerService(_registry, new LogAnalyzerService(), clientDisabledFake);
+        var failReport = runnerFail.RunSmokeTest(new SmokeRunRequest(modDir, Mode: "client", KeepLogs: false));
+        Assert.False(failReport.IsSuccess);
+        Assert.Equal(SmokeOutcome.CrashedOrFailed, failReport.Outcome);
+    }
+
+    [Fact]
+    public void RunSmokeTest_ClientMode_TreatsServerValidationResponseBadAsClientAuthRequired()
+    {
+        var modDir = CreateModDir("clienthud", "Content", "Client");
+        var badAuthFake = new FakeProcessRunner((spec, monitor) =>
+        {
+            var clientLog = Path.Combine(spec.LogDirectory, "client-main.log");
+            File.WriteAllText(clientLog, "15.12.2026 00:11:00 [Notification] Server validation response: Bad\n");
+            var sig = monitor(new SmokeMonitorContext(null, File.ReadAllText(clientLog)));
+            Assert.Equal(SmokeSignal.TerminateClientWindow, sig);
+            return new SmokeProcessResult(0, false, true, "", "");
+        });
+
+        var runner = new SandboxSmokeRunnerService(_registry, new LogAnalyzerService(), badAuthFake);
+        var report = runner.RunSmokeTest(new SmokeRunRequest(modDir, Mode: "client", KeepLogs: false));
+        Assert.False(report.IsSuccess);
+        Assert.Equal(SmokeOutcome.ClientAuthRequired, report.Outcome);
+    }
+
+    [Fact]
     public void LiveIntegration_HeadlessServerSmokeTest_ScaffoldedContentMod_WhenEnvSet()
     {
         var vsEnv = Environment.GetEnvironmentVariable("VINTAGE_STORY");
