@@ -2,6 +2,7 @@ using Newtonsoft.Json.Linq;
 using VSModToolkit.Core.Assets;
 using VSModToolkit.Core.InstallRegistry;
 using VSModToolkit.Core.Patches;
+using VSModToolkit.Core.Tools;
 using Xunit;
 
 namespace VSModToolkit.Tests;
@@ -354,5 +355,43 @@ public sealed class JsonPatchSimulatorTests : IDisposable
         Assert.Equal(1, report.AppliedCount);
         Assert.Single(report.ModifiedAssets);
         Assert.Contains("livePatchTested", report.ModifiedAssets[0].UnifiedDiff);
+    }
+
+    [Fact]
+    public void Simulate_SideTypeAlias_LcsUnifiedDiff_AndExtraModPathParsing()
+    {
+        var modDir = Path.Combine(_tempRoot, "sidetype_mod");
+        Directory.CreateDirectory(Path.Combine(modDir, "assets", "sidetypemod", "patches"));
+        File.WriteAllText(Path.Combine(modDir, "modinfo.json"), """
+            { "type": "Content", "modid": "sidetypemod", "name": "SideType Mod", "version": "1.0.0" }
+            """);
+        File.WriteAllText(Path.Combine(modDir, "assets", "sidetypemod", "patches", "p.json"), """
+            [
+              { "op": "add", "path": "/attributes/clientOnly", "value": true, "file": "game:blocktypes/stone/granite.json", "sideType": "Client" },
+              { "op": "add", "path": "/attributes/serverOk", "value": true, "file": "game:blocktypes/stone/granite.json", "sideType": "Server" }
+            ]
+            """);
+
+        var report = _simulator.SimulatePatches(modDir, version: "fake", side: "Server");
+        Assert.Equal(1, report.AppliedCount);
+        Assert.Equal(1, report.SkippedCount);
+        var diff = report.ModifiedAssets.Single().UnifiedDiff;
+        Assert.Contains("@@", diff);
+        Assert.Contains("+     \"serverOk\": true", diff);
+        // Unchanged trailing behaviors section must NOT be emitted as removed/added by LCS diff
+        Assert.DoesNotContain("-   \"behaviors\"", diff);
+
+        // PatchTools.ParseExtraModPaths supports semicolon, JSON array, and Windows drive paths
+        var fromJson = PatchTools.ParseExtraModPaths("""["C:\\Mods\\ModA", "/opt/mods/modb"]""");
+        Assert.NotNull(fromJson);
+        Assert.Equal(2, fromJson!.Count);
+        Assert.Equal(@"C:\Mods\ModA", fromJson[0]);
+        Assert.Equal("/opt/mods/modb", fromJson[1]);
+
+        var fromSemi = PatchTools.ParseExtraModPaths(@"C:\Mods\A; D:\Mods\B");
+        Assert.Equal([@"C:\Mods\A", @"D:\Mods\B"], fromSemi!);
+
+        var fromPosix = PatchTools.ParseExtraModPaths("/opt/mods/a:/opt/mods/b");
+        Assert.Equal(["/opt/mods/a", "/opt/mods/b"], fromPosix!);
     }
 }

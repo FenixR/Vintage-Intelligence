@@ -155,15 +155,15 @@ public sealed class VersionDiffService
         {
             var auditor = _portingAuditor ?? new ModPortingAuditor(_assetIndex);
             toSnapshot ??= toProfile is not null ? BinaryApiSnapshotBuilder.BuildForInstall(toProfile) : null;
-            var audit = auditor.AuditMod(modPath, fromProfile, toProfile, toSnapshot, buildCode);
+            var audit = auditor.AuditMod(modPath, fromProfile, toProfile, toSnapshot, buildCode, toRequested);
             auditedModId = audit.ModId;
             auditedModSide = audit.ModSide;
             portingFindings = audit.Findings;
         }
 
+        var isTarget123 = ModPortingAuditor.IsTarget123OrNewer(toProfile, toRequested);
         var includeRules = normalizedScope == "rules"
-            || fallbackNotice is not null
-            || !string.IsNullOrWhiteSpace(modPath);
+            || (isTarget123 && (fallbackNotice is not null || !string.IsNullOrWhiteSpace(modPath)));
 
         return new VersionDiffReport(
             fromRequested,
@@ -197,8 +197,8 @@ public sealed class VersionDiffService
         {
             if (!to.TypesByFullName.TryGetValue(fullName, out var toType))
             {
-                // If forwarded to another assembly that exists in `to`, don't treat as removed
-                if (to.ExportedTypeForwarders.ContainsKey(fullName))
+                // If forwarded to another assembly from fromType.AssemblyName, don't treat as removed
+                if (to.HasTypeForwarder(fromType.AssemblyName, fullName))
                 {
                     continue;
                 }
@@ -214,7 +214,7 @@ public sealed class VersionDiffService
                 continue;
             }
 
-            DiffTypeHeader(fromType, toType, diffs);
+            DiffTypeHeader(fromType, toType, to, diffs);
             DiffTypeMembers(fromType, toType, diffs);
         }
 
@@ -373,10 +373,23 @@ public sealed class VersionDiffService
         }
     }
 
-    private static void DiffTypeHeader(ApiTypeSnapshot fromType, ApiTypeSnapshot toType, List<ApiDiffEntry> diffs)
+    private static void DiffTypeHeader(ApiTypeSnapshot fromType, ApiTypeSnapshot toType, BinaryApiSnapshot toSnapshot, List<ApiDiffEntry> diffs)
     {
         var changes = new List<string>();
         var breaking = false;
+
+        if (!string.Equals(fromType.AssemblyName, toType.AssemblyName, StringComparison.OrdinalIgnoreCase))
+        {
+            if (toSnapshot.HasTypeForwarder(fromType.AssemblyName, toType.FullTypeName))
+            {
+                changes.Add($"moved assembly {fromType.AssemblyName} -> {toType.AssemblyName} (forwarded)");
+            }
+            else
+            {
+                changes.Add($"moved assembly {fromType.AssemblyName} -> {toType.AssemblyName} (no [TypeForwardedTo])");
+                breaking = true;
+            }
+        }
 
         if (!string.Equals(fromType.Kind, toType.Kind, StringComparison.Ordinal))
         {
@@ -467,6 +480,27 @@ public sealed class VersionDiffService
             {
                 changeNotes.Add("virtual removed");
                 isBreaking = true;
+            }
+            if (fm.MemberKind == "property" && tm.MemberKind == "property")
+            {
+                if (fm.HasGetter && !tm.HasGetter)
+                {
+                    changeNotes.Add("getter removed");
+                    isBreaking = true;
+                }
+                if (fm.HasSetter && !tm.HasSetter)
+                {
+                    changeNotes.Add("setter removed");
+                    isBreaking = true;
+                }
+                if (!fm.HasGetter && tm.HasGetter)
+                {
+                    changeNotes.Add("getter added");
+                }
+                if (!fm.HasSetter && tm.HasSetter)
+                {
+                    changeNotes.Add("setter added");
+                }
             }
 
             if (changeNotes.Count > 0)

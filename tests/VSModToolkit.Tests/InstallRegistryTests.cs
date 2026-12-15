@@ -152,4 +152,43 @@ public sealed class InstallRegistryTests : IDisposable
         Assert.NotEqual("unknown", profile.Tfm);
         Assert.False(string.IsNullOrWhiteSpace(profile.ApiFileVersion));
     }
+
+    [Fact]
+    public void Registry_MalformedJsonGuard_InPlaceDefaultUpgrade_AndEnvDisplayInListTools()
+    {
+        var home = Path.Combine(_tempRoot, "home_guard");
+        var paths = new ToolkitPaths(home);
+        Directory.CreateDirectory(home);
+        File.WriteAllText(paths.InstallsFilePath, "{ not valid json !!!");
+
+        var envDir = CreateFakeInstall("vs_env_only", "1.22.7", "net10.0");
+        var svc = new InstallRegistryService(paths, envLookup: k => k == "VINTAGE_STORY" ? envDir : null);
+
+        // Malformed installs.json recovers gracefully and creates .corrupt backup
+        Assert.Empty(svc.ListInstalls());
+        Assert.True(File.Exists(paths.InstallsFilePath + ".corrupt"));
+
+        // InstallTools.ListInstalls displays VINTAGE_STORY env fallback when 0 persisted entries exist
+        var tools = new InstallTools(svc);
+        var envList = tools.ListInstalls();
+        Assert.Contains("VINTAGE_STORY", envList);
+        Assert.Contains("1.22.7", envList);
+
+        // In-place GamePath upgrade of default install auto-updates DefaultVersionId even with setAsDefault: false
+        var upgradeDir = CreateFakeInstall("vs_upgrade", "1.23.0-pre.3", "net10.0");
+        svc.RegisterInstall(upgradeDir, alias: "pre123", setAsDefault: true);
+        Assert.Equal("1.23.0-pre.3", svc.GetDefaultVersionId());
+
+        File.Delete(Path.Combine(upgradeDir, "assets", "version-1.23.0-pre.3.txt"));
+        File.WriteAllText(Path.Combine(upgradeDir, "assets", "version-1.23.0-rc.1.txt"), "1.23.0-rc.1");
+
+        var upgraded = svc.RegisterInstall(upgradeDir, alias: "pre123", setAsDefault: false);
+        Assert.Equal("1.23.0-rc.1", upgraded.VersionId);
+        Assert.Equal("1.23.0-rc.1", svc.GetDefaultVersionId());
+
+        // Registered list still displays VINTAGE_STORY env footer when set
+        var regList = tools.ListInstalls();
+        Assert.Contains("1.23.0-rc.1", regList);
+        Assert.Contains("VINTAGE_STORY env:", regList);
+    }
 }

@@ -145,4 +145,45 @@ public sealed class ApiIndexTests : IDisposable
         Assert.Contains("ApplyPatch", code);
         Assert.Contains("JsonPatch", code);
     }
+
+    [Fact]
+    public void ApiIndexService_MultiWordFtsAndSuffixFallback_AndCorruptXmlGuard()
+    {
+        var home = Path.Combine(_tempRoot, "home_fts");
+        var gameDir = Path.Combine(_tempRoot, "vs_fts");
+        Directory.CreateDirectory(gameDir);
+        File.Copy(typeof(InstallRegistryService).Assembly.Location, Path.Combine(gameDir, "VintagestoryAPI.dll"), overwrite: true);
+        File.WriteAllText(Path.Combine(gameDir, "Vintagestory.runtimeconfig.json"), """{"runtimeOptions":{"tfm":"net10.0"}}""");
+        File.WriteAllText(Path.Combine(gameDir, "VintagestoryAPI.xml"), """
+            <?xml version="1.0"?>
+            <doc>
+              <members>
+                <member name="T:VSModToolkit.Core.InstallRegistry.InstallRegistryService">
+                  <summary>Manages ambient fog and clouds for registered local game folders.</summary>
+                </member>
+              </members>
+            </doc>
+            """);
+
+        var registry = new InstallRegistryService(new ToolkitPaths(home));
+        var profile = registry.RegisterInstall(gameDir, setAsDefault: true);
+        var svc = new ApiIndexService(registry);
+        var stats = svc.BuildOrRefreshIndex(profile);
+        Assert.True(stats.TotalTypes > 0);
+        Assert.True(stats.XmlDocsLoaded >= 1);
+
+        // Multi-word FTS5 search matches non-adjacent summary tokens
+        var ftsHits = svc.SearchApi(profile, query: "ambient clouds");
+        Assert.Contains(ftsHits.Items, t => t.TypeName == "InstallRegistryService");
+
+        // Mid-word CamelCase suffix fallback still matches when FTS5 prefix misses
+        var suffixHits = svc.SearchApi(profile, query: "RegistryService");
+        Assert.Contains(suffixHits.Items, t => t.TypeName == "InstallRegistryService");
+
+        // Corrupt XML sidecar must not abort indexing the companion DLL
+        File.WriteAllText(Path.Combine(gameDir, "VintagestoryAPI.xml"), "<doc><broken");
+        var corruptStats = svc.BuildOrRefreshIndex(profile);
+        Assert.True(corruptStats.TotalTypes > 0);
+        Assert.Equal(0, corruptStats.XmlDocsLoaded);
+    }
 }

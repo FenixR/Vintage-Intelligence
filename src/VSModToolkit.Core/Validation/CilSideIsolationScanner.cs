@@ -107,10 +107,16 @@ public static class CilSideIsolationScanner
         }
 
         var baseTypeByDef = new Dictionary<TypeDefinitionHandle, string>();
+        var typeDefByFullName = new Dictionary<string, TypeDefinitionHandle>(StringComparer.Ordinal);
         foreach (var tdh in mr.TypeDefinitions)
         {
             var td = mr.GetTypeDefinition(tdh);
             baseTypeByDef[tdh] = ResolveHandleTypeName(mr, td.BaseType);
+            var full = GetTypeFullName(mr, td);
+            if (!string.IsNullOrEmpty(full) && full != "<Module>")
+            {
+                typeDefByFullName[full] = tdh;
+            }
         }
 
         bool InheritsFrom(TypeDefinitionHandle tdh, Func<string, bool> predicate)
@@ -172,26 +178,65 @@ public static class CilSideIsolationScanner
 
                     if (PureServerModSystemMethods.Contains(mName))
                     {
-                        // Transitive call-graph walk from pure server entry points
+                        // Transitive call-graph walk from pure server entry points (follows helper classes & async/iterator state machines)
                         var queue = new Queue<MethodDefinitionHandle>();
                         var seen = new HashSet<MethodDefinitionHandle>();
+                        var seenTypes = new HashSet<TypeDefinitionHandle> { tdh };
                         queue.Enqueue(mdh);
                         seen.Add(mdh);
+
+                        void VisitInternalType(TypeDefinitionHandle refTdh)
+                        {
+                            if (!seenTypes.Add(refTdh)) return;
+                            var refTd = mr.GetTypeDefinition(refTdh);
+                            var refFullName = GetTypeFullName(mr, refTd);
+                            CheckTypeHeaderAndFields(mr, refTd, refFullName, provider, RestrictedNamespaces, (loc, target) =>
+                                EmitViolation($"{typeName}.{mName} -> {loc}", target, "Move client-only fields/helpers out of server-reachable types into StartClientSide(ICoreClientAPI) or a client-only ModSystem."));
+
+                            if (mr.GetString(refTd.Name).StartsWith('<'))
+                            {
+                                foreach (var smMethod in refTd.GetMethods())
+                                {
+                                    if (seen.Add(smMethod)) queue.Enqueue(smMethod);
+                                }
+                            }
+                        }
 
                         while (queue.Count > 0)
                         {
                             var current = queue.Dequeue();
                             var curMd = mr.GetMethodDefinition(current);
-                            var curOwner = GetTypeFullName(mr, mr.GetTypeDefinition(curMd.GetDeclaringType()));
+                            var curDeclType = curMd.GetDeclaringType();
+                            var curOwner = GetTypeFullName(mr, mr.GetTypeDefinition(curDeclType));
                             var curName = mr.GetString(curMd.Name);
 
-                            var refs = InspectMethod(pe, mr, current, provider, out var internalCalls);
-                            foreach (var r in refs.Where(t => MatchesAnyNamespace(t, RestrictedNamespaces)))
+                            if (curDeclType != tdh)
                             {
-                                var origin = current == mdh
-                                    ? $"{typeName}.{mName}"
-                                    : $"{typeName}.{mName} -> {curOwner}.{curName}";
-                                EmitViolation(origin, r, "Move client-only code into StartClientSide(ICoreClientAPI) or a client-only ModSystem.");
+                                VisitInternalType(curDeclType);
+                            }
+
+                            var refs = InspectMethod(pe, mr, current, provider, out var internalCalls, out var stateMachines);
+                            foreach (var r in refs)
+                            {
+                                if (MatchesAnyNamespace(r, RestrictedNamespaces))
+                                {
+                                    var origin = current == mdh
+                                        ? $"{typeName}.{mName}"
+                                        : $"{typeName}.{mName} -> {curOwner}.{curName}";
+                                    EmitViolation(origin, r, "Move client-only code into StartClientSide(ICoreClientAPI) or a client-only ModSystem.");
+                                }
+                                else if (typeDefByFullName.TryGetValue(r, out var refTdh))
+                                {
+                                    VisitInternalType(refTdh);
+                                }
+                            }
+
+                            foreach (var smName in stateMachines)
+                            {
+                                if (typeDefByFullName.TryGetValue(smName, out var smTdh))
+                                {
+                                    VisitInternalType(smTdh);
+                                }
                             }
 
                             foreach (var callee in internalCalls)
@@ -203,7 +248,7 @@ public static class CilSideIsolationScanner
                     else if (SharedJitModSystemMethods.Contains(mName))
                     {
                         // Direct method body/signature/local check (JIT resolves all referenced types on Server entry)
-                        var refs = InspectMethod(pe, mr, mdh, provider, out _);
+                        var refs = InspectMethod(pe, mr, mdh, provider, out _, out var stateMachines);
                         foreach (var r in refs.Where(t => MatchesAnyNamespace(t, RestrictedNamespaces)))
                         {
                             EmitViolation(
@@ -211,6 +256,9 @@ public static class CilSideIsolationScanner
                                 r,
                                 "Move client-only references into StartClientSide(ICoreClientAPI) or a separate [MethodImpl(MethodImplOptions.NoInlining)] helper method so the Server JIT does not resolve client types.");
                         }
+
+                        InspectDirectStateMachines(pe, mr, typeName, mName, stateMachines, typeDefByFullName, provider, EmitViolation,
+                            "Move client-only references into StartClientSide(ICoreClientAPI) or a separate [MethodImpl(MethodImplOptions.NoInlining)] helper method so the Server JIT does not resolve client types.");
                     }
                 }
             }
@@ -224,7 +272,7 @@ public static class CilSideIsolationScanner
                     var mName = mr.GetString(mr.GetMethodDefinition(mdh).Name);
                     if (!SharedGameplayMethods.Contains(mName)) continue;
 
-                    var refs = InspectMethod(pe, mr, mdh, provider, out _);
+                    var refs = InspectMethod(pe, mr, mdh, provider, out _, out var stateMachines);
                     foreach (var r in refs.Where(t => MatchesAnyNamespace(t, RestrictedNamespaces)))
                     {
                         EmitViolation(
@@ -232,6 +280,9 @@ public static class CilSideIsolationScanner
                             r,
                             "Move client-only references out of shared constructor/OnLoaded into a separate client helper method guarded by api.Side == EnumAppSide.Client.");
                     }
+
+                    InspectDirectStateMachines(pe, mr, typeName, mName, stateMachines, typeDefByFullName, provider, EmitViolation,
+                        "Move client-only references out of shared constructor/OnLoaded into a separate client helper method guarded by api.Side == EnumAppSide.Client.");
                 }
             }
         }
@@ -290,11 +341,45 @@ public static class CilSideIsolationScanner
         MetadataReader mr,
         MethodDefinitionHandle mdh,
         FullTypeNameProvider provider,
-        out List<MethodDefinitionHandle> internalCalls)
+        out List<MethodDefinitionHandle> internalCalls) =>
+        InspectMethod(pe, mr, mdh, provider, out internalCalls, out _);
+
+    private static List<string> InspectMethod(
+        PEReader pe,
+        MetadataReader mr,
+        MethodDefinitionHandle mdh,
+        FullTypeNameProvider provider,
+        out List<MethodDefinitionHandle> internalCalls,
+        out List<string> stateMachines)
     {
         var referencedTypes = new List<string>();
         internalCalls = new List<MethodDefinitionHandle>();
+        stateMachines = new List<string>();
         var md = mr.GetMethodDefinition(mdh);
+
+        foreach (var cah in md.GetCustomAttributes())
+        {
+            var ca = mr.GetCustomAttribute(cah);
+            var attrType = ca.Constructor.Kind switch
+            {
+                HandleKind.MemberReference => ResolveHandleTypeName(mr, mr.GetMemberReference((MemberReferenceHandle)ca.Constructor).Parent),
+                HandleKind.MethodDefinition => GetTypeFullName(mr, mr.GetTypeDefinition(mr.GetMethodDefinition((MethodDefinitionHandle)ca.Constructor).GetDeclaringType())),
+                _ => ""
+            };
+
+            if (attrType is "System.Runtime.CompilerServices.AsyncStateMachineAttribute" or "System.Runtime.CompilerServices.IteratorStateMachineAttribute")
+            {
+                try
+                {
+                    var decoded = ca.DecodeValue(StateMachineAttrProvider);
+                    if (decoded.FixedArguments.Length > 0 && decoded.FixedArguments[0].Value is string smType && !string.IsNullOrWhiteSpace(smType))
+                    {
+                        stateMachines.Add(smType);
+                    }
+                }
+                catch { }
+            }
+        }
 
         // 1. Method signature (return type + parameters)
         try
@@ -671,5 +756,52 @@ public static class CilSideIsolationScanner
         public string GetGenericTypeParameter(object? genericContext, int index) => $"!{index}";
         public string GetFunctionPointerType(MethodSignature<string> signature) => "fnptr";
         public string GetModifiedType(string modifier, string unmodifiedType, bool isRequired) => $"{unmodifiedType},{modifier}";
+    }
+
+    private static void InspectDirectStateMachines(
+        PEReader pe,
+        MetadataReader mr,
+        string typeName,
+        string methodName,
+        List<string> stateMachines,
+        Dictionary<string, TypeDefinitionHandle> typeDefByFullName,
+        FullTypeNameProvider provider,
+        Action<string, string, string> emitViolation,
+        string suggestion)
+    {
+        foreach (var smName in stateMachines)
+        {
+            if (!typeDefByFullName.TryGetValue(smName, out var smTdh)) continue;
+            var smTd = mr.GetTypeDefinition(smTdh);
+            CheckTypeHeaderAndFields(mr, smTd, smName, provider, RestrictedNamespaces, (loc, target) =>
+                emitViolation($"{typeName}.{methodName} -> {loc}", target, suggestion));
+
+            foreach (var smMdh in smTd.GetMethods())
+            {
+                var smMethodName = mr.GetString(mr.GetMethodDefinition(smMdh).Name);
+                if (smMethodName != "MoveNext") continue;
+                var smRefs = InspectMethod(pe, mr, smMdh, provider, out _, out _);
+                foreach (var r in smRefs.Where(t => MatchesAnyNamespace(t, RestrictedNamespaces)))
+                {
+                    emitViolation($"{typeName}.{methodName} -> {smName}.{smMethodName}", r, suggestion);
+                }
+            }
+        }
+    }
+
+    private static readonly StateMachineCustomAttrProvider StateMachineAttrProvider = new();
+
+    private sealed class StateMachineCustomAttrProvider : ICustomAttributeTypeProvider<string>
+    {
+        public string GetPrimitiveType(PrimitiveTypeCode typeCode) => typeCode.ToString();
+        public string GetSystemType() => "System.Type";
+        public string GetSZArrayType(string elementType) => $"{elementType}[]";
+        public string GetTypeFromDefinition(MetadataReader reader, TypeDefinitionHandle handle, byte rawTypeKind) =>
+            GetTypeFullName(reader, reader.GetTypeDefinition(handle));
+        public string GetTypeFromReference(MetadataReader reader, TypeReferenceHandle handle, byte rawTypeKind) =>
+            GetTypeRefFullName(reader, reader.GetTypeReference(handle));
+        public string GetTypeFromSerializedName(string name) => name.Split(',')[0].Trim();
+        public PrimitiveTypeCode GetUnderlyingEnumType(string type) => PrimitiveTypeCode.Int32;
+        public bool IsSystemType(string type) => type == "System.Type";
     }
 }

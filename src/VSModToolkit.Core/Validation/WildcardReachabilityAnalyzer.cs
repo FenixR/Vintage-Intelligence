@@ -37,11 +37,15 @@ public static class WildcardReachabilityAnalyzer
         return GlobMatchIgnoreCase(earlier, sentinelizedLater);
     }
 
-    public static void AnalyzeAsset(string relativeFilePath, JToken root, List<ValidationDiagnostic> diagnostics)
+    public static void AnalyzeAsset(
+        string relativeFilePath,
+        JToken root,
+        List<ValidationDiagnostic> diagnostics,
+        Func<string, int>? resolveWorldPropertyVariantCount = null)
     {
         if (root is JObject obj)
         {
-            CheckVariantExplosion(relativeFilePath, obj, diagnostics);
+            CheckVariantExplosion(relativeFilePath, obj, diagnostics, resolveWorldPropertyVariantCount);
         }
 
         VisitByTypeObjects(relativeFilePath, root, diagnostics);
@@ -94,7 +98,11 @@ public static class WildcardReachabilityAnalyzer
         }
     }
 
-    private static void CheckVariantExplosion(string filePath, JObject obj, List<ValidationDiagnostic> diagnostics)
+    private static void CheckVariantExplosion(
+        string filePath,
+        JObject obj,
+        List<ValidationDiagnostic> diagnostics,
+        Func<string, int>? resolveWorldPropertyVariantCount)
     {
         var vgProp = obj.Properties().FirstOrDefault(p => p.Name.Equals("variantgroups", StringComparison.OrdinalIgnoreCase));
         if (vgProp?.Value is not JArray groups || groups.Count == 0)
@@ -106,28 +114,87 @@ public static class WildcardReachabilityAnalyzer
         bool overflowed = false;
         foreach (var g in groups.OfType<JObject>())
         {
-            if (g["states"] is JArray states && states.Count > 0)
+            int groupStates = 0;
+
+            var statesProp = g.Properties().FirstOrDefault(p => p.Name.Equals("states", StringComparison.OrdinalIgnoreCase));
+            if (statesProp?.Value is JArray states)
             {
-                if (combinations > VariantExplosionThreshold / Math.Max(1, states.Count))
+                groupStates += states.Count;
+            }
+
+            if (resolveWorldPropertyVariantCount is not null)
+            {
+                var lfpProp = g.Properties().FirstOrDefault(p => p.Name.Equals("loadFromProperties", StringComparison.OrdinalIgnoreCase));
+                if (lfpProp?.Value is JValue { Type: JTokenType.String } lfpVal && !string.IsNullOrWhiteSpace(lfpVal.Value<string>()))
+                {
+                    groupStates += Math.Max(0, resolveWorldPropertyVariantCount(lfpVal.Value<string>()!));
+                }
+
+                var lfpcProp = g.Properties().FirstOrDefault(p => p.Name.Equals("loadFromPropertiesCombine", StringComparison.OrdinalIgnoreCase));
+                if (lfpcProp?.Value is JArray lfpcArr)
+                {
+                    foreach (var item in lfpcArr.OfType<JValue>().Where(v => v.Type == JTokenType.String))
+                    {
+                        var refStr = item.Value<string>();
+                        if (!string.IsNullOrWhiteSpace(refStr))
+                        {
+                            groupStates += Math.Max(0, resolveWorldPropertyVariantCount(refStr));
+                        }
+                    }
+                }
+            }
+
+            if (groupStates <= 0)
+            {
+                continue;
+            }
+
+            var combineStr = g.Properties()
+                .FirstOrDefault(p => p.Name.Equals("combine", StringComparison.OrdinalIgnoreCase))
+                ?.Value?.ToString();
+
+            if (string.Equals(combineStr, "Add", StringComparison.OrdinalIgnoreCase))
+            {
+                if (combinations > long.MaxValue - groupStates)
                 {
                     combinations = long.MaxValue;
                     overflowed = true;
                     break;
                 }
-                combinations *= states.Count;
+                combinations += groupStates;
+            }
+            else
+            {
+                if (combinations > VariantExplosionThreshold / Math.Max(1, groupStates))
+                {
+                    combinations = long.MaxValue;
+                    overflowed = true;
+                    break;
+                }
+                combinations *= groupStates;
             }
         }
 
         if (overflowed || combinations > VariantExplosionThreshold)
         {
+            var hasAllowed = obj.Properties().Any(p =>
+                p.Name.Equals("allowedVariants", StringComparison.OrdinalIgnoreCase) &&
+                p.Value is JArray { Count: > 0 });
+            var hasSkip = obj.Properties().Any(p =>
+                p.Name.Equals("skipVariants", StringComparison.OrdinalIgnoreCase) &&
+                p.Value is JArray { Count: > 0 });
+
             var countLabel = overflowed ? $">{VariantExplosionThreshold:N0}" : $"{combinations:N0}";
+            var suggestion = (hasAllowed || hasSkip)
+                ? "Raw variantgroups cartesian product still expands before filtering; narrow 'allowedVariants'/'skipVariants', trim unused group states/loadFromProperties, or move orthogonal states into BlockEntity attributes."
+                : "Add 'skipVariants' / 'allowedVariants' or split independent behaviors into BlockEntity attributes.";
             diagnostics.Add(new ValidationDiagnostic(
                 "VARIANT-EXPLOSION",
                 ValidationSeverity.Warning,
                 filePath,
                 (groups as IJsonLineInfo)?.HasLineInfo() == true ? ((IJsonLineInfo)groups).LineNumber : null,
                 $"variantgroups expands to {countLabel} combinations (threshold {VariantExplosionThreshold:N0}), risking severe load time and memory bloat.",
-                "Add 'skipVariants' / 'allowedVariants' or split independent behaviors into BlockEntity attributes."));
+                suggestion));
         }
     }
 
