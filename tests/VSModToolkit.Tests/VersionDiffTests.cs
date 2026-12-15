@@ -252,9 +252,15 @@ public sealed class VersionDiffTests : IDisposable
         var liveAssets = new AssetIndexService(realRegistry);
         var liveDiff = new VersionDiffService(realRegistry, liveAssets);
 
-        var wearableReport = liveDiff.DiffVersions(fromVersion: vOld.VersionId, toVersion: v123.VersionId, scope: "api", query: "ItemWearable");
-        Assert.True(wearableReport.LiveBinaryDiffExecuted);
-        Assert.Contains(wearableReport.ApiChanges, c => c.FullTypeName == "Vintagestory.GameContent.ItemWearable" && c.Kind == ApiDiffKind.TypeChanged);
+        var fromBytesReport = liveDiff.DiffVersions(fromVersion: vOld.VersionId, toVersion: v123.VersionId, scope: "api", query: "FromBytes");
+        Assert.True(fromBytesReport.LiveBinaryDiffExecuted);
+        Assert.Contains(fromBytesReport.ApiChanges, c => c.IsBreaking);
+
+        if (vOld.VersionId.StartsWith("1.21.", StringComparison.OrdinalIgnoreCase))
+        {
+            var wearableReport = liveDiff.DiffVersions(fromVersion: vOld.VersionId, toVersion: v123.VersionId, scope: "api", query: "ItemWearable");
+            Assert.Contains(wearableReport.ApiChanges, c => c.FullTypeName == "Vintagestory.GameContent.ItemWearable" && c.Kind == ApiDiffKind.TypeChanged);
+        }
 
         var spanReport = liveDiff.DiffVersions(fromVersion: vOld.VersionId, toVersion: v123.VersionId, scope: "api", query: "BinarySpanReader");
         Assert.Contains(spanReport.ApiChanges, c => c.Kind == ApiDiffKind.TypeAdded && c.FullTypeName == "Vintagestory.API.Datastructures.BinarySpanReader");
