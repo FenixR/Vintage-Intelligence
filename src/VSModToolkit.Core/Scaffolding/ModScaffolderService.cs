@@ -1,10 +1,11 @@
 using System.Reflection;
 using System.Text;
+using System.Text.RegularExpressions;
 using Newtonsoft.Json;
 
 namespace VSModToolkit.Core.Scaffolding;
 
-public sealed class ModScaffolderService
+public sealed partial class ModScaffolderService
 {
     private static readonly string[] ValidTemplates = ["theme", "content", "code"];
     private static readonly string[] ValidSides = ["Universal", "Client", "Server"];
@@ -99,14 +100,15 @@ public sealed class ModScaffolderService
                 $"Invalid modId '{request.ModId}'. Vintage Story ModID must match ^[a-z][a-z0-9]*$ (lowercase ASCII letters and digits, starting with a letter). Suggested: '{suggestion}'.");
         }
 
-        var templateType = request.TemplateType.Trim().ToLowerInvariant();
+        var templateType = (request.TemplateType ?? "content").Trim().ToLowerInvariant();
         if (!TemplateMap.TryGetValue(templateType, out var entries))
         {
             throw new InvalidOperationException(
                 $"Invalid templateType '{request.TemplateType}'. Expected one of: {string.Join(", ", ValidTemplates)}.");
         }
 
-        var side = ValidSides.FirstOrDefault(s => s.Equals(request.Side.Trim(), StringComparison.OrdinalIgnoreCase))
+        var rawSide = (request.Side ?? "Universal").Trim();
+        var side = ValidSides.FirstOrDefault(s => s.Equals(rawSide, StringComparison.OrdinalIgnoreCase))
             ?? throw new InvalidOperationException(
                 $"Invalid side '{request.Side}'. Expected one of: {string.Join(", ", ValidSides)}.");
 
@@ -124,13 +126,17 @@ public sealed class ModScaffolderService
         var pascalName = ToPascalIdentifier(request.ModId);
         var projectName = request.ModId;
 
+        var pathTokens = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["__MODID__"] = request.ModId,
+            ["__PROJECT_NAME__"] = projectName,
+            ["__CLASS_NAME__"] = pascalName
+        };
+
         var plannedFiles = new List<(string ResourceSuffix, string DestinationPath)>();
         foreach (var (resSuffix, relOut) in entries)
         {
-            var expandedRel = relOut
-                .Replace("__MODID__", request.ModId, StringComparison.Ordinal)
-                .Replace("__PROJECT_NAME__", projectName, StringComparison.Ordinal)
-                .Replace("__CLASS_NAME__", pascalName, StringComparison.Ordinal);
+            var expandedRel = ReplaceTokensSinglePass(relOut, pathTokens);
 
             var destPath = Path.Combine(outDir, expandedRel.Replace('/', Path.DirectorySeparatorChar));
             if (!request.Overwrite && File.Exists(destPath))
@@ -156,19 +162,23 @@ public sealed class ModScaffolderService
             var rawTemplate = LoadEmbeddedTemplate(assembly, resSuffix);
             var isJson = destPath.EndsWith(".json", StringComparison.OrdinalIgnoreCase);
 
-            var rendered = rawTemplate
-                .Replace("__MODID__", isJson ? JsonEscape(request.ModId) : request.ModId, StringComparison.Ordinal)
-                .Replace("__MOD_NAME__", isJson ? JsonEscape(modName) : modName, StringComparison.Ordinal)
-                .Replace("__VERSION__", isJson ? JsonEscape(version) : version, StringComparison.Ordinal)
-                .Replace("__DESCRIPTION__", isJson ? JsonEscape(description) : description, StringComparison.Ordinal)
-                .Replace("__AUTHOR__", isJson ? JsonEscape(author) : author, StringComparison.Ordinal)
-                .Replace("__SIDE__", side, StringComparison.Ordinal)
-                .Replace("__PROJECT_NAME__", projectName, StringComparison.Ordinal)
-                .Replace("__NAMESPACE__", pascalName, StringComparison.Ordinal)
-                .Replace("__CLASS_NAME__", pascalName, StringComparison.Ordinal)
-                .Replace("__HARMONY_REFERENCE__", harmonyRef, StringComparison.Ordinal)
-                .Replace("__MODSYSTEM_USINGS__", usings, StringComparison.Ordinal)
-                .Replace("__MODSYSTEM_BODY__", body, StringComparison.Ordinal);
+            var tokens = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["__MODID__"] = isJson ? JsonEscape(request.ModId) : request.ModId,
+                ["__MOD_NAME__"] = isJson ? JsonEscape(modName) : modName,
+                ["__VERSION__"] = isJson ? JsonEscape(version) : version,
+                ["__DESCRIPTION__"] = isJson ? JsonEscape(description) : description,
+                ["__AUTHOR__"] = isJson ? JsonEscape(author) : author,
+                ["__SIDE__"] = side,
+                ["__PROJECT_NAME__"] = projectName,
+                ["__NAMESPACE__"] = pascalName,
+                ["__CLASS_NAME__"] = pascalName,
+                ["__HARMONY_REFERENCE__"] = harmonyRef,
+                ["__MODSYSTEM_USINGS__"] = usings,
+                ["__MODSYSTEM_BODY__"] = body
+            };
+
+            var rendered = ReplaceTokensSinglePass(rawTemplate, tokens);
 
             var parent = Path.GetDirectoryName(destPath);
             if (!string.IsNullOrEmpty(parent))
@@ -290,6 +300,12 @@ public sealed class ModScaffolderService
         using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
         return reader.ReadToEnd();
     }
+
+    private static string ReplaceTokensSinglePass(string template, IReadOnlyDictionary<string, string> tokens) =>
+        PlaceholderTokenRegex().Replace(template, m => tokens.TryGetValue(m.Value, out var val) ? val : m.Value);
+
+    [GeneratedRegex(@"__[A-Z0-9_]+__")]
+    private static partial Regex PlaceholderTokenRegex();
 
     private static string ToPascalIdentifier(string modId)
     {

@@ -16,7 +16,7 @@ Inspect live vanilla or mod assets with `vs_search_assets` and `vs_read_asset` b
 | **`*byType` Ordering (`BR-06`)** | First-match wins top-to-bottom. Specific patterns (`"*-meteoriciron"`) MUST precede catch-all `"*"`. |
 | **Variant Explosion** | Cap multi-group `variantgroups` combinations using `allowedVariants` or `skipVariants`. |
 | **1.23 Armor & Wearables** | `ItemWearable` is `[Obsolete]`. Omit `"class": "ItemWearable"`; attach `behaviors`: `Wearable` + `ArmorBitStats` (`protectionModifiers` -> `protectionTiersByType` using `BluntAttack`, `SlashingAttack`, `Tearing`, `PiercingAttack`). Read `survival:itemtypes/wearable/seraph/armor.json` via `vs_read_asset` for exact keys. |
-| **1.23 Entity `multiply`** | Prefix every entry in `requiresNearbyEntityCodes` and `spawnEntityCodes` with an explicit `<domain>:` (e.g. `"game:wolf-male"`). 1.23 defaults omitted domains to the entity's own mod domain, not `game:`. |
+| **1.23 Entity `multiply`** | Prefix every entry in `requiresNearbyEntityCodes`, `spawnEntityCodes`, and `spawnEntityCode` with an explicit `<domain>:` (e.g. `"game:wolf-male"`). 1.23 defaults omitted domains to the entity's own mod domain, not `game:`. |
 | **1.23 `$type` Assets** | For `abilities/*.json` and `statetrees/*.json`, verify concrete `*Definition` `$type` names with `vs_search_api`. |
 
 ## VS-Extended `JsonPatch` (`assets/<modid>/patches/*.json`)
@@ -35,7 +35,7 @@ Root is a JSON array of patch objects targeting raw, unexpanded source files (`"
 ]
 ```
 
-- **Ops:** `add`, `addmerge`, `addeach`, `remove`, `replace`, `copy`, `move` (with `frompath`).
+- **Ops:** `add`, `addmerge`, `addeach`, `remove`, `replace`, `copy`, `move` (with `fromPath`).
 - **Gating:** Use `"dependsOn": [{ "modid": "<id>" }]` (optional `"invert": true`), `"side"` (omit on shared stats like `miningSpeedByType`), or `"condition": { "when": "<worldConfig>", "isValue": "<val>" }`.
 - **Full-file compat overrides:** Place overrides under `assets/<modid>/compatibility/<otherModId>/...` (loaded only when `<otherModId>` is active).
 

@@ -142,4 +142,40 @@ public sealed class McpAndCliParityTests : IDisposable
             Assert.NotNull(instance);
         }
     }
+
+    [McpServerToolType]
+    public sealed class SyntheticCliToolHost
+    {
+        [McpServerTool(Name = "synth_static_tool", Title = "Static Tool")]
+        [Description("Static tool test.")]
+        public static string StaticEcho([Description("Text to echo.")] string text) => $"STATIC:{text}";
+
+        [McpServerTool(Name = "synth_valuetask_ct", Title = "ValueTask + CT Tool")]
+        [Description("ValueTask tool with CancellationToken.")]
+        public ValueTask<string> ValueTaskEcho(
+            [Description("Message.")] string msg,
+            CancellationToken ct = default) => ValueTask.FromResult($"VT:{msg}:{ct.CanBeCanceled}");
+    }
+
+    [Fact]
+    public void CliRunner_SupportsStaticTools_ValueTask_AndCancellationToken()
+    {
+        var services = new ServiceCollection().BuildServiceProvider();
+        var runner = new CliRunner(services, typeof(SyntheticCliToolHost).Assembly);
+
+        var staticRes = runner.Execute(["synth_static_tool", "--text", "hello"]);
+        Assert.Equal(0, staticRes.ExitCode);
+        Assert.Equal("STATIC:hello", staticRes.Output);
+
+        using var cts = new CancellationTokenSource();
+        var vtRes = runner.Execute(["synth_valuetask_ct", "--msg", "ping"], cts.Token);
+        Assert.Equal(0, vtRes.ExitCode);
+        Assert.Equal("VT:ping:True", vtRes.Output);
+
+        // CancellationToken must not appear as a CLI flag in --help
+        var helpRes = runner.Execute(["synth_valuetask_ct", "--help"]);
+        Assert.Equal(0, helpRes.ExitCode);
+        Assert.Contains("--msg", helpRes.Output);
+        Assert.DoesNotContain("--ct", helpRes.Output);
+    }
 }

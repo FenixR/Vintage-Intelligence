@@ -69,7 +69,9 @@ public sealed record ApiMemberSnapshot(
     int GenericArity,
     int ParameterCount,
     IReadOnlyList<string> ParameterTypes,
-    ObsoleteInfo? Obsolete);
+    ObsoleteInfo? Obsolete,
+    bool HasGetter = false,
+    bool HasSetter = false);
 
 public sealed record ApiTypeSnapshot(
     string AssemblyName,
@@ -87,7 +89,14 @@ public sealed record ApiTypeSnapshot(
 public sealed record BinaryApiSnapshot(
     string VersionId,
     IReadOnlyDictionary<string, ApiTypeSnapshot> TypesByFullName,
-    IReadOnlyDictionary<string, string> ExportedTypeForwarders);
+    IReadOnlyDictionary<string, string> ExportedTypeForwarders,
+    IReadOnlySet<string>? ScopedTypeForwarders = null)
+{
+    public bool HasTypeForwarder(string fromAssemblyName, string fullTypeName) =>
+        ScopedTypeForwarders is not null
+            ? ScopedTypeForwarders.Contains($"{fromAssemblyName}|{fullTypeName}")
+            : ExportedTypeForwarders.ContainsKey(fullTypeName);
+}
 
 public sealed record VersionDiffReport(
     string? FromVersionRequested,

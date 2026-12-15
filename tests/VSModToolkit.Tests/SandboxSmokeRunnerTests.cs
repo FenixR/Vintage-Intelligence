@@ -382,7 +382,7 @@ public sealed class SandboxSmokeRunnerTests : IDisposable
         var liveHome = Path.Combine(_tempRoot, "live_home");
         var livePaths = new ToolkitPaths(liveHome);
         var liveRegistry = new InstallRegistryService(livePaths, _ => null);
-        liveRegistry.RegisterInstall(vsEnv, alias: "live", setAsDefault: true);
+        var profile = liveRegistry.RegisterInstall(vsEnv, alias: "live", setAsDefault: true);
 
         var modDir = Path.Combine(_tempRoot, "live_content_mod");
         var scaffolder = new ModScaffolderService();
@@ -404,8 +404,15 @@ public sealed class SandboxSmokeRunnerTests : IDisposable
         Assert.True(report.IsSuccess, $"{report.Outcome}: {report.SummaryMessage}");
         Assert.Equal(SmokeOutcome.Completed, report.Outcome);
         Assert.NotNull(report.LogReport);
-        Assert.True(report.LogReport!.Milestones.TagsRegistriesLocked);
-        Assert.True(report.LogReport.Milestones.ServerRunning);
+        if (profile.VersionId.StartsWith("1.23.", StringComparison.OrdinalIgnoreCase))
+        {
+            Assert.True(report.LogReport!.Milestones.TagsRegistriesLocked);
+        }
+        else
+        {
+            Assert.False(report.LogReport!.Milestones.TagsRegistriesLocked);
+        }
+        Assert.True(report.LogReport!.Milestones.ServerRunning);
         Assert.Contains("smoketestmod", report.LogReport.LoadedModIds);
         Assert.Equal(0, report.LogReport.TargetModErrorCount);
         Assert.False(Directory.Exists(report.SandboxDataPath));

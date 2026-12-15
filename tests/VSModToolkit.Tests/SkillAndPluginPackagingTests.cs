@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Xunit;
@@ -81,14 +82,30 @@ public sealed class SkillAndPluginPackagingTests
 
         using var claudeDoc = JsonDocument.Parse(File.ReadAllText(claudePluginJsonPath));
         Assert.Equal("vsmodtoolkit", claudeDoc.RootElement.GetProperty("name").GetString());
+        Assert.Equal(pluginDoc.RootElement.GetProperty("version").GetString(), claudeDoc.RootElement.GetProperty("version").GetString());
+        Assert.Equal(pluginDoc.RootElement.GetProperty("license").GetString(), claudeDoc.RootElement.GetProperty("license").GetString());
+        Assert.Equal(
+            pluginDoc.RootElement.GetProperty("author").GetProperty("name").GetString(),
+            claudeDoc.RootElement.GetProperty("author").GetProperty("name").GetString());
+        var pluginKeywords = pluginDoc.RootElement.GetProperty("keywords").EnumerateArray().Select(e => e.GetString()).ToArray();
+        var claudeKeywords = claudeDoc.RootElement.GetProperty("keywords").EnumerateArray().Select(e => e.GetString()).ToArray();
+        Assert.Equal(pluginKeywords, claudeKeywords);
 
         using var mcpDoc = JsonDocument.Parse(File.ReadAllText(mcpConfigPath));
         var server = mcpDoc.RootElement.GetProperty("mcpServers").GetProperty("vsmodtoolkit");
         Assert.Equal("dotnet", server.GetProperty("command").GetString());
+        var mcpArgs = server.GetProperty("args").EnumerateArray().Select(e => e.GetString() ?? "").ToArray();
+        Assert.Equal(["${PLUGIN_ROOT}/publish/mcp/VSModToolkit.MCP.dll"], mcpArgs);
 
         using var mcpExampleDoc = JsonDocument.Parse(File.ReadAllText(mcpExamplePath));
         var exampleServer = mcpExampleDoc.RootElement.GetProperty("mcpServers").GetProperty("vsmodtoolkit");
         Assert.Equal("dotnet", exampleServer.GetProperty("command").GetString());
+        var exampleArgs = exampleServer.GetProperty("args").EnumerateArray().Select(e => e.GetString() ?? "").ToArray();
+        Assert.Equal(["./publish/mcp/VSModToolkit.MCP.dll"], exampleArgs);
+
+        // Both LICENSE and AGENTS.md must list assets/ under CC BY-NC-SA 4.0
+        Assert.Contains("assets/", File.ReadAllText(licensePath));
+        Assert.Contains("assets/", File.ReadAllText(Path.Combine(RepoRoot, "AGENTS.md")));
     }
 
     [Fact]
@@ -104,16 +121,95 @@ public sealed class SkillAndPluginPackagingTests
             Path.Combine(RepoRoot, "LICENSE")
         };
         strictFiles.AddRange(Directory.GetFiles(Path.Combine(RepoRoot, "skills"), "*.md", SearchOption.AllDirectories));
+        strictFiles.AddRange(Directory.GetFiles(Path.Combine(RepoRoot, "scripts"), "*.ps1", SearchOption.AllDirectories));
+        strictFiles.AddRange(Directory.GetFiles(Path.Combine(RepoRoot, "assets"), "*", SearchOption.AllDirectories));
+        strictFiles.AddRange(Directory.GetFiles(Path.Combine(RepoRoot, "templates"), "*", SearchOption.AllDirectories));
 
-        var strictForbidden = new Regex(@"(?:[LS]:\\|C:\\Users\\)", RegexOptions.IgnoreCase);
+        var strictForbidden = new Regex(@"(?:(?<![A-Za-z])[LS]:[\\/]|(?<![A-Za-z])[A-Za-z]:[\\/]Users[\\/]|/Users/)", RegexOptions.IgnoreCase);
         foreach (var file in strictFiles)
         {
             var text = File.ReadAllText(file);
             Assert.False(strictForbidden.IsMatch(text), $"Hardcoded personal drive/user path found in {file}");
         }
 
-        // AGENTS.md intentionally quotes (`L:\`, `S:\`) in its hard-rule prose; forbid any concrete drive/user path.
-        var agentsText = File.ReadAllText(Path.Combine(RepoRoot, "AGENTS.md"));
-        Assert.DoesNotMatch(new Regex(@"(?:[LS]:\\\w|C:\\Users\\)", RegexOptions.IgnoreCase), agentsText);
+        // AGENTS.md and docs/ intentionally quote (`L:\`, `S:\`) in rule prose; forbid any concrete drive/user path.
+        var concreteFiles = new List<string> { Path.Combine(RepoRoot, "AGENTS.md") };
+        var docsDir = Path.Combine(RepoRoot, "docs");
+        if (Directory.Exists(docsDir))
+        {
+            concreteFiles.AddRange(Directory.GetFiles(docsDir, "*.md", SearchOption.AllDirectories));
+        }
+        var concreteForbidden = new Regex(@"(?:(?<![A-Za-z])[LS]:[\\/]\w|(?<![A-Za-z])[A-Za-z]:[\\/]Users[\\/]|/Users/\w)", RegexOptions.IgnoreCase);
+        foreach (var file in concreteFiles)
+        {
+            Assert.DoesNotMatch(concreteForbidden, File.ReadAllText(file));
+        }
+    }
+
+    [Fact]
+    public async Task PublishScript_StagesValidStandalonePluginBundle()
+    {
+        var tempOut = Path.Combine(Path.GetTempPath(), "vsmodtoolkit_pubtest_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var scriptPath = Path.Combine(RepoRoot, "scripts", "publish.ps1");
+            var shell = FindPowerShellExecutable();
+            var psi = new ProcessStartInfo(shell)
+            {
+                WorkingDirectory = RepoRoot,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false
+            };
+            psi.ArgumentList.Add("-NoProfile");
+            psi.ArgumentList.Add("-ExecutionPolicy");
+            psi.ArgumentList.Add("Bypass");
+            psi.ArgumentList.Add("-File");
+            psi.ArgumentList.Add(scriptPath);
+            psi.ArgumentList.Add("-OutputRoot");
+            psi.ArgumentList.Add(tempOut);
+
+            using var proc = Process.Start(psi)!;
+            var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+            var stderrTask = proc.StandardError.ReadToEndAsync();
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(120));
+            await proc.WaitForExitAsync(cts.Token);
+            var stdout = await stdoutTask;
+            var stderr = await stderrTask;
+            Assert.True(proc.ExitCode == 0, $"publish.ps1 failed:\n{stdout}\n{stderr}");
+
+            var bundleRoot = Path.Combine(tempOut, "plugin", "vsmodtoolkit");
+            Assert.True(File.Exists(Path.Combine(bundleRoot, "plugin.json")));
+            Assert.True(File.Exists(Path.Combine(bundleRoot, ".claude-plugin", "plugin.json")));
+            Assert.True(File.Exists(Path.Combine(bundleRoot, "assets", "logo.svg")));
+            Assert.True(File.Exists(Path.Combine(bundleRoot, "bin", "mcp", "VSModToolkit.MCP.dll")));
+            Assert.True(File.Exists(Path.Combine(bundleRoot, "bin", "cli", "vsmod.dll")));
+            Assert.Equal(4, Directory.GetFiles(Path.Combine(bundleRoot, "skills"), "SKILL.md", SearchOption.AllDirectories).Length);
+
+            using var stagedMcp = JsonDocument.Parse(File.ReadAllText(Path.Combine(bundleRoot, "mcp_config.json")));
+            var stagedArgs = stagedMcp.RootElement.GetProperty("mcpServers").GetProperty("vsmodtoolkit").GetProperty("args")
+                .EnumerateArray().Select(e => e.GetString() ?? "").ToArray();
+            Assert.Equal(["${PLUGIN_ROOT}/bin/mcp/VSModToolkit.MCP.dll"], stagedArgs);
+
+            using var stagedEx = JsonDocument.Parse(File.ReadAllText(Path.Combine(bundleRoot, ".mcp.json.example")));
+            var stagedExArgs = stagedEx.RootElement.GetProperty("mcpServers").GetProperty("vsmodtoolkit").GetProperty("args")
+                .EnumerateArray().Select(e => e.GetString() ?? "").ToArray();
+            Assert.Equal(["./bin/mcp/VSModToolkit.MCP.dll"], stagedExArgs);
+        }
+        finally
+        {
+            try { if (Directory.Exists(tempOut)) Directory.Delete(tempOut, recursive: true); } catch { }
+        }
+    }
+
+    private static string FindPowerShellExecutable()
+    {
+        var pathEnv = Environment.GetEnvironmentVariable("PATH") ?? "";
+        foreach (var dir in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+        {
+            var pwsh = Path.Combine(dir, OperatingSystem.IsWindows() ? "pwsh.exe" : "pwsh");
+            if (File.Exists(pwsh)) return pwsh;
+        }
+        return OperatingSystem.IsWindows() ? "powershell.exe" : "pwsh";
     }
 }

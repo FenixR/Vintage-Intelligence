@@ -15,7 +15,7 @@ Never raw-grep multi-thousand-line modpack logs, never edit live `VintagestoryDa
 | Rule | Breaking 1.23 Change & Exact Fix |
 | :--- | :--- |
 | **`PORT-123-TFM-NET10`** | Target `net10.0`; set `<Private>false</Private>` on all VS/Lib DLL refs. |
-| **`PORT-123-SIDE-ISOLATION`** | Runtime `if (api.Side == Client)` checks do NOT satisfy `BR-05` — remove `Vintagestory.API.Client`/`Cairo`/`OpenTK` fields & direct CIL from server-loaded types (split into a client-only `ModSystem` or `[MethodImpl(NoInlining)]` helper). |
+| **`PORT-123-SIDE-ISOLATION`** | Runtime `if (api.Side == Client)` checks do NOT satisfy `BR-05` — remove `Vintagestory.API.Client`/`Cairo`/`OpenTK` fields & direct CIL from server-loaded types (split into a client-only `ModSystem` or `[MethodImpl(MethodImplOptions.NoInlining)]` helper). |
 | **`PORT-123-ARMOR-OVERHAUL`** | `ItemWearable` is `[Obsolete]` — migrate to `Wearable` + `ArmorBitStats` behaviors (`CollectibleBehaviorWearable`). Update `game:itemtypes/wearable/...` patches to `survival:itemtypes/wearable/...` (verify via `vs_search_assets`). |
 | **`PORT-123-FROMBYTES-SPANREADER`** | Replace `FromBytes(BinaryReader, ...)` (`CS0619` error) with `FromBytes(ref BinarySpanReader, ...)`. |
 | **`PORT-123-TAGREGISTRY-LOCK`** | `CollectibleTagRegistry`/`EntityTagRegistry` lock before `AssetsFinalize` — move tag registration to `AssetsLoaded`. |

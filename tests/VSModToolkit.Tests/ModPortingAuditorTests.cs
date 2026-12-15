@@ -23,7 +23,7 @@ public sealed class ModPortingAuditorTests : IDisposable
         Directory.CreateDirectory(_tempRoot);
         Directory.CreateDirectory(_homeDir);
 
-        _registry = new InstallRegistryService(new ToolkitPaths(_homeDir));
+        _registry = new InstallRegistryService(new ToolkitPaths(_homeDir), _ => null);
         _assetIndex = new AssetIndexService(_registry);
         _auditor = new ModPortingAuditor(_assetIndex);
         _diffService = new VersionDiffService(_registry, _assetIndex, _auditor);
@@ -376,6 +376,94 @@ public sealed class ModPortingAuditorTests : IDisposable
 
         // Important #6: Qualified System.IO.BinaryReader in .cs detected
         Assert.Contains(report.PortingFindings, f => f.RuleId == "PORT-123-FROMBYTES-SPANREADER" && f.FilePath.EndsWith("SourceOnly.cs"));
+    }
+
+    [Fact]
+    public void AuditMod_SupportsCompatibilityCategories_Pre123RuleGating_Generics_AndUnforwardedMove()
+    {
+        var v1Surv = CompileAssembly(Path.Combine(_tempRoot, "gen_v1_surv"), "VSSurvivalMod", """
+            namespace Vintagestory.GameContent
+            {
+                public class BaseRepo<T>
+                {
+                    public void Save(T item) { }
+                }
+                public class StringRepo : BaseRepo<string> { }
+                public class MovedNoForward { public void Ping() { } }
+            }
+            """);
+
+        var v2Ess = CompileAssembly(Path.Combine(_tempRoot, "gen_v2_ess"), "VSEssentials", """
+            namespace Vintagestory.GameContent
+            {
+                public class BaseRepo<T>
+                {
+                    public void Save(T item) { }
+                }
+                public class StringRepo : BaseRepo<string> { }
+                public class MovedNoForward { public void Ping() { } }
+            }
+            """);
+
+        var v122Dir = Path.Combine(_tempRoot, "vs_122_gate");
+        Directory.CreateDirectory(Path.Combine(v122Dir, "assets"));
+        Directory.CreateDirectory(Path.Combine(v122Dir, "Mods"));
+        File.Copy(v1Surv, Path.Combine(v122Dir, "VintagestoryAPI.dll"), overwrite: true);
+        File.Copy(v1Surv, Path.Combine(v122Dir, "Mods", "VSSurvivalMod.dll"), overwrite: true);
+        WriteFile(Path.Combine(v122Dir, "assets", "version-1.22.7.txt"), "");
+        WriteFile(Path.Combine(v122Dir, "Vintagestory.runtimeconfig.json"), """{"runtimeOptions":{"tfm":"net10.0"}}""");
+
+        var v123Dir = Path.Combine(_tempRoot, "vs_123_gate");
+        Directory.CreateDirectory(Path.Combine(v123Dir, "assets"));
+        Directory.CreateDirectory(Path.Combine(v123Dir, "Mods"));
+        File.Copy(v2Ess, Path.Combine(v123Dir, "VintagestoryAPI.dll"), overwrite: true);
+        File.Copy(v2Ess, Path.Combine(v123Dir, "Mods", "VSEssentials.dll"), overwrite: true);
+        WriteFile(Path.Combine(v123Dir, "assets", "version-1.23.0.txt"), "");
+        WriteFile(Path.Combine(v123Dir, "Vintagestory.runtimeconfig.json"), """{"runtimeOptions":{"tfm":"net10.0"}}""");
+
+        _registry.RegisterInstall(v122Dir, alias: "g122");
+        _registry.RegisterInstall(v123Dir, alias: "g123", setAsDefault: true);
+
+        var modDir = Path.Combine(_tempRoot, "compat_gate_mod");
+        Directory.CreateDirectory(modDir);
+        WriteFile(Path.Combine(modDir, "modinfo.json"), """
+            { "type": "Code", "modid": "compatgate", "name": "Compat Gate", "version": "1.0.0", "side": "Universal" }
+            """);
+        WriteFile(Path.Combine(modDir, "compatgate.csproj"), """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>
+            </Project>
+            """);
+        WriteFile(Path.Combine(modDir, "assets", "compatgate", "compatibility", "othermod", "itemtypes", "legacyarmor.json"), """
+            { code: "legacyarmor", class: "ItemWearable" }
+            """);
+
+        var modDll = CompileAssembly(Path.Combine(_tempRoot, "gen_mod_build"), "compatgate", """
+            using Vintagestory.GameContent;
+            namespace CompatGate
+            {
+                public class UseGenerics
+                {
+                    public void Run(StringRepo repo, MovedNoForward m)
+                    {
+                        repo.Save("ok");
+                        m.Ping();
+                    }
+                }
+            }
+            """, referenceDll: v1Surv);
+        File.Copy(modDll, Path.Combine(modDir, "compatgate.dll"), overwrite: true);
+
+        // Auditing against 1.23 catches compatibility/ ItemWearable + unforwarded assembly move, without false-positive on generic BaseRepo<T>.Save
+        var r123 = _diffService.DiffVersions(fromVersion: "g122", toVersion: "g123", modPath: modDir);
+        Assert.Contains(r123.PortingFindings, f => f.RuleId == "PORT-123-ARMOR-OVERHAUL" && f.FilePath.Contains("compatibility/othermod/itemtypes/legacyarmor.json"));
+        Assert.Contains(r123.PortingFindings, f => f.RuleId == "PORT-API-TYPE-MOVED-ASSEMBLY" && f.Message.Contains("MovedNoForward"));
+        Assert.DoesNotContain(r123.PortingFindings, f => f.RuleId == "PORT-API-MISSING-MEMBER" && f.Message.Contains("Save"));
+
+        // Auditing against 1.22.7 gates 1.23-only rules (no PORT-123-ARMOR-OVERHAUL), while still enforcing net10.0 TFM
+        var r122 = _diffService.DiffVersions(toVersion: "g122", modPath: modDir);
+        Assert.DoesNotContain(r122.PortingFindings, f => f.RuleId == "PORT-123-ARMOR-OVERHAUL");
+        Assert.Contains(r122.PortingFindings, f => f.RuleId == "PORT-123-TFM-NET10");
     }
 
     private static void WriteFile(string path, string content)
