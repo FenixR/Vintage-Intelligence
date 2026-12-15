@@ -1,0 +1,25 @@
+{
+  "name": "vsmodtoolkit",
+  "displayName": "VSModToolkit",
+  "version": "0.1.0",
+  "description": "Engine-verified Vintage Story 1.22.7 & 1.23.0 modding toolkit: 12 MCP/CLI tools for relaxed-JSON assets, C# API decompilation, JsonPatch simulation, 1.23 side-isolation & porting audits, sandbox smoke runs, and 4 TDD-verified skills.",
+  "logo": "assets/logo.svg",
+  "author": {
+    "name": "FNXR"
+  },
+  "license": "PolyForm-Noncommercial-1.0.0 AND CC-BY-NC-SA-4.0",
+  "keywords": [
+    "vintage-story",
+    "modding",
+    "csharp",
+    "dotnet",
+    "jsonpatch",
+    "mcp",
+    "porting"
+  ],
+  "suggestedPrompts": [
+    "Register my local Vintage Story installation and list detected versions",
+    "Validate my Vintage Story mod and simulate its JSON patches against vanilla assets",
+    "Audit my 1.22 mod for Vintage Story 1.23 breaking API and asset changes"
+  ]
+}

@@ -14,6 +14,9 @@ if (-not ($sdks | Where-Object { $_ -match '^10\.' })) {
 & (Join-Path $PSScriptRoot 'build.ps1') -Configuration Release
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+& (Join-Path $PSScriptRoot 'publish.ps1')
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
 foreach ($gp in $GamePaths) {
     if (Test-Path $gp) {
         Write-Host "[setup] Registering Vintage Story install: $gp"
