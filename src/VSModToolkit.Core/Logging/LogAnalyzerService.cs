@@ -74,32 +74,27 @@ public sealed partial class LogAnalyzerService
         foreach (var file in files)
         {
             var fileName = Path.GetFileName(file);
-            var lines = ReadAllLinesShared(file);
-
             if (fileName.Contains("crash", StringComparison.OrdinalIgnoreCase))
             {
+                var lines = ReadAllLinesShared(file);
                 ParseCrashFile(fileName, lines, ref gameVersion, loadedModIds, loadedModSet, crashBlocks);
                 continue;
             }
 
-            var entries = ParseStandardLogEntries(fileName, lines);
+            var entries = StreamAndExtractStandardEntries(
+                fileName,
+                file,
+                ref gameVersion,
+                loadedModIds,
+                loadedModSet,
+                disabledMods,
+                ref patchSummary,
+                ref tagsLocked,
+                ref assetsFinalized,
+                ref serverRunning,
+                ref clientLevelFinalized,
+                ref clientLoginRequired);
             rawEntriesByFile.Add((fileName, entries));
-
-            foreach (var entry in entries)
-            {
-                ExtractMetadata(
-                    entry,
-                    ref gameVersion,
-                    loadedModIds,
-                    loadedModSet,
-                    disabledMods,
-                    ref patchSummary,
-                    ref tagsLocked,
-                    ref assetsFinalized,
-                    ref serverRunning,
-                    ref clientLevelFinalized,
-                    ref clientLoginRequired);
-            }
         }
 
         var findings = new List<LogFinding>();
@@ -263,43 +258,99 @@ public sealed partial class LogAnalyzerService
         return lines;
     }
 
-    private static List<RawLogEntry> ParseStandardLogEntries(string fileName, List<string> lines)
+    private static List<RawLogEntry> StreamAndExtractStandardEntries(
+        string fileName,
+        string path,
+        ref string? gameVersion,
+        List<string> loadedModIds,
+        HashSet<string> loadedModSet,
+        List<DisabledModEntry> disabledMods,
+        ref JsonPatchLoaderSummary? patchSummary,
+        ref bool tagsLocked,
+        ref bool assetsFinalized,
+        ref bool serverRunning,
+        ref bool clientLevelFinalized,
+        ref bool clientLoginRequired)
     {
-        var entries = new List<RawLogEntry>();
+        var retained = new List<RawLogEntry>();
         RawLogEntry? current = null;
         StringBuilder? currentMsg = null;
+        bool currentIsDebug = false;
 
-        for (int i = 0; i < lines.Count; i++)
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        using var sr = new StreamReader(fs, Encoding.UTF8);
+
+        string? line;
+        int lineNumber = 0;
+        while ((line = sr.ReadLine()) is not null)
         {
-            var line = lines[i];
+            lineNumber++;
             var match = LogHeaderRegex().Match(line);
             if (match.Success)
             {
                 if (current is not null && currentMsg is not null)
                 {
-                    entries.Add(current with { Message = currentMsg.ToString() });
+                    var completed = current with { Message = currentMsg.ToString() };
+                    ExtractMetadata(
+                        completed,
+                        ref gameVersion,
+                        loadedModIds,
+                        loadedModSet,
+                        disabledMods,
+                        ref patchSummary,
+                        ref tagsLocked,
+                        ref assetsFinalized,
+                        ref serverRunning,
+                        ref clientLevelFinalized,
+                        ref clientLoginRequired);
+                    if (!currentIsDebug)
+                    {
+                        retained.Add(completed);
+                    }
                 }
 
+                var level = match.Groups["level"].Value;
+                currentIsDebug = level.Equals("Debug", StringComparison.OrdinalIgnoreCase) ||
+                                 level.Equals("VerboseDebug", StringComparison.OrdinalIgnoreCase);
                 current = new RawLogEntry(
                     fileName,
-                    i + 1,
+                    lineNumber,
                     match.Groups["ts"].Value,
-                    match.Groups["level"].Value,
+                    level,
                     "");
                 currentMsg = new StringBuilder(match.Groups["msg"].Value);
             }
             else if (current is not null && currentMsg is not null)
             {
-                currentMsg.Append('\n').Append(line);
+                if (!currentIsDebug || currentMsg.Length < 1024)
+                {
+                    currentMsg.Append('\n').Append(line);
+                }
             }
         }
 
         if (current is not null && currentMsg is not null)
         {
-            entries.Add(current with { Message = currentMsg.ToString() });
+            var completed = current with { Message = currentMsg.ToString() };
+            ExtractMetadata(
+                completed,
+                ref gameVersion,
+                loadedModIds,
+                loadedModSet,
+                disabledMods,
+                ref patchSummary,
+                ref tagsLocked,
+                ref assetsFinalized,
+                ref serverRunning,
+                ref clientLevelFinalized,
+                ref clientLoginRequired);
+            if (!currentIsDebug)
+            {
+                retained.Add(completed);
+            }
         }
 
-        return entries;
+        return retained;
     }
 
     private static void ParseCrashFile(
@@ -432,7 +483,8 @@ public sealed partial class LogAnalyzerService
             clientLevelFinalized = true;
         }
 
-        if (msg.Contains("Cached session key is invalid, require login", StringComparison.OrdinalIgnoreCase))
+        if (msg.Contains("Cached session key is invalid, require login", StringComparison.OrdinalIgnoreCase) ||
+            msg.Contains("Server validation response: Bad", StringComparison.OrdinalIgnoreCase))
         {
             clientLoginRequired = true;
         }
@@ -916,16 +968,16 @@ public sealed partial class LogAnalyzerService
     [GeneratedRegex(@"JsonPatch Loader:\s*(?<summary>.+)$", RegexOptions.IgnoreCase)]
     private static partial Regex PatchLoaderSummaryRegex();
 
-    [GeneratedRegex(@"(\d+)\s+patches applied", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(\d+)\s+patch(?:es)? applied", RegexOptions.IgnoreCase)]
     private static partial Regex AppliedCountRegex();
 
-    [GeneratedRegex(@"(\d+)\s+files not found", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(\d+)\s+files? not found", RegexOptions.IgnoreCase)]
     private static partial Regex NotFoundCountRegex();
 
-    [GeneratedRegex(@"unmet conditions on\s+(\d+)\s+patches", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"unmet conditions on\s+(\d+)\s+patch(?:es)?", RegexOptions.IgnoreCase)]
     private static partial Regex UnmetCountRegex();
 
-    [GeneratedRegex(@"had errors on\s+(\d+)\s+patches", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"had errors on\s+(\d+)\s+patch(?:es)?", RegexOptions.IgnoreCase)]
     private static partial Regex PatchErrorCountRegex();
 
     [GeneratedRegex(@"^\[(?<mod>[^\]]+)\]\s+")]

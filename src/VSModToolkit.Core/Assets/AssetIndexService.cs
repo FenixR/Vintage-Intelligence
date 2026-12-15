@@ -12,6 +12,13 @@ public sealed class AssetIndexService
 {
     private const int MaxJsonSnippetBytes = 128 * 1024;
     private const int MaxSnippetChars = 4000;
+    private static readonly HashSet<string> BinaryAssetExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico",
+        ".ogg", ".wav", ".mp3", ".flac",
+        ".ttf", ".otf", ".woff", ".woff2",
+        ".dll", ".exe", ".pdb", ".zip", ".vcdbs"
+    };
     private static readonly ConcurrentDictionary<string, object> CacheLocks = new(StringComparer.OrdinalIgnoreCase);
     private readonly InstallRegistryService _registry;
 
@@ -175,16 +182,17 @@ public sealed class AssetIndexService
         if (!string.IsNullOrWhiteSpace(query))
         {
             var trimmed = query.Trim();
-            if (trimmed.Contains('*') || trimmed.Contains('/') || trimmed.Contains(':') || trimmed.Contains('.'))
+            if (trimmed.Contains('*') || trimmed.Contains('/') || trimmed.Contains(':') || trimmed.Contains('.') || trimmed.Contains('$'))
             {
-                var likePattern = "%" + trimmed.Replace('*', '%') + "%";
-                where.Add("(a.full_asset_path LIKE $likeQ OR a.snippet LIKE $likeQ)");
+                var likePattern = "%" + string.Join("%", trimmed.Split('*').Select(EscapeLike)) + "%";
+                where.Add("(a.full_asset_path LIKE $likeQ ESCAPE '\\' OR a.snippet LIKE $likeQ ESCAPE '\\')");
                 parameters.Add(("$likeQ", likePattern));
             }
             else
             {
                 useFts = true;
-                var escaped = "\"" + trimmed.Replace("\"", "\"\"") + "\"*";
+                var tokens = trimmed.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+                var escaped = string.Join(" AND ", tokens.Select(t => "\"" + t.Replace("\"", "\"\"") + "\"*"));
                 where.Add("a.id IN (SELECT rowid FROM assets_fts WHERE assets_fts MATCH $ftsQ)");
                 parameters.Add(("$ftsQ", escaped));
             }
@@ -406,7 +414,7 @@ public sealed class AssetIndexService
         if (!string.IsNullOrWhiteSpace(sourceModId))
         {
             cmd.CommandText = """
-                SELECT full_asset_path, source_mod_id, origin_type, origin_path, entry_path
+                SELECT full_asset_path, source_mod_id, origin_type, origin_path, entry_path, extension, size_bytes
                 FROM assets
                 WHERE lower(full_asset_path) = lower($path) AND lower(source_mod_id) = lower($mod)
                 LIMIT 1;
@@ -416,7 +424,7 @@ public sealed class AssetIndexService
         else
         {
             cmd.CommandText = """
-                SELECT full_asset_path, source_mod_id, origin_type, origin_path, entry_path
+                SELECT full_asset_path, source_mod_id, origin_type, origin_path, entry_path, extension, size_bytes
                 FROM assets
                 WHERE lower(full_asset_path) = lower($path)
                 ORDER BY CASE WHEN source_mod_id = 'vanilla' THEN 0 ELSE 1 END
@@ -438,6 +446,14 @@ public sealed class AssetIndexService
         var originType = reader.GetString(2);
         var originPath = reader.GetString(3);
         var entryPath = reader.GetString(4);
+        var extension = reader.GetString(5);
+        var sizeBytes = reader.GetInt64(6);
+
+        if (BinaryAssetExtensions.Contains(extension))
+        {
+            throw new InvalidOperationException(
+                $"Asset '{fullAssetPath}' is a binary '{extension}' asset ({sizeBytes} bytes, source: {foundModId}, {originType}) and cannot be read as UTF-8 text by vs_read_asset.");
+        }
 
         string rawContent;
         if (originType == "zip")
@@ -477,8 +493,8 @@ public sealed class AssetIndexService
         int limit,
         bool countOnly)
     {
-        var where = new List<string> { "(a.full_asset_path LIKE $likeQ OR a.snippet LIKE $likeQ)" };
-        var parameters = new List<(string Name, object Value)> { ("$likeQ", "%" + query.Trim() + "%") };
+        var where = new List<string> { "(a.full_asset_path LIKE $likeQ ESCAPE '\\' OR a.snippet LIKE $likeQ ESCAPE '\\')" };
+        var parameters = new List<(string Name, object Value)> { ("$likeQ", "%" + EscapeLike(query.Trim()) + "%") };
         if (!string.IsNullOrWhiteSpace(domain)) { where.Add("a.domain = $d"); parameters.Add(("$d", domain.Trim().ToLowerInvariant())); }
         if (!string.IsNullOrWhiteSpace(category)) { where.Add("a.category = $c"); parameters.Add(("$c", category.Trim().ToLowerInvariant())); }
         if (!string.IsNullOrWhiteSpace(sourceModId)) { where.Add("a.source_mod_id = $m"); parameters.Add(("$m", sourceModId.Trim().ToLowerInvariant())); }
