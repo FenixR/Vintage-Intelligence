@@ -42,6 +42,8 @@ dist/
 .vscode/
 .idea/
 TestResults/
+.metrics/
+target/
 !*.slnx
 
 # Local Agent, Scratch & Obsidian Notes
