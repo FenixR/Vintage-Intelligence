@@ -20,7 +20,7 @@
 | `vs_list_installs` | List registered local Vintage Story installs (`version`, `alias`, `tfm`, `api`, `modPaths`). |
 | `vs_register_install` | Register/update a local VS folder (validates `VintagestoryAPI.dll`, detects TFM & version marker). |
 | `vs_search_assets` | Search vanilla & modpack assets (SQLite FTS5, auto-upgrades cache when `includeModPaths=true`, fuzzy `Did you mean` hints on 0 matches). |
-| `vs_read_asset` | Read vanilla or `.zip` mod asset by `domain:path` with optional relaxed-JSON normalization and line slicing. |
+| `vs_read_asset` | Read vanilla or `.zip` mod asset by `domain:path` with optional relaxed-JSON normalization, line slicing, and binary asset guard (`.png`/`.ogg`/etc.). |
 | `vs_search_api` | Search `PEReader`-indexed C# types (including nested `Outer+Inner`), `VintagestoryAPI.xml` docs, and 1.23 `$type` definitions. |
 | `vs_decompile_type` | Decompile any vanilla/mod C# type or member via `ICSharpCode.Decompiler` (supports short & case-insensitive type names). |
 | `vs_scaffold_mod` | Scaffold Tier 1–6 mods (`theme`, `content`, `code` `.NET 10`, optional `0Harmony`) with `ModInfo.IsValidModID` validation and `<Private>false</Private>` refs. |
@@ -33,13 +33,13 @@
 ## Hard Project Rules
 1. **Relaxed JSON only for Vintage Story assets:** Vanilla VS `.json` files contain unquoted property names, `//` comments, and trailing commas. Always parse VS JSON via `VSModToolkit.Core.Assets.RelaxedJsonParser` (`Newtonsoft.Json`), never `System.Text.Json`.
 2. **Zero redistributed game files & zero hardcoded local paths:** Never commit `VintagestoryAPI.dll`, vanilla assets, `.db` caches, or user drive paths (`L:\`, `S:\`) in `src/`, `tests/`, or `scripts/`. Game installs live in `%LOCALAPPDATA%\VSModToolkit\installs.json` (overridable via `VSMODTOOLKIT_HOME` for tests).
-3. **Dual Non-Commercial License:** Code/tests/scripts (`src/`, `tests/`, `scripts/`) = PolyForm Noncommercial 1.0.0; Docs/skills/templates/assets (`docs/`, `skills/`, `templates/`, `assets/`) = CC BY-NC-SA 4.0.
+3. **Dual Non-Commercial License:** Code/tests/scripts (`src/`, `tests/`, `scripts/`) = PolyForm Noncommercial 1.0.0; Docs/skills/templates/assets/manifests (`docs/`, `skills/`, `templates/`, `assets/`, `plugin.json`, `.claude-plugin/plugin.json`, `mcp_config.json`, `.mcp.json.example`) = CC BY-NC-SA 4.0.
 4. **Gitflow:** `master` (releases) + `dev` (integration) + `feature/*` branches. Never commit directly to `master` or `dev`, and never merge/push without explicit user permission.
 5. **CLI Parameter Binding:** `vsmod` binds JSON `--args` and `--flag` arguments to exact C# `camelCase` parameter names (case-insensitive, not `snake_case`), preserves value-type defaults on JSON `null`, and exits `1` on `"ERROR:"` responses.
 
 ## Serena Project Memories
 - `project/architecture_overview` — 3-project reflection parity, caching, and design rules (`BR-01`–`BR-10`).
 - `project/vs_engine_facts_123` — Live-verified Vintage Story 1.22.7 / 1.23.0 engine, JSON, CLI, and Harmony mechanics.
-- `project/milestone_roadmap` — Completed M1–M5 (`#1`–`#15`, all 5 milestones merged to `dev`) and deferred polish/live-GUI backlog (`#16`–`#17`).
+- `project/milestone_roadmap` — Completed M1–M5 (`#1`–`#15`), live GUI client smoke (`#17`), and high-impact `#16` Option B polish (`92/92` tests on `dev`); remaining low-priority `#16` polish deferred.
 - `project/SandboxSmokeRunnerService/vs-cli-stdin-and-modcontainer-staging` — M3 CLI `--addModPath`, `ServerConsole` stdin `/stop`, `ModContainer` staging, and `main`/`debug` log dedup rules.
 - `project/Porting/pereader-signatures-obsolete-and-sqlite-diff` — M4 PEReader signature/obsolete accessor rules, duplicate-key/JArray JSON diffing, and SQLite snippet fast path.
