@@ -127,6 +127,30 @@ public sealed class ModScaffolderTests : IDisposable
     }
 
     [Fact]
+    public void Scaffold_NullTemplateOrSideAndLiteralTokenText_HandledSafelySinglePass()
+    {
+        var svc = new ModScaffolderService();
+        var dir = Path.Combine(_tempRoot, "singlepass_mod");
+        var res = svc.Scaffold(new ScaffoldRequest(
+            dir,
+            "singlepass",
+            "My __AUTHOR__ Mod",
+            TemplateType: null!,
+            Side: null!,
+            Author: "RealAuthor",
+            Description: "Keeps __MODSYSTEM_BODY__ and __MOD_NAME__ literal"));
+
+        Assert.Equal("content", res.TemplateType);
+        Assert.Equal("Universal", res.Side);
+
+        var modInfo = File.ReadAllText(Path.Combine(dir, "modinfo.json"));
+        Assert.Contains("My __AUTHOR__ Mod", modInfo);
+        Assert.Contains("Keeps __MODSYSTEM_BODY__ and __MOD_NAME__ literal", modInfo);
+        Assert.Contains("RealAuthor", modInfo);
+        AssertAllJsonValidAndClean(dir);
+    }
+
+    [Fact]
     public void Scaffold_CodeMods_CompileCleanlyAgainstLiveVintageStory()
     {
         var vsPath = Environment.GetEnvironmentVariable("VINTAGE_STORY");

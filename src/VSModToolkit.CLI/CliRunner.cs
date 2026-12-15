@@ -39,7 +39,7 @@ public sealed class CliRunner
                 continue;
             }
 
-            foreach (var method in type.GetMethods(BindingFlags.Public | BindingFlags.Instance))
+            foreach (var method in type.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static))
             {
                 var attr = method.GetCustomAttribute<McpServerToolAttribute>();
                 if (attr is null)
@@ -56,7 +56,7 @@ public sealed class CliRunner
         return map;
     }
 
-    public CliResult Execute(string[] args)
+    public CliResult Execute(string[] args, CancellationToken cancellationToken = default)
     {
         if (args.Length == 0 || args[0] is "-h" or "--help" or "help")
         {
@@ -84,23 +84,12 @@ public sealed class CliRunner
         try
         {
             var rawArgs = ParseArguments(rest, tool);
-            var invokeArgs = BindParameters(tool.Method, rawArgs);
-            var instance = ActivatorUtilities.CreateInstance(_services, tool.DeclaringType);
+            var invokeArgs = BindParameters(tool.Method, rawArgs, cancellationToken);
+            object? instance = tool.Method.IsStatic
+                ? null
+                : ActivatorUtilities.CreateInstance(_services, tool.DeclaringType);
             var result = tool.Method.Invoke(instance, invokeArgs);
-            string output;
-            if (result is Task<string> taskStr)
-            {
-                output = taskStr.GetAwaiter().GetResult();
-            }
-            else if (result is Task task)
-            {
-                task.GetAwaiter().GetResult();
-                output = "OK";
-            }
-            else
-            {
-                output = result?.ToString() ?? "";
-            }
+            var output = UnwrapResult(result);
 
             var exitCode = output.StartsWith("ERROR:", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
             return new CliResult(exitCode, output);
@@ -171,23 +160,62 @@ public sealed class CliRunner
         return values;
     }
 
-    private static object?[] BindParameters(MethodInfo method, Dictionary<string, object?> rawArgs)
+    private static string UnwrapResult(object? result)
+    {
+        if (result is null) return "";
+        if (result is string s) return s;
+        if (result is Task<string> taskStr) return taskStr.GetAwaiter().GetResult();
+        if (result is ValueTask<string> valueTaskStr) return valueTaskStr.GetAwaiter().GetResult();
+        if (result is ValueTask valueTask)
+        {
+            valueTask.GetAwaiter().GetResult();
+            return "OK";
+        }
+
+        var resultType = result.GetType();
+        if (resultType.IsGenericType && resultType.GetGenericTypeDefinition() == typeof(ValueTask<>))
+        {
+            var asTask = (Task)resultType.GetMethod("AsTask")!.Invoke(result, null)!;
+            asTask.GetAwaiter().GetResult();
+            return asTask.GetType().GetProperty("Result")?.GetValue(asTask)?.ToString() ?? "";
+        }
+
+        if (result is Task task)
+        {
+            task.GetAwaiter().GetResult();
+            if (resultType.IsGenericType)
+            {
+                return resultType.GetProperty("Result")?.GetValue(task)?.ToString() ?? "";
+            }
+            return "OK";
+        }
+
+        return result.ToString() ?? "";
+    }
+
+    private static object?[] BindParameters(MethodInfo method, Dictionary<string, object?> rawArgs, CancellationToken cancellationToken)
     {
         var parameters = method.GetParameters();
-        var validNames = parameters.Select(p => p.Name!).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var userParameters = parameters.Where(p => p.ParameterType != typeof(CancellationToken)).ToList();
+        var validNames = userParameters.Select(p => p.Name!).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         var unknown = rawArgs.Keys.Where(k => !validNames.Contains(k)).ToList();
         if (unknown.Count > 0)
         {
             throw new InvalidOperationException(
                 $"Unknown parameter(s): {string.Join(", ", unknown)}. " +
-                $"Valid camelCase parameters: {string.Join(", ", parameters.Select(p => p.Name))}");
+                $"Valid camelCase parameters: {string.Join(", ", userParameters.Select(p => p.Name))}");
         }
 
         var bound = new object?[parameters.Length];
         for (int i = 0; i < parameters.Length; i++)
         {
             var p = parameters[i];
+            if (p.ParameterType == typeof(CancellationToken))
+            {
+                bound[i] = cancellationToken;
+                continue;
+            }
             if (rawArgs.TryGetValue(p.Name!, out var rawVal))
             {
                 if (rawVal is BareFlagSentinel)
@@ -288,8 +316,9 @@ public sealed class CliRunner
         sb.AppendLine("| :--- | :--- | :--- |");
         foreach (var t in _tools.Values.OrderBy(x => x.Name))
         {
-            var parms = string.Join(", ", t.Method.GetParameters().Select(p =>
-                p.HasDefaultValue ? $"{p.Name}?" : p.Name));
+            var parms = string.Join(", ", t.Method.GetParameters()
+                .Where(p => p.ParameterType != typeof(CancellationToken))
+                .Select(p => p.HasDefaultValue ? $"{p.Name}?" : p.Name));
             sb.AppendLine($"| `{t.Name}` | {parms} | {t.Title} |");
         }
         return sb.ToString().TrimEnd();
@@ -303,7 +332,7 @@ public sealed class CliRunner
         sb.AppendLine(tool.Description);
         sb.AppendLine();
         sb.AppendLine("Parameters (camelCase):");
-        foreach (var p in tool.Method.GetParameters())
+        foreach (var p in tool.Method.GetParameters().Where(p => p.ParameterType != typeof(CancellationToken)))
         {
             var req = p.HasDefaultValue ? $"optional, default={p.DefaultValue ?? "null"}" : "REQUIRED";
             var pDesc = p.GetCustomAttribute<DescriptionAttribute>()?.Description ?? "";

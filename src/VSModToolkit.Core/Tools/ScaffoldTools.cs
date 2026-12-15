@@ -38,11 +38,11 @@ public sealed class ScaffoldTools
                 outputDirectory,
                 modId,
                 modName ?? modId,
-                templateType,
-                side,
-                modVersion,
-                author,
-                description,
+                templateType ?? "content",
+                side ?? "Universal",
+                modVersion ?? "1.0.0",
+                author ?? "ModAuthor",
+                description ?? "",
                 includeHarmony,
                 overwrite));
 

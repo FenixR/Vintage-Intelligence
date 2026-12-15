@@ -40,6 +40,7 @@ public static class BinaryApiSnapshotBuilder
     {
         var types = new Dictionary<string, ApiTypeSnapshot>(StringComparer.Ordinal);
         var forwarders = new Dictionary<string, string>(StringComparer.Ordinal);
+        var scopedForwarders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var dllPath in assemblyPaths)
         {
@@ -65,6 +66,7 @@ public static class BinaryApiSnapshotBuilder
                     {
                         var targetAsm = mr.GetString(mr.GetAssemblyReference((AssemblyReferenceHandle)et.Implementation).Name);
                         forwarders[full] = targetAsm;
+                        scopedForwarders.Add($"{asmName}|{full}");
                     }
                 }
 
@@ -86,6 +88,7 @@ public static class BinaryApiSnapshotBuilder
                     var baseType = ResolveHandleTypeName(mr, td.BaseType);
                     var baseUninst = StripGenericArguments(baseType);
                     var kind = DetermineKind(td.Attributes, baseUninst);
+                    var isInterface = (td.Attributes & TypeAttributes.Interface) != 0;
                     var isSealed = (td.Attributes & TypeAttributes.Sealed) != 0;
                     var isAbstract = (td.Attributes & TypeAttributes.Abstract) != 0;
                     var typeObsolete = ReadObsoleteAttribute(mr, td.GetCustomAttributes());
@@ -128,7 +131,7 @@ public static class BinaryApiSnapshotBuilder
                         }
 
                         var isStatic = (md.Attributes & MethodAttributes.Static) != 0;
-                        var isVirtual = (md.Attributes & MethodAttributes.Virtual) != 0;
+                        var isVirtual = (md.Attributes & MethodAttributes.Virtual) != 0 && (isInterface || (md.Attributes & MethodAttributes.Final) == 0);
                         var isAbstractMethod = (md.Attributes & MethodAttributes.Abstract) != 0;
                         var obsolete = ReadObsoleteAttribute(mr, md.GetCustomAttributes());
                         var paramList = sig.ParameterTypes.ToArray();
@@ -165,7 +168,9 @@ public static class BinaryApiSnapshotBuilder
                     {
                         var pd = mr.GetPropertyDefinition(pdh);
                         var accessors = pd.GetAccessors();
-                        if (!IsAccessorVisible(mr, accessors.Getter) && !IsAccessorVisible(mr, accessors.Setter))
+                        var hasGetter = IsAccessorVisible(mr, accessors.Getter);
+                        var hasSetter = IsAccessorVisible(mr, accessors.Setter);
+                        if (!hasGetter && !hasSetter)
                         {
                             continue;
                         }
@@ -194,7 +199,15 @@ public static class BinaryApiSnapshotBuilder
                             ? $"{pSig.ReturnType} {pName}[{string.Join(", ", idxParams)}]"
                             : $"{pSig.ReturnType} {pName}";
                         var pKey = $"prop:{pName}[{string.Join(",", idxParams)}]";
-                        var getterStatic = !accessors.Getter.IsNil && (mr.GetMethodDefinition(accessors.Getter).Attributes & MethodAttributes.Static) != 0;
+
+                        var getterAttrs = hasGetter ? mr.GetMethodDefinition(accessors.Getter).Attributes : default;
+                        var setterAttrs = hasSetter ? mr.GetMethodDefinition(accessors.Setter).Attributes : default;
+                        var propStatic = (hasGetter && (getterAttrs & MethodAttributes.Static) != 0) ||
+                                         (hasSetter && (setterAttrs & MethodAttributes.Static) != 0);
+                        var propVirtual = (hasGetter && (getterAttrs & MethodAttributes.Virtual) != 0 && (isInterface || (getterAttrs & MethodAttributes.Final) == 0)) ||
+                                          (hasSetter && (setterAttrs & MethodAttributes.Virtual) != 0 && (isInterface || (setterAttrs & MethodAttributes.Final) == 0));
+                        var propAbstract = (hasGetter && (getterAttrs & MethodAttributes.Abstract) != 0) ||
+                                           (hasSetter && (setterAttrs & MethodAttributes.Abstract) != 0);
 
                         members.Add(new ApiMemberSnapshot(
                             "property",
@@ -202,13 +215,15 @@ public static class BinaryApiSnapshotBuilder
                             pDisplay,
                             pKey,
                             pSig.ReturnType,
-                            getterStatic,
-                            IsVirtual: false,
-                            IsAbstract: false,
+                            propStatic,
+                            IsVirtual: propVirtual,
+                            IsAbstract: propAbstract,
                             GenericArity: 0,
                             idxParams.Length,
                             idxParams,
-                            obsolete));
+                            obsolete,
+                            HasGetter: hasGetter,
+                            HasSetter: hasSetter));
                     }
 
                     foreach (var fdh in td.GetFields())
@@ -305,7 +320,7 @@ public static class BinaryApiSnapshotBuilder
             }
         }
 
-        return new BinaryApiSnapshot(versionId, types, forwarders);
+        return new BinaryApiSnapshot(versionId, types, forwarders, scopedForwarders);
     }
 
     private static void PropagateObsoleteToAccessor(

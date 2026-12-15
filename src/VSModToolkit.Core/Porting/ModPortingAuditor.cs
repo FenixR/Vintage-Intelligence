@@ -71,7 +71,8 @@ public sealed partial class ModPortingAuditor
         VsInstallProfile? fromProfile,
         VsInstallProfile? toProfile,
         BinaryApiSnapshot? toSnapshot,
-        bool buildCode = false)
+        bool buildCode = false,
+        string? targetVersionHint = null)
     {
         if (string.IsNullOrWhiteSpace(modPath))
         {
@@ -117,18 +118,23 @@ public sealed partial class ModPortingAuditor
             }
 
             var (modId, modSide) = ReadModInfo(modInfoContent);
+            var isTarget123 = IsTarget123OrNewer(toProfile, targetVersionHint);
+            var requiresNet10 = TargetRequiresNet10(toProfile, targetVersionHint);
 
-            // 1. Check .csproj target frameworks (PORT-123-TFM-NET10)
-            foreach (var (relPath, _, content) in csprojEntries)
+            // 1. Check .csproj target frameworks (PORT-123-TFM-NET10 when target requires .NET 10)
+            if (requiresNet10)
             {
-                AuditCsproj(relPath, content, AddFinding);
+                foreach (var (relPath, _, content) in csprojEntries)
+                {
+                    AuditCsproj(relPath, content, AddFinding);
+                }
             }
 
             // 2. Audit JSON assets & patches
             var patchedVanillaTargets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var (relPath, content) in jsonEntries)
             {
-                AuditJsonFile(relPath, content, fromProfile, toProfile, patchedVanillaTargets, AddFinding);
+                AuditJsonFile(relPath, content, fromProfile, toProfile, isTarget123, patchedVanillaTargets, AddFinding);
             }
 
             // 3. Optional C# build (never aborts remaining audit on compile break)
@@ -151,13 +157,16 @@ public sealed partial class ModPortingAuditor
                 var fileName = Path.GetFileName(displayPath);
                 if (GameProvidedDlls.Contains(fileName) || !scannedDllNames.Add(fileName)) continue;
 
-                AuditDll(displayPath, diskPath, modSide, toSnapshot, AddFinding);
+                AuditDll(displayPath, diskPath, modSide, isTarget123, toSnapshot, AddFinding);
             }
 
             // 5. Audit C# source files (.cs) for static 1.23 patterns (critical when mod has not compiled on 1.23 yet)
-            foreach (var (relPath, content) in csEntries)
+            if (isTarget123)
             {
-                AuditCSharpSource(relPath, content, modSide, AddFinding);
+                foreach (var (relPath, content) in csEntries)
+                {
+                    AuditCSharpSource(relPath, content, modSide, AddFinding);
+                }
             }
 
             return new ModPortingAuditResult(
@@ -233,11 +242,39 @@ public sealed partial class ModPortingAuditor
         return m.Success && int.TryParse(m.Groups[1].Value, out var major) && major >= 10;
     }
 
+    internal static bool IsTarget123OrNewer(VsInstallProfile? toProfile, string? targetVersionHint)
+    {
+        var raw = toProfile?.VersionId ?? targetVersionHint;
+        if (string.IsNullOrWhiteSpace(raw)) return true;
+        var m = MajorMinorRegex().Match(raw);
+        if (!m.Success) return true;
+        var major = int.Parse(m.Groups[1].Value);
+        var minor = int.Parse(m.Groups[2].Value);
+        return major > 1 || (major == 1 && minor >= 23);
+    }
+
+    internal static bool TargetRequiresNet10(VsInstallProfile? toProfile, string? targetVersionHint)
+    {
+        if (toProfile is not null && !string.IsNullOrWhiteSpace(toProfile.Tfm) && toProfile.Tfm.StartsWith("net", StringComparison.OrdinalIgnoreCase))
+        {
+            return IsNet10OrHigher(toProfile.Tfm);
+        }
+
+        var raw = toProfile?.VersionId ?? targetVersionHint;
+        if (string.IsNullOrWhiteSpace(raw)) return true;
+        var m = MajorMinorRegex().Match(raw);
+        if (!m.Success) return true;
+        var major = int.Parse(m.Groups[1].Value);
+        var minor = int.Parse(m.Groups[2].Value);
+        return major > 1 || (major == 1 && minor >= 22);
+    }
+
     private void AuditJsonFile(
         string relPath,
         string content,
         VsInstallProfile? fromProfile,
         VsInstallProfile? toProfile,
+        bool isTarget123,
         HashSet<string> checkedVanillaTargets,
         Action<string, PortingSeverity, string, int?, string, string?> addFinding)
     {
@@ -253,24 +290,27 @@ public sealed partial class ModPortingAuditor
 
         var norm = relPath.Replace('\\', '/');
 
-        if (IsAssetCategory(norm, "itemtypes"))
+        if (isTarget123)
         {
-            AuditItemWearableJson(norm, root, addFinding);
-        }
+            if (IsAssetCategory(norm, "itemtypes"))
+            {
+                AuditItemWearableJson(norm, root, addFinding);
+            }
 
-        if (IsAssetCategory(norm, "entities"))
-        {
-            AuditEntityMultiplyJson(norm, root, addFinding);
-        }
+            if (IsAssetCategory(norm, "entities"))
+            {
+                AuditEntityMultiplyJson(norm, root, addFinding);
+            }
 
-        if (IsAssetCategory(norm, "shapes"))
-        {
-            AuditShapeShadeFalse(norm, root, addFinding);
+            if (IsAssetCategory(norm, "shapes"))
+            {
+                AuditShapeShadeFalse(norm, root, addFinding);
+            }
         }
 
         if (IsPatchFile(norm))
         {
-            AuditJsonPatches(norm, root, fromProfile, toProfile, checkedVanillaTargets, addFinding);
+            AuditJsonPatches(norm, root, fromProfile, toProfile, isTarget123, checkedVanillaTargets, addFinding);
         }
     }
 
@@ -412,6 +452,7 @@ public sealed partial class ModPortingAuditor
         JToken root,
         VsInstallProfile? fromProfile,
         VsInstallProfile? toProfile,
+        bool isTarget123,
         HashSet<string> checkedVanillaTargets,
         Action<string, PortingSeverity, string, int?, string, string?> addFinding)
     {
@@ -426,47 +467,50 @@ public sealed partial class ModPortingAuditor
             var line = GetLineNumber(fileProp);
             var normalizedTarget = NormalizePatchTarget(rawFile);
 
-            // Armor / wearable patch targets
-            if (normalizedTarget.Contains("itemtypes/wearable/", StringComparison.OrdinalIgnoreCase) ||
-                normalizedTarget.Contains("recipes/grid/armor", StringComparison.OrdinalIgnoreCase))
+            if (isTarget123)
             {
-                addFinding(
-                    "PORT-123-ARMOR-OVERHAUL",
-                    PortingSeverity.Warning,
-                    relPath,
-                    line,
-                    $"Patch targets `{normalizedTarget}`, which was overhauled in 1.23 (`ItemWearable` -> `Wearable`/`ArmorBitStats` behaviors and modular `armorparts-*` recipes).",
-                    "Simulate this patch with `vs_simulate_patches` against the 1.23 install to verify JSON Pointer paths.");
-            }
-
-            // Shape patch introducing shade: false
-            if (normalizedTarget.Contains("shapes/", StringComparison.OrdinalIgnoreCase))
-            {
-                var pathVal = patch.Properties().FirstOrDefault(p => p.Name.Equals("path", StringComparison.OrdinalIgnoreCase))?.Value?.ToString() ?? "";
-                var valTok = patch.Properties().FirstOrDefault(p => p.Name.Equals("value", StringComparison.OrdinalIgnoreCase))?.Value;
-                if (pathVal.EndsWith("/shade", StringComparison.OrdinalIgnoreCase) && valTok is JValue { Type: JTokenType.Boolean } b && !b.Value<bool>())
+                // Armor / wearable patch targets
+                if (normalizedTarget.Contains("itemtypes/wearable/", StringComparison.OrdinalIgnoreCase) ||
+                    normalizedTarget.Contains("recipes/grid/armor", StringComparison.OrdinalIgnoreCase))
                 {
                     addFinding(
-                        "PORT-123-SHAPE-SHADE-FALSE",
+                        "PORT-123-ARMOR-OVERHAUL",
                         PortingSeverity.Warning,
                         relPath,
                         line,
-                        $"Shape patch sets `shade: false` on `{normalizedTarget}` (renders truly unshaded in 1.23).",
-                        "Verify visual appearance in 1.23.");
+                        $"Patch targets `{normalizedTarget}`, which was overhauled in 1.23 (`ItemWearable` -> `Wearable`/`ArmorBitStats` behaviors and modular `armorparts-*` recipes).",
+                        "Simulate this patch with `vs_simulate_patches` against the 1.23 install to verify JSON Pointer paths.");
                 }
-                else if (valTok is not null)
-                {
-                    AuditShapeShadeFalse(relPath, valTok, addFinding);
-                }
-            }
 
-            // Entity multiply patch
-            if (normalizedTarget.Contains("entities/", StringComparison.OrdinalIgnoreCase))
-            {
-                var valTok = patch.Properties().FirstOrDefault(p => p.Name.Equals("value", StringComparison.OrdinalIgnoreCase))?.Value;
-                if (valTok is not null)
+                // Shape patch introducing shade: false
+                if (normalizedTarget.Contains("shapes/", StringComparison.OrdinalIgnoreCase))
                 {
-                    AuditEntityMultiplyJson(relPath, valTok, addFinding);
+                    var pathVal = patch.Properties().FirstOrDefault(p => p.Name.Equals("path", StringComparison.OrdinalIgnoreCase))?.Value?.ToString() ?? "";
+                    var valTok = patch.Properties().FirstOrDefault(p => p.Name.Equals("value", StringComparison.OrdinalIgnoreCase))?.Value;
+                    if (pathVal.EndsWith("/shade", StringComparison.OrdinalIgnoreCase) && valTok is JValue { Type: JTokenType.Boolean } b && !b.Value<bool>())
+                    {
+                        addFinding(
+                            "PORT-123-SHAPE-SHADE-FALSE",
+                            PortingSeverity.Warning,
+                            relPath,
+                            line,
+                            $"Shape patch sets `shade: false` on `{normalizedTarget}` (renders truly unshaded in 1.23).",
+                            "Verify visual appearance in 1.23.");
+                    }
+                    else if (valTok is not null)
+                    {
+                        AuditShapeShadeFalse(relPath, valTok, addFinding);
+                    }
+                }
+
+                // Entity multiply patch
+                if (normalizedTarget.Contains("entities/", StringComparison.OrdinalIgnoreCase))
+                {
+                    var valTok = patch.Properties().FirstOrDefault(p => p.Name.Equals("value", StringComparison.OrdinalIgnoreCase))?.Value;
+                    if (valTok is not null)
+                    {
+                        AuditEntityMultiplyJson(relPath, valTok, addFinding);
+                    }
                 }
             }
 
@@ -519,20 +563,24 @@ public sealed partial class ModPortingAuditor
         string displayPath,
         string diskPath,
         string modSide,
+        bool isTarget123,
         BinaryApiSnapshot? toSnapshot,
         Action<string, PortingSeverity, string, int?, string, string?> addFinding)
     {
-        // 1. Reuse BR-05 CIL side-isolation scanner
-        try
+        // 1. Reuse BR-05 CIL side-isolation scanner (1.23+ strict server isolation)
+        if (isTarget123)
         {
-            foreach (var diag in CilSideIsolationScanner.ScanAssembly(diskPath, displayPath, modSide))
+            try
             {
-                addFinding("PORT-123-SIDE-ISOLATION", PortingSeverity.Error, displayPath, null, diag.Message, diag.Suggestion);
+                foreach (var diag in CilSideIsolationScanner.ScanAssembly(diskPath, displayPath, modSide))
+                {
+                    addFinding("PORT-123-SIDE-ISOLATION", PortingSeverity.Error, displayPath, null, diag.Message, diag.Suggestion);
+                }
             }
-        }
-        catch
-        {
-            // Continue metadata inspection even if IL scan fails on an unusual assembly
+            catch
+            {
+                // Continue metadata inspection even if IL scan fails on an unusual assembly
+            }
         }
 
         // 2. Inspect PEReader metadata (TypeRef, MemberRef, MethodDef overrides)
@@ -560,7 +608,7 @@ public sealed partial class ModPortingAuditor
                 if (typeName == "<Module>" || typeName.StartsWith('<')) continue;
 
                 var baseName = BinaryApiSnapshotBuilder.ResolveHandleTypeName(mr, td.BaseType);
-                if (baseName.Equals("Vintagestory.GameContent.ItemWearable", StringComparison.Ordinal))
+                if (isTarget123 && baseName.Equals("Vintagestory.GameContent.ItemWearable", StringComparison.Ordinal))
                 {
                     addFinding(
                         "PORT-123-ARMOR-OVERHAUL",
@@ -580,7 +628,7 @@ public sealed partial class ModPortingAuditor
                     var md = mr.GetMethodDefinition(mdh);
                     var mName = mr.GetString(md.Name);
 
-                    if (mName == "FromBytes")
+                    if (isTarget123 && mName == "FromBytes")
                     {
                         try
                         {
@@ -600,7 +648,7 @@ public sealed partial class ModPortingAuditor
                     }
 
                     // Scan AssetsFinalize IL body for TagRegistry mutations (PORT-123-TAGREGISTRY-LOCK)
-                    if (mName == "AssetsFinalize" && md.RelativeVirtualAddress != 0)
+                    if (isTarget123 && mName == "AssetsFinalize" && md.RelativeVirtualAddress != 0)
                     {
                         ScanAssetsFinalizeForTagRegistry(pe, mr, md, displayPath, typeName, addFinding);
                     }
@@ -671,7 +719,7 @@ public sealed partial class ModPortingAuditor
                 var fullName = BinaryApiSnapshotBuilder.GetTypeRefFullName(mr, tr);
                 var uninstName = BinaryApiSnapshotBuilder.StripGenericArguments(fullName);
 
-                if (uninstName.Equals("Vintagestory.GameContent.ItemWearable", StringComparison.Ordinal))
+                if (isTarget123 && uninstName.Equals("Vintagestory.GameContent.ItemWearable", StringComparison.Ordinal))
                 {
                     addFinding(
                         "PORT-123-ARMOR-OVERHAUL",
@@ -686,7 +734,7 @@ public sealed partial class ModPortingAuditor
 
                 if (!toSnapshot.TypesByFullName.TryGetValue(uninstName, out var targetType))
                 {
-                    if (!toSnapshot.ExportedTypeForwarders.ContainsKey(uninstName))
+                    if (!toSnapshot.HasTypeForwarder(targetAsm, uninstName))
                     {
                         missingTypes.Add(uninstName);
                         addFinding(
@@ -698,17 +746,32 @@ public sealed partial class ModPortingAuditor
                             "Use `vs_search_api` on the target install to locate the renamed or replacement type.");
                     }
                 }
-                else if (targetType.Obsolete is not null)
+                else
                 {
-                    var sev = targetType.Obsolete.IsError ? PortingSeverity.Error : PortingSeverity.Warning;
-                    var msg = string.IsNullOrWhiteSpace(targetType.Obsolete.Message) ? "" : $": \"{targetType.Obsolete.Message}\"";
-                    addFinding(
-                        "PORT-API-OBSOLETE",
-                        sev,
-                        displayPath,
-                        null,
-                        $"Referenced type `{uninstName}` is `[Obsolete]` in VS {toSnapshot.VersionId}{msg}.",
-                        null);
+                    if (!string.Equals(targetAsm, targetType.AssemblyName, StringComparison.OrdinalIgnoreCase) &&
+                        !toSnapshot.HasTypeForwarder(targetAsm, uninstName))
+                    {
+                        addFinding(
+                            "PORT-API-TYPE-MOVED-ASSEMBLY",
+                            PortingSeverity.Error,
+                            displayPath,
+                            null,
+                            $"Referenced type `{uninstName}` moved from `{targetAsm}` to `{targetType.AssemblyName}` in VS {toSnapshot.VersionId} without `[TypeForwardedTo]`.",
+                            $"Recompile the mod against VS {toSnapshot.VersionId} (`{targetType.AssemblyName}.dll`).");
+                    }
+
+                    if (targetType.Obsolete is not null)
+                    {
+                        var sev = targetType.Obsolete.IsError ? PortingSeverity.Error : PortingSeverity.Warning;
+                        var msg = string.IsNullOrWhiteSpace(targetType.Obsolete.Message) ? "" : $": \"{targetType.Obsolete.Message}\"";
+                        addFinding(
+                            "PORT-API-OBSOLETE",
+                            sev,
+                            displayPath,
+                            null,
+                            $"Referenced type `{uninstName}` is `[Obsolete]` in VS {toSnapshot.VersionId}{msg}.",
+                            null);
+                    }
                 }
             }
 
@@ -726,7 +789,7 @@ public sealed partial class ModPortingAuditor
                 var memberName = mr.GetString(mref.Name);
                 var kind = mref.GetKind();
 
-                if (kind == MemberReferenceKind.Method && memberName == "FromBytes")
+                if (isTarget123 && kind == MemberReferenceKind.Method && memberName == "FromBytes")
                 {
                     try
                     {
@@ -1296,9 +1359,17 @@ public sealed partial class ModPortingAuditor
     private static bool IsAssetCategory(string relPath, string category)
     {
         var parts = relPath.Split('/', StringSplitOptions.RemoveEmptyEntries);
-        return parts.Length >= 4 &&
-               parts[0].Equals("assets", StringComparison.OrdinalIgnoreCase) &&
-               parts[2].Equals(category, StringComparison.OrdinalIgnoreCase);
+        if (parts.Length >= 4 && parts[0].Equals("assets", StringComparison.OrdinalIgnoreCase))
+        {
+            if (parts[2].Equals(category, StringComparison.OrdinalIgnoreCase)) return true;
+            if (parts.Length >= 6 &&
+                parts[2].Equals("compatibility", StringComparison.OrdinalIgnoreCase) &&
+                parts[4].Equals(category, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static bool IsPatchFile(string relPath)
@@ -1335,6 +1406,9 @@ public sealed partial class ModPortingAuditor
 
     [GeneratedRegex(@"^net(\d+)\.", RegexOptions.IgnoreCase)]
     private static partial Regex NetVersionRegex();
+
+    [GeneratedRegex(@"(\d+)\.(\d+)")]
+    private static partial Regex MajorMinorRegex();
 
     [GeneratedRegex(@"\b(Vintagestory\.API\.Client|Vintagestory\.Client|OpenTK|Cairo)\b")]
     private static partial Regex ClientNamespaceSourceRegex();

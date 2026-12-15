@@ -120,6 +120,8 @@ public sealed partial class ModValidatorService
 
             // Collect custom C# types defined by the mod's own DLLs so CheckDollarTypes recognizes mod-defined *Definition types
             var modDefinedTypes = CollectModDefinedTypes(builtDlls.Concat(dllFiles));
+            var worldPropCache = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var modWorldProps = BuildModWorldPropertyMap(jsonEntries);
 
             // 3. Validate JSON syntax & domain-specific rules
             foreach (var (relPath, content) in jsonEntries)
@@ -149,7 +151,12 @@ public sealed partial class ModValidatorService
                 var norm = relPath.Replace('\\', '/');
                 if (IsAssetCategory(norm, "blocktypes") || IsAssetCategory(norm, "itemtypes") || IsAssetCategory(norm, "entities"))
                 {
-                    WildcardReachabilityAnalyzer.AnalyzeAsset(norm, root, diagnostics);
+                    var assetDomain = ExtractAssetDomain(norm) ?? modId;
+                    WildcardReachabilityAnalyzer.AnalyzeAsset(
+                        norm,
+                        root,
+                        diagnostics,
+                        propRef => ResolveWorldPropertyVariantCount(propRef, assetDomain, modId, modWorldProps, profile, worldPropCache));
                     CheckMissingAssetReferences(norm, root, modId, modAssets, profile, diagnostics);
                 }
 
@@ -917,6 +924,119 @@ public sealed partial class ModValidatorService
                 dllFiles.Add((Path.GetFileName(dll), dll, true));
             }
         }
+    }
+
+    private static Dictionary<string, int> BuildModWorldPropertyMap(List<(string RelPath, string Content)> jsonEntries)
+    {
+        var map = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (relPath, content) in jsonEntries)
+        {
+            var norm = relPath.Replace('\\', '/');
+            var parts = norm.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length < 4 ||
+                !parts[0].Equals("assets", StringComparison.OrdinalIgnoreCase) ||
+                !parts[2].Equals("worldproperties", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var domain = parts[1].ToLowerInvariant();
+            var rel = string.Join('/', parts.Skip(2));
+            try
+            {
+                if (RelaxedJsonParser.Parse(content) is JObject obj)
+                {
+                    var variantsProp = obj.Properties().FirstOrDefault(p => p.Name.Equals("variants", StringComparison.OrdinalIgnoreCase));
+                    if (variantsProp?.Value is JArray arr)
+                    {
+                        map[$"{domain}:{rel}"] = arr.Count;
+                    }
+                }
+            }
+            catch
+            {
+                // Syntax errors are reported by the main JSON validation pass
+            }
+        }
+        return map;
+    }
+
+    private int ResolveWorldPropertyVariantCount(
+        string propRef,
+        string? assetDomain,
+        string? modId,
+        Dictionary<string, int> modWorldProps,
+        VsInstallProfile? profile,
+        Dictionary<string, int> cache)
+    {
+        var trimmed = propRef.Trim().Replace('\\', '/');
+        if (string.IsNullOrEmpty(trimmed)) return 0;
+
+        var cacheKey = $"{assetDomain ?? modId ?? ""}|{trimmed}";
+        if (cache.TryGetValue(cacheKey, out var cached)) return cached;
+
+        var hasDomain = trimmed.Contains(':');
+        var explicitDomain = hasDomain ? trimmed[..trimmed.IndexOf(':')].ToLowerInvariant() : null;
+        var relPath = (hasDomain ? trimmed[(trimmed.IndexOf(':') + 1)..] : trimmed).TrimStart('/');
+        if (!relPath.StartsWith("worldproperties/", StringComparison.OrdinalIgnoreCase))
+        {
+            relPath = "worldproperties/" + relPath;
+        }
+        if (!relPath.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+        {
+            relPath += ".json";
+        }
+
+        var candidateDomains = explicitDomain is not null
+            ? new[] { explicitDomain }
+            : new[] { assetDomain, modId, "game", "survival", "creative" }
+                .Where(d => !string.IsNullOrWhiteSpace(d))
+                .Select(d => d!.ToLowerInvariant())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+
+        int count = 0;
+        foreach (var dom in candidateDomains)
+        {
+            var assetKey = $"{dom}:{relPath}";
+            if (modWorldProps.TryGetValue(assetKey, out var modCount))
+            {
+                count = modCount;
+                break;
+            }
+
+            if (profile is not null && _assetIndex.AssetExists(profile, assetKey, sourceModId: null))
+            {
+                try
+                {
+                    var asset = _assetIndex.ReadAsset(profile, assetKey, sourceModId: null, startLine: 1, endLine: int.MaxValue);
+                    if (RelaxedJsonParser.Parse(asset.Content) is JObject obj)
+                    {
+                        var variantsProp = obj.Properties().FirstOrDefault(p => p.Name.Equals("variants", StringComparison.OrdinalIgnoreCase));
+                        if (variantsProp?.Value is JArray arr)
+                        {
+                            count = arr.Count;
+                            break;
+                        }
+                    }
+                }
+                catch
+                {
+                    // Skip unreadable worldproperty assets gracefully
+                }
+            }
+        }
+
+        cache[cacheKey] = count;
+        return count;
+    }
+
+    private static string? ExtractAssetDomain(string relPath)
+    {
+        var parts = relPath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        return parts.Length >= 3 && parts[0].Equals("assets", StringComparison.OrdinalIgnoreCase)
+            ? parts[1]
+            : null;
     }
 
     private static bool IsAssetCategory(string relPath, string category)
