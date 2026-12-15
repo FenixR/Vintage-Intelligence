@@ -510,7 +510,7 @@ public sealed class JsonPatchSimulatorService
         var value = Get("value");
         var fromPath = Get("fromPath")?.ToString();
         var file = Get("file")?.ToString();
-        var side = Get("side")?.ToString();
+        var side = Get("side")?.ToString() ?? Get("sideType")?.ToString();
         var enabled = Get("enabled") is JValue { Type: JTokenType.Boolean } eb ? eb.Value<bool>() : true;
 
         List<VsPatchDependency>? deps = null;
@@ -797,7 +797,7 @@ public sealed class JsonPatchSimulatorService
         };
     }
 
-    private static string ComputeCompactDiff(string assetPath, string before, string after)
+    internal static string ComputeCompactDiff(string assetPath, string before, string after)
     {
         var bLines = before.Replace("\r\n", "\n").Split('\n');
         var aLines = after.Replace("\r\n", "\n").Split('\n');
@@ -805,23 +805,183 @@ public sealed class JsonPatchSimulatorService
         sb.AppendLine($"--- {assetPath} (before)");
         sb.AppendLine($"+++ {assetPath} (after)");
 
-        int max = Math.Max(bLines.Length, aLines.Length);
-        int emitted = 0;
+        // Trim unchanged prefix and suffix before computing LCS on the middle slice
+        int prefix = 0;
+        int minLen = Math.Min(bLines.Length, aLines.Length);
+        while (prefix < minLen && string.Equals(bLines[prefix], aLines[prefix], StringComparison.Ordinal))
+        {
+            prefix++;
+        }
+
+        int suffix = 0;
+        while (suffix < (minLen - prefix) &&
+               string.Equals(bLines[bLines.Length - 1 - suffix], aLines[aLines.Length - 1 - suffix], StringComparison.Ordinal))
+        {
+            suffix++;
+        }
+
+        int bMidLen = bLines.Length - prefix - suffix;
+        int aMidLen = aLines.Length - prefix - suffix;
         const int maxDiffLines = 120;
 
-        for (int i = 0; i < max; i++)
+        if (bMidLen == 0 && aMidLen == 0)
         {
-            var b = i < bLines.Length ? bLines[i] : null;
-            var a = i < aLines.Length ? aLines[i] : null;
-            if (string.Equals(b, a, StringComparison.Ordinal)) continue;
+            return sb.ToString().TrimEnd();
+        }
+
+        if ((long)bMidLen * aMidLen > 1_000_000)
+        {
+            int emittedFallback = 0;
+            int max = Math.Max(bMidLen, aMidLen);
+            for (int i = 0; i < max; i++)
+            {
+                var b = i < bMidLen ? bLines[prefix + i] : null;
+                var a = i < aMidLen ? aLines[prefix + i] : null;
+                if (string.Equals(b, a, StringComparison.Ordinal)) continue;
+                if (emittedFallback >= maxDiffLines)
+                {
+                    sb.AppendLine("... (diff truncated)");
+                    break;
+                }
+                if (b is not null) { sb.AppendLine($"- {b}"); emittedFallback++; }
+                if (a is not null) { sb.AppendLine($"+ {a}"); emittedFallback++; }
+            }
+            return sb.ToString().TrimEnd();
+        }
+
+        // Standard LCS DP over the changed middle slice
+        var lcs = new int[bMidLen + 1, aMidLen + 1];
+        for (int i = bMidLen - 1; i >= 0; i--)
+        {
+            for (int j = aMidLen - 1; j >= 0; j--)
+            {
+                if (string.Equals(bLines[prefix + i], aLines[prefix + j], StringComparison.Ordinal))
+                {
+                    lcs[i, j] = lcs[i + 1, j + 1] + 1;
+                }
+                else
+                {
+                    lcs[i, j] = Math.Max(lcs[i + 1, j], lcs[i, j + 1]);
+                }
+            }
+        }
+
+        var ops = new List<(char Kind, string Line, int OldLine, int NewLine)>(bLines.Length + aLines.Length);
+        for (int p = 0; p < prefix; p++)
+        {
+            ops.Add((' ', bLines[p], p + 1, p + 1));
+        }
+
+        int bi = 0, ai = 0;
+        while (bi < bMidLen && ai < aMidLen)
+        {
+            if (string.Equals(bLines[prefix + bi], aLines[prefix + ai], StringComparison.Ordinal))
+            {
+                ops.Add((' ', bLines[prefix + bi], prefix + bi + 1, prefix + ai + 1));
+                bi++;
+                ai++;
+            }
+            else if (lcs[bi + 1, ai] >= lcs[bi, ai + 1])
+            {
+                ops.Add(('-', bLines[prefix + bi], prefix + bi + 1, prefix + ai + 1));
+                bi++;
+            }
+            else
+            {
+                ops.Add(('+', aLines[prefix + ai], prefix + bi + 1, prefix + ai + 1));
+                ai++;
+            }
+        }
+        while (bi < bMidLen)
+        {
+            ops.Add(('-', bLines[prefix + bi], prefix + bi + 1, prefix + ai + 1));
+            bi++;
+        }
+        while (ai < aMidLen)
+        {
+            ops.Add(('+', aLines[prefix + ai], prefix + bi + 1, prefix + ai + 1));
+            ai++;
+        }
+
+        for (int s = 0; s < suffix; s++)
+        {
+            int bIdx = bLines.Length - suffix + s;
+            int aIdx = aLines.Length - suffix + s;
+            ops.Add((' ', bLines[bIdx], bIdx + 1, aIdx + 1));
+        }
+
+        // Group changed operations into unified diff hunks with 2 lines of context
+        const int context = 2;
+        int emitted = 0;
+        int idx = 0;
+        while (idx < ops.Count)
+        {
+            if (ops[idx].Kind == ' ')
+            {
+                idx++;
+                continue;
+            }
+
+            int hunkStart = Math.Max(0, idx - context);
+            int hunkEnd = idx;
+            while (hunkEnd < ops.Count)
+            {
+                if (ops[hunkEnd].Kind != ' ')
+                {
+                    hunkEnd++;
+                    continue;
+                }
+
+                int nextChange = hunkEnd;
+                while (nextChange < ops.Count && ops[nextChange].Kind == ' ' && nextChange - hunkEnd <= context * 2)
+                {
+                    nextChange++;
+                }
+
+                if (nextChange < ops.Count && ops[nextChange].Kind != ' ')
+                {
+                    hunkEnd = nextChange + 1;
+                }
+                else
+                {
+                    hunkEnd = Math.Min(ops.Count, hunkEnd + context);
+                    break;
+                }
+            }
+
+            int oldStart = ops[hunkStart].OldLine;
+            int newStart = ops[hunkStart].NewLine;
+            int oldCount = 0;
+            int newCount = 0;
+            for (int k = hunkStart; k < hunkEnd; k++)
+            {
+                if (ops[k].Kind is ' ' or '-') oldCount++;
+                if (ops[k].Kind is ' ' or '+') newCount++;
+            }
 
             if (emitted >= maxDiffLines)
             {
                 sb.AppendLine("... (diff truncated)");
                 break;
             }
-            if (b is not null) { sb.AppendLine($"- {b}"); emitted++; }
-            if (a is not null) { sb.AppendLine($"+ {a}"); emitted++; }
+
+            sb.AppendLine($"@@ -{oldStart},{oldCount} +{newStart},{newCount} @@");
+            emitted++;
+
+            for (int k = hunkStart; k < hunkEnd; k++)
+            {
+                if (emitted >= maxDiffLines)
+                {
+                    sb.AppendLine("... (diff truncated)");
+                    return sb.ToString().TrimEnd();
+                }
+
+                var prefixChar = ops[k].Kind == ' ' ? "  " : $"{ops[k].Kind} ";
+                sb.AppendLine(prefixChar + ops[k].Line);
+                emitted++;
+            }
+
+            idx = hunkEnd;
         }
 
         return sb.ToString().TrimEnd();

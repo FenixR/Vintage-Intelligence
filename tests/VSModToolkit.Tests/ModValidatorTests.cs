@@ -381,7 +381,11 @@ public sealed class ModValidatorTests : IDisposable
             return;
         }
 
-        _registry.RegisterInstall(vsPath, "live", setAsDefault: true);
+        var profile = _registry.RegisterInstall(vsPath, "live", setAsDefault: true);
+        if (!profile.VersionId.StartsWith("1.23.", StringComparison.OrdinalIgnoreCase))
+        {
+            return; // AbilityAsset / 1.23 $type validation applies to 1.23+ installs
+        }
 
         var dir = Path.Combine(_tempRoot, "ability_mod");
         Directory.CreateDirectory(Path.Combine(dir, "assets", "abmod", "abilities"));
@@ -429,6 +433,82 @@ public sealed class ModValidatorTests : IDisposable
         Assert.DoesNotContain(report.Diagnostics, d => d.FilePath.Contains("project.assets.json") || d.FilePath.Contains("junk.json"));
         Assert.DoesNotContain(report.Diagnostics, d => d.RuleId == "1.23-INVALID-DOLLAR-TYPE" && d.Message.Contains("ModValidatorTests"));
         Assert.Contains(report.Diagnostics, d => d.RuleId == "1.23-INVALID-DOLLAR-TYPE" && d.Message.Contains("DoesNotExistDefinition"));
+    }
+
+    [Fact]
+    public void Validate_LoadFromPropertiesVariantExplosion_AndTailoredAllowedVariantsSuggestion()
+    {
+        var dir = Path.Combine(_tempRoot, "lfp_mod");
+        Directory.CreateDirectory(Path.Combine(dir, "assets", "lfpmod", "worldproperties"));
+        Directory.CreateDirectory(Path.Combine(dir, "assets", "lfpmod", "blocktypes"));
+        File.WriteAllText(Path.Combine(dir, "modinfo.json"), """
+            { "type": "Content", "modid": "lfpmod", "name": "LFP Mod", "version": "1.0.0" }
+            """);
+
+        var variants120 = string.Join(",", Enumerable.Range(1, 120).Select(i => $$"""{"code":"m{{i}}"}"""));
+        File.WriteAllText(Path.Combine(dir, "assets", "lfpmod", "worldproperties", "metals.json"), $$"""
+            { "code": "metals", "variants": [{{variants120}}] }
+            """);
+
+        File.WriteAllText(Path.Combine(dir, "assets", "lfpmod", "blocktypes", "heavy.json"), """
+            {
+              "code": "heavy",
+              "variantgroups": [
+                { "code": "metal1", "loadFromProperties": "metals" },
+                { "code": "metal2", "loadFromProperties": "lfpmod:metals" }
+              ],
+              "allowedVariants": ["heavy-m1-m1"]
+            }
+            """);
+
+        var report = _validator.ValidateMod(dir, buildCode: false);
+        var diag = Assert.Single(report.Diagnostics, d => d.RuleId == "VARIANT-EXPLOSION");
+        Assert.Contains("variantgroups expands to", diag.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("before filtering", diag.Suggestion ?? "", StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Validate_CilSideIsolation_CatchesAsyncMoveNextAndHelperClassClientFields()
+    {
+        var stubDll = CompileStubVsAssembly(Path.Combine(_tempRoot, "stubs_async"));
+        var modDir = CompileModAssembly(
+            Path.Combine(_tempRoot, "uni_async_helper"),
+            stubDll,
+            "uniasync",
+            "Universal",
+            """
+            using System.Threading.Tasks;
+            using Vintagestory.API.Common;
+            using Vintagestory.API.Client;
+            using Vintagestory.API.Server;
+
+            public class ServerHelperWithClientField
+            {
+                public GuiDialog? HiddenDialog;
+                public void Ping() { }
+            }
+
+            public class UniAsyncMod : ModSystem
+            {
+                public override void StartServerSide(ICoreServerAPI api)
+                {
+                    var h = new ServerHelperWithClientField();
+                    h.Ping();
+                    _ = RunAsync();
+                }
+
+                private async Task RunAsync()
+                {
+                    await Task.Yield();
+                    var ctx = new Cairo.Context();
+                    ctx.Paint();
+                }
+            }
+            """);
+
+        var report = _validator.ValidateMod(modDir, buildCode: false);
+        Assert.Contains(report.Diagnostics, d => d.RuleId == "1.23-SIDE-VIOLATION" && d.Message.Contains("Cairo.Context"));
+        Assert.Contains(report.Diagnostics, d => d.RuleId == "1.23-SIDE-VIOLATION" && d.Message.Contains("GuiDialog"));
     }
 
     private static string CompileStubVsAssembly(string dir)

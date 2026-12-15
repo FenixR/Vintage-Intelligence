@@ -23,8 +23,9 @@ public sealed class InstallTools
     {
         var installs = _registry.ListInstalls();
         var defaultId = _registry.GetDefaultVersionId();
+        var envInstall = _registry.TryGetEnvironmentInstall();
 
-        if (installs.Count == 0)
+        if (installs.Count == 0 && envInstall is null)
         {
             return $"No Vintage Story installations registered in '{_registry.Paths.InstallsFilePath}'. " +
                    "Run vs_register_install with a local folder containing VintagestoryAPI.dll.";
@@ -33,11 +34,25 @@ public sealed class InstallTools
         var sb = new StringBuilder();
         sb.AppendLine("| Default | Version | Alias | TFM | API | Game Path | Mod Paths |");
         sb.AppendLine("| :--- | :--- | :--- | :--- | :--- | :--- | :--- |");
+        if (installs.Count == 0 && envInstall is not null)
+        {
+            var mods = envInstall.ModPaths.Count == 0 ? "-" : string.Join("; ", envInstall.ModPaths);
+            sb.AppendLine($"| env | {envInstall.VersionId} | env (VINTAGE_STORY) | {envInstall.Tfm} | {envInstall.ApiFileVersion} | {envInstall.GamePath} | {mods} |");
+            sb.AppendLine();
+            sb.Append($"Note: 0 persisted installs in '{_registry.Paths.InstallsFilePath}'; using VINTAGE_STORY env fallback. Run vs_register_install to persist.");
+            return sb.ToString().TrimEnd();
+        }
+
         foreach (var i in installs)
         {
             var def = string.Equals(i.VersionId, defaultId, StringComparison.OrdinalIgnoreCase) ? "*" : "";
             var mods = i.ModPaths.Count == 0 ? "-" : string.Join("; ", i.ModPaths);
             sb.AppendLine($"| {def} | {i.VersionId} | {i.Alias ?? "-"} | {i.Tfm} | {i.ApiFileVersion} | {i.GamePath} | {mods} |");
+        }
+        if (envInstall is not null)
+        {
+            sb.AppendLine();
+            sb.Append($"VINTAGE_STORY env: {envInstall.VersionId} ({envInstall.GamePath})");
         }
         return sb.ToString().TrimEnd();
     }

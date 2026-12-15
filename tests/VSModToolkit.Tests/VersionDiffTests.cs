@@ -2,6 +2,7 @@ using System.Diagnostics;
 using VSModToolkit.Core.Assets;
 using VSModToolkit.Core.InstallRegistry;
 using VSModToolkit.Core.Porting;
+using VSModToolkit.Core.Tools;
 using Xunit;
 
 namespace VSModToolkit.Tests;
@@ -240,9 +241,10 @@ public sealed class VersionDiffTests : IDisposable
 
         var realRegistry = new InstallRegistryService(new ToolkitPaths());
         var installs = realRegistry.ListInstalls();
-        var v121 = installs.FirstOrDefault(i => i.VersionId.StartsWith("1.21.", StringComparison.OrdinalIgnoreCase));
+        var vOld = installs.FirstOrDefault(i => i.VersionId.StartsWith("1.22.", StringComparison.OrdinalIgnoreCase))
+            ?? installs.FirstOrDefault(i => i.VersionId.StartsWith("1.21.", StringComparison.OrdinalIgnoreCase));
         var v123 = installs.FirstOrDefault(i => i.VersionId.StartsWith("1.23.", StringComparison.OrdinalIgnoreCase));
-        if (v121 is null || v123 is null)
+        if (vOld is null || v123 is null)
         {
             return;
         }
@@ -250,12 +252,22 @@ public sealed class VersionDiffTests : IDisposable
         var liveAssets = new AssetIndexService(realRegistry);
         var liveDiff = new VersionDiffService(realRegistry, liveAssets);
 
-        var wearableReport = liveDiff.DiffVersions(fromVersion: v121.VersionId, toVersion: v123.VersionId, scope: "api", query: "ItemWearable");
-        Assert.True(wearableReport.LiveBinaryDiffExecuted);
-        Assert.Contains(wearableReport.ApiChanges, c => c.FullTypeName == "Vintagestory.GameContent.ItemWearable" && c.Kind == ApiDiffKind.TypeChanged);
+        var fromBytesReport = liveDiff.DiffVersions(fromVersion: vOld.VersionId, toVersion: v123.VersionId, scope: "api", query: "FromBytes");
+        Assert.True(fromBytesReport.LiveBinaryDiffExecuted);
+        Assert.Contains(fromBytesReport.ApiChanges, c => c.IsBreaking);
 
-        var spanReport = liveDiff.DiffVersions(fromVersion: v121.VersionId, toVersion: v123.VersionId, scope: "api", query: "BinarySpanReader");
+        if (vOld.VersionId.StartsWith("1.21.", StringComparison.OrdinalIgnoreCase))
+        {
+            var wearableReport = liveDiff.DiffVersions(fromVersion: vOld.VersionId, toVersion: v123.VersionId, scope: "api", query: "ItemWearable");
+            Assert.Contains(wearableReport.ApiChanges, c => c.FullTypeName == "Vintagestory.GameContent.ItemWearable" && c.Kind == ApiDiffKind.TypeChanged);
+        }
+
+        var spanReport = liveDiff.DiffVersions(fromVersion: vOld.VersionId, toVersion: v123.VersionId, scope: "api", query: "BinarySpanReader");
         Assert.Contains(spanReport.ApiChanges, c => c.Kind == ApiDiffKind.TypeAdded && c.FullTypeName == "Vintagestory.API.Datastructures.BinarySpanReader");
+
+        var armorAssetReport = liveDiff.DiffVersions(fromVersion: vOld.VersionId, toVersion: v123.VersionId, scope: "assets", domain: "survival", category: "itemtypes", query: "wearable/seraph/armor.json");
+        Assert.True(armorAssetReport.LiveAssetDiffExecuted);
+        Assert.Contains(armorAssetReport.AssetChanges, a => a.FullAssetPath == "survival:itemtypes/wearable/seraph/armor.json" && a.Kind == AssetDiffKind.AssetSchemaChanged);
     }
 
     [Fact]
@@ -297,6 +309,116 @@ public sealed class VersionDiffTests : IDisposable
             """[ { ingredientPattern: "AA", output: { code: "armor" } }, { ingredientPattern: "BB", output: { code: "plate" } } ]""");
         Assert.NotNull(arrayDiff);
         Assert.Contains("1 -> 2", arrayDiff);
+    }
+
+    [Fact]
+    public void DiffSnapshots_TracksPropertyVirtualSetterLoss_TypeForwardedTo_AndUnforwardedAssemblyMove()
+    {
+        var v1Surv = CompileAssembly(Path.Combine(_tempRoot, "mv_v1_surv"), "VSSurvivalMod", """
+            namespace Vintagestory.GameContent
+            {
+                public class PropHost
+                {
+                    public virtual int Tier { get; set; }
+                    public string Label { get; set; } = "";
+                }
+                public class ForwardedType { public int X; }
+                public class UnforwardedType { public int Y; }
+            }
+            """);
+
+        var v2Ess = CompileAssembly(Path.Combine(_tempRoot, "mv_v2_ess"), "VSEssentials", """
+            namespace Vintagestory.GameContent
+            {
+                public class ForwardedType { public int X; }
+                public class UnforwardedType { public int Y; }
+            }
+            """);
+
+        var v2Surv = CompileAssemblyWithRef(Path.Combine(_tempRoot, "mv_v2_surv"), "VSSurvivalMod", """
+            using System.Runtime.CompilerServices;
+            [assembly: TypeForwardedTo(typeof(Vintagestory.GameContent.ForwardedType))]
+            namespace Vintagestory.GameContent
+            {
+                public class PropHost
+                {
+                    public int Tier { get; set; }
+                    public string Label { get; } = "";
+                }
+            }
+            """, v2Ess);
+
+        var snap1 = BinaryApiSnapshotBuilder.BuildFromAssemblies("1.22.7", [v1Surv]);
+        var snap2 = BinaryApiSnapshotBuilder.BuildFromAssemblies("1.23.0", [v2Surv, v2Ess]);
+
+        var diffs = VersionDiffService.DiffSnapshots(snap1, snap2);
+
+        Assert.Contains(diffs, d => d.Kind == ApiDiffKind.MemberChanged
+            && d.FullTypeName == "Vintagestory.GameContent.PropHost"
+            && (d.MemberSignature?.Contains("Tier") ?? false)
+            && (d.AfterDetail?.Contains("virtual removed") ?? false)
+            && d.IsBreaking);
+
+        Assert.Contains(diffs, d => d.Kind == ApiDiffKind.MemberChanged
+            && d.FullTypeName == "Vintagestory.GameContent.PropHost"
+            && (d.MemberSignature?.Contains("Label") ?? false)
+            && (d.AfterDetail?.Contains("setter removed") ?? false)
+            && d.IsBreaking);
+
+        Assert.Contains(diffs, d => d.Kind == ApiDiffKind.TypeChanged
+            && d.FullTypeName == "Vintagestory.GameContent.ForwardedType"
+            && !d.IsBreaking
+            && (d.AfterDetail?.Contains("forwarded") ?? false));
+
+        Assert.Contains(diffs, d => d.Kind == ApiDiffKind.TypeChanged
+            && d.FullTypeName == "Vintagestory.GameContent.UnforwardedType"
+            && d.IsBreaking
+            && (d.AfterDetail?.Contains("no [TypeForwardedTo]") ?? false));
+
+        // PortingTools formatting and invalid-scope error handling
+        var tools = new PortingTools(_diffService);
+        var rulesOut = tools.DiffVersions(scope: "rules");
+        Assert.Contains("Built-In 1.22.7 <-> 1.23.0 Migration Rules", rulesOut);
+        Assert.Contains("PORT-123-FROMBYTES-SPANREADER", rulesOut);
+
+        var errOut = tools.DiffVersions(scope: "invalid_scope");
+        Assert.StartsWith("ERROR:", errOut);
+    }
+
+    private static string CompileAssemblyWithRef(string dir, string assemblyName, string sourceCode, string referenceDll)
+    {
+        Directory.CreateDirectory(dir);
+        var csproj = Path.Combine(dir, $"{assemblyName}.csproj");
+        File.WriteAllText(csproj, $"""
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <TargetFramework>net10.0</TargetFramework>
+                <AssemblyName>{assemblyName}</AssemblyName>
+                <NoWarn>CS0618</NoWarn>
+              </PropertyGroup>
+              <ItemGroup>
+                <Reference Include="{Path.GetFileNameWithoutExtension(referenceDll)}">
+                  <HintPath>{referenceDll}</HintPath>
+                  <Private>false</Private>
+                </Reference>
+              </ItemGroup>
+            </Project>
+            """);
+        File.WriteAllText(Path.Combine(dir, "Types.cs"), sourceCode);
+        var outDir = Path.Combine(dir, "build_out");
+        var psi = new ProcessStartInfo("dotnet", $"build \"{csproj}\" --nologo -c Release -o \"{outDir}\"")
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false
+        };
+        using var proc = Process.Start(psi)!;
+        var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+        var stderrTask = proc.StandardError.ReadToEndAsync();
+        proc.WaitForExit(60_000);
+        Task.WaitAll(stdoutTask, stderrTask);
+        Assert.True(proc.ExitCode == 0, $"Build failed:\n{stdoutTask.Result}\n{stderrTask.Result}");
+        return Path.Combine(outDir, $"{assemblyName}.dll");
     }
 
     private string CreateSyntheticInstall(string folderName, string versionId, string tfm)

@@ -13,41 +13,48 @@ public static partial class XmlDocReader
             return map;
         }
 
-        using var stream = File.OpenRead(xmlPath);
-        var settings = new XmlReaderSettings
+        try
         {
-            DtdProcessing = DtdProcessing.Prohibit,
-            IgnoreComments = true,
-            IgnoreWhitespace = true
-        };
-        using var reader = XmlReader.Create(stream, settings);
-
-        while (reader.Read())
-        {
-            if (reader.NodeType != XmlNodeType.Element || reader.Name != "member")
+            using var stream = File.OpenRead(xmlPath);
+            var settings = new XmlReaderSettings
             {
-                continue;
-            }
+                DtdProcessing = DtdProcessing.Prohibit,
+                IgnoreComments = true,
+                IgnoreWhitespace = true
+            };
+            using var reader = XmlReader.Create(stream, settings);
 
-            var name = reader.GetAttribute("name");
-            if (string.IsNullOrWhiteSpace(name))
+            while (reader.Read())
             {
-                continue;
-            }
-
-            using var sub = reader.ReadSubtree();
-            while (sub.Read())
-            {
-                if (sub.NodeType == XmlNodeType.Element && sub.Name == "summary")
+                if (reader.NodeType != XmlNodeType.Element || reader.Name != "member")
                 {
-                    var text = NormalizeWhitespace(sub.ReadInnerXml());
-                    if (!string.IsNullOrWhiteSpace(text))
+                    continue;
+                }
+
+                var name = reader.GetAttribute("name");
+                if (string.IsNullOrWhiteSpace(name))
+                {
+                    continue;
+                }
+
+                using var sub = reader.ReadSubtree();
+                while (sub.Read())
+                {
+                    if (sub.NodeType == XmlNodeType.Element && sub.Name == "summary")
                     {
-                        map[name] = text;
+                        var text = NormalizeWhitespace(sub.ReadInnerXml());
+                        if (!string.IsNullOrWhiteSpace(text))
+                        {
+                            map[name] = text;
+                        }
+                        break;
                     }
-                    break;
                 }
             }
+        }
+        catch (Exception ex) when (ex is XmlException or IOException or UnauthorizedAccessException)
+        {
+            // Skip malformed or unreadable XML doc sidecars gracefully
         }
 
         return map;

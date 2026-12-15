@@ -75,7 +75,15 @@ public sealed class ApiIndexService
                 foreach (var dllPath in assemblies)
                 {
                     var xmlPath = Path.ChangeExtension(dllPath, ".xml");
-                    var xmlDocs = XmlDocReader.LoadFromFile(xmlPath);
+                    Dictionary<string, string> xmlDocs;
+                    try
+                    {
+                        xmlDocs = XmlDocReader.LoadFromFile(xmlPath);
+                    }
+                    catch
+                    {
+                        xmlDocs = new Dictionary<string, string>(StringComparer.Ordinal);
+                    }
                     xmlDocsLoaded += xmlDocs.Count;
 
                     try
@@ -196,32 +204,76 @@ public sealed class ApiIndexService
         limit = Math.Clamp(limit, 1, 200);
 
         using var conn = OpenConnection(dbPath, readOnly: true);
-        var where = new List<string>();
-        var parameters = new List<(string Name, object Value)>();
+        var baseWhere = new List<string>();
+        var baseParameters = new List<(string Name, object Value)>();
 
         if (!string.IsNullOrWhiteSpace(assemblyName))
         {
-            where.Add("lower(t.assembly_name) = lower($asm)");
-            parameters.Add(("$asm", assemblyName.Trim()));
+            baseWhere.Add("lower(t.assembly_name) = lower($asm)");
+            baseParameters.Add(("$asm", assemblyName.Trim()));
         }
 
         if (!string.IsNullOrWhiteSpace(baseType))
         {
-            where.Add("t.base_type LIKE $baseType");
-            parameters.Add(("$baseType", "%" + baseType.Trim() + "%"));
+            baseWhere.Add("t.base_type LIKE $baseType ESCAPE '\\'");
+            baseParameters.Add(("$baseType", "%" + EscapeLike(baseType.Trim()) + "%"));
         }
 
         if (!string.IsNullOrWhiteSpace(kind))
         {
-            where.Add("lower(t.kind) = lower($kind)");
-            parameters.Add(("$kind", kind.Trim()));
+            baseWhere.Add("lower(t.kind) = lower($kind)");
+            baseParameters.Add(("$kind", kind.Trim()));
         }
 
-        if (!string.IsNullOrWhiteSpace(query))
+        var trimmedQuery = string.IsNullOrWhiteSpace(query) ? null : query.Trim();
+        var useFts = trimmedQuery is not null && CanUseApiFts(trimmedQuery);
+
+        var (total, items) = ExecuteApiSearchQuery(conn, baseWhere, baseParameters, trimmedQuery, useFts, limit, countOnly);
+        if (total == 0 && useFts && trimmedQuery is not null)
         {
-            var q = query.Trim();
-            where.Add("(t.full_type_name LIKE $likeQ OR t.base_type LIKE $likeQ OR t.summary LIKE $likeQ OR t.members_text LIKE $likeQ)");
-            parameters.Add(("$likeQ", "%" + q + "%"));
+            // Fallback to substring LIKE so mid-word CamelCase suffixes (e.g. "AmbientManager" in "IAmbientManager") still match
+            (total, items) = ExecuteApiSearchQuery(conn, baseWhere, baseParameters, trimmedQuery, useFts: false, limit, countOnly);
+        }
+
+        var assemblies = total == 0 ? ReadDistinctAssemblies(conn) : Array.Empty<string>();
+        var suggestions = total == 0 && !string.IsNullOrWhiteSpace(query)
+            ? FindNearestTypes(conn, query, assemblyName)
+            : Array.Empty<string>();
+        return new ApiSearchResult(profile.VersionId, total, items, assemblies, suggestions);
+    }
+
+    private static (int Total, List<ApiTypeSummary> Items) ExecuteApiSearchQuery(
+        SqliteConnection conn,
+        List<string> baseWhere,
+        List<(string Name, object Value)> baseParameters,
+        string? trimmedQuery,
+        bool useFts,
+        int limit,
+        bool countOnly)
+    {
+        var where = new List<string>(baseWhere);
+        var parameters = new List<(string Name, object Value)>(baseParameters);
+
+        if (trimmedQuery is not null)
+        {
+            if (useFts)
+            {
+                var tokens = trimmedQuery.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+                var ftsQuery = string.Join(" AND ", tokens.Select(t => "\"" + t.Replace("\"", "\"\"") + "\"*"));
+                where.Add("t.id IN (SELECT rowid FROM api_fts WHERE api_fts MATCH $ftsQ)");
+                parameters.Add(("$ftsQ", ftsQuery));
+            }
+            else
+            {
+                var tokens = trimmedQuery.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+                for (int i = 0; i < tokens.Length; i++)
+                {
+                    var pName = $"$likeQ{i}";
+                    var likePattern = "%" + string.Join("%", tokens[i].Split('*').Select(EscapeLike)) + "%";
+                    where.Add($"(t.full_type_name LIKE {pName} ESCAPE '\\' OR t.base_type LIKE {pName} ESCAPE '\\' OR t.summary LIKE {pName} ESCAPE '\\' OR t.members_text LIKE {pName} ESCAPE '\\')");
+                    parameters.Add((pName, likePattern));
+                }
+            }
         }
 
         var whereSql = where.Count == 0 ? "" : "WHERE " + string.Join(" AND ", where);
@@ -231,16 +283,23 @@ public sealed class ApiIndexService
         {
             countCmd.CommandText = $"SELECT COUNT(*) FROM api_types t {whereSql};";
             foreach (var (n, v) in parameters) countCmd.Parameters.AddWithValue(n, v);
-            total = Convert.ToInt32(countCmd.ExecuteScalar());
+            try
+            {
+                total = Convert.ToInt32(countCmd.ExecuteScalar());
+            }
+            catch (SqliteException) when (useFts)
+            {
+                return (0, new List<ApiTypeSummary>());
+            }
         }
 
         var items = new List<ApiTypeSummary>();
         if (!countOnly && total > 0)
         {
             using var selectCmd = conn.CreateCommand();
-            var orderBoost = string.IsNullOrWhiteSpace(query)
+            var orderBoost = trimmedQuery is null
                 ? "t.full_type_name"
-                : "CASE WHEN lower(t.type_name) = lower($exactQ) THEN 0 WHEN lower(t.full_type_name) = lower($exactQ) THEN 1 WHEN t.type_name LIKE $prefixQ THEN 2 ELSE 3 END, t.full_type_name";
+                : "CASE WHEN lower(t.type_name) = lower($exactQ) THEN 0 WHEN lower(t.full_type_name) = lower($exactQ) THEN 1 WHEN t.type_name LIKE $prefixQ ESCAPE '\\' THEN 2 ELSE 3 END, t.full_type_name";
 
             selectCmd.CommandText = $"""
                 SELECT t.assembly_name, t.namespace, t.type_name, t.full_type_name, t.kind, t.base_type, t.summary, t.members_text
@@ -250,10 +309,10 @@ public sealed class ApiIndexService
                 LIMIT $limit;
                 """;
             foreach (var (n, v) in parameters) selectCmd.Parameters.AddWithValue(n, v);
-            if (!string.IsNullOrWhiteSpace(query))
+            if (trimmedQuery is not null)
             {
-                selectCmd.Parameters.AddWithValue("$exactQ", query.Trim());
-                selectCmd.Parameters.AddWithValue("$prefixQ", query.Trim() + "%");
+                selectCmd.Parameters.AddWithValue("$exactQ", trimmedQuery);
+                selectCmd.Parameters.AddWithValue("$prefixQ", EscapeLike(trimmedQuery) + "%");
             }
             selectCmd.Parameters.AddWithValue("$limit", limit);
 
@@ -272,12 +331,23 @@ public sealed class ApiIndexService
             }
         }
 
-        var assemblies = total == 0 ? ReadDistinctAssemblies(conn) : Array.Empty<string>();
-        var suggestions = total == 0 && !string.IsNullOrWhiteSpace(query)
-            ? FindNearestTypes(conn, query, assemblyName)
-            : Array.Empty<string>();
-        return new ApiSearchResult(profile.VersionId, total, items, assemblies, suggestions);
+        return (total, items);
     }
+
+    private static bool CanUseApiFts(string trimmedQuery)
+    {
+        foreach (var ch in trimmedQuery)
+        {
+            if (ch is '.' or '+' or '*' or ':' or '$' or '<' or '>' or '_' or '%' or '\\' or '"' or '\'' or '(' or ')' or '[' or ']' or '-' or '`')
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static string EscapeLike(string value) =>
+        value.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_");
 
     public (string AssemblyPath, string CanonicalFullTypeName)? FindTypeLocation(VsInstallProfile profile, string typeOrFullName)
     {

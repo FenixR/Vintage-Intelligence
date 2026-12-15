@@ -42,12 +42,19 @@ public sealed class InstallRegistryService
         var profile = ProbeInstall(fullGamePath, alias, defaultDataPath, modPaths);
 
         var doc = LoadDocument();
+        var replacedDefaultByPath = !string.IsNullOrWhiteSpace(doc.DefaultVersionId) &&
+            doc.Installs.Any(i =>
+                string.Equals(i.GamePath, profile.GamePath, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(i.VersionId, doc.DefaultVersionId, StringComparison.OrdinalIgnoreCase));
         doc.Installs.RemoveAll(i =>
             string.Equals(i.VersionId, profile.VersionId, StringComparison.OrdinalIgnoreCase) ||
             string.Equals(i.GamePath, profile.GamePath, StringComparison.OrdinalIgnoreCase));
         doc.Installs.Add(profile);
 
-        if (setAsDefault || string.IsNullOrWhiteSpace(doc.DefaultVersionId))
+        if (setAsDefault ||
+            replacedDefaultByPath ||
+            string.IsNullOrWhiteSpace(doc.DefaultVersionId) ||
+            !doc.Installs.Any(i => string.Equals(i.VersionId, doc.DefaultVersionId, StringComparison.OrdinalIgnoreCase)))
         {
             doc.DefaultVersionId = profile.VersionId;
         }
@@ -97,15 +104,32 @@ public sealed class InstallRegistryService
             return def ?? doc.Installs[0];
         }
 
-        var envPath = _envLookup("VINTAGE_STORY");
-        if (!string.IsNullOrWhiteSpace(envPath) && File.Exists(Path.Combine(envPath, "VintagestoryAPI.dll")))
+        var envProfile = TryGetEnvironmentInstall();
+        if (envProfile is not null)
         {
-            return ProbeInstall(Path.GetFullPath(envPath), alias: "env", defaultDataPath: null, modPaths: null);
+            return envProfile;
         }
 
         throw new InvalidOperationException(
             $"No Vintage Story installs registered in '{_paths.InstallsFilePath}' and VINTAGE_STORY env var is unset. " +
             "Call vs_register_install with your local game folder path (containing VintagestoryAPI.dll).");
+    }
+
+    public VsInstallProfile? TryGetEnvironmentInstall()
+    {
+        var envPath = _envLookup("VINTAGE_STORY");
+        if (string.IsNullOrWhiteSpace(envPath))
+        {
+            return null;
+        }
+
+        var trimmed = envPath.Trim();
+        if (!File.Exists(Path.Combine(trimmed, "VintagestoryAPI.dll")))
+        {
+            return null;
+        }
+
+        return ProbeInstall(Path.GetFullPath(trimmed), alias: "env", defaultDataPath: null, modPaths: null);
     }
 
     public void UpdateIndexedTimestamp(string versionId, DateTimeOffset indexedAtUtc)
@@ -235,7 +259,38 @@ public sealed class InstallRegistryService
         }
 
         var json = File.ReadAllText(_paths.InstallsFilePath);
-        return JsonConvert.DeserializeObject<InstallRegistryDocument>(json) ?? new InstallRegistryDocument();
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return new InstallRegistryDocument();
+        }
+
+        try
+        {
+            var doc = JsonConvert.DeserializeObject<InstallRegistryDocument>(json);
+            if (doc is null || doc.Installs is null)
+            {
+                BackupCorruptInstallsFile();
+                return new InstallRegistryDocument();
+            }
+            return doc;
+        }
+        catch (JsonException)
+        {
+            BackupCorruptInstallsFile();
+            return new InstallRegistryDocument();
+        }
+    }
+
+    private void BackupCorruptInstallsFile()
+    {
+        try
+        {
+            File.Copy(_paths.InstallsFilePath, _paths.InstallsFilePath + ".corrupt", overwrite: true);
+        }
+        catch
+        {
+            // Best-effort backup of malformed registry file
+        }
     }
 
     private void SaveDocumentAtomically(InstallRegistryDocument doc)
