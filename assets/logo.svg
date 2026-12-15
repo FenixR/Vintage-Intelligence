@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="VSModToolkit Logo">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#2b2118"/>
+      <stop offset="100%" stop-color="#17120e"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#e09f3e"/>
+      <stop offset="100%" stop-color="#b85d19"/>
+    </linearGradient>
+  </defs>
+  <rect x="6" y="6" width="116" height="116" rx="22" fill="url(#bg)" stroke="#e09f3e" stroke-width="4"/>
+  <!-- Stylized voxel anvil -->
+  <path d="M28 52 H100 L92 66 H78 L84 86 H44 L50 66 H36 Z" fill="url(#accent)"/>
+  <rect x="34" y="88" width="60" height="10" rx="3" fill="#c98a2e"/>
+  <!-- Code brackets above anvil -->
+  <path d="M46 28 L34 38 L46 48" fill="none" stroke="#f4e4c1" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M82 28 L94 38 L82 48" fill="none" stroke="#f4e4c1" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  <line x1="69" y1="26" x2="59" y2="50" stroke="#e09f3e" stroke-width="5" stroke-linecap="round"/>
+</svg>
