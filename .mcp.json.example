@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "vsmodtoolkit": {
+      "command": "dotnet",
+      "args": [
+        "./publish/mcp/VSModToolkit.MCP.dll"
+      ]
+    }
+  }
+}
