@@ -7,6 +7,9 @@ desktop.ini
 .env
 .env.local
 .env.*.local
+clientsettings.json
+clientsettings.bkp
+serversettings.json
 *.pem
 *.key
 certs/
@@ -39,6 +42,8 @@ dist/
 .vscode/
 .idea/
 TestResults/
+.metrics/
+target/
 !*.slnx
 
 # Local Agent, Scratch & Obsidian Notes
@@ -46,10 +51,21 @@ _notes/
 .serena/
 .claude/
 .superpowers/
+.repowise/
+.github/copilot-instructions.md
+.mcp.json
+graphify-out/
 sandbox/
+scratch/
+cache/
+References/
+Reports/
 temp/
 logs/
 reports/
+.ps_local_history
+researcher/
+.agents/statusline-*.json
 *.pyc
 __pycache__/
 .venv/
