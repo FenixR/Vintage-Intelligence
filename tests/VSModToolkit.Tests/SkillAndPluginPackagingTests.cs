@@ -104,8 +104,23 @@ public sealed class SkillAndPluginPackagingTests
         Assert.Equal(["./publish/mcp/VSModToolkit.MCP.dll"], exampleArgs);
 
         // Both LICENSE and AGENTS.md must list assets/ under CC BY-NC-SA 4.0
-        Assert.Contains("assets/", File.ReadAllText(licensePath));
+        var licenseText = File.ReadAllText(licensePath);
+        Assert.Contains("assets/", licenseText);
+        Assert.Contains("Anego Studios SIA", licenseText);
+        Assert.Contains("mods.vintagestory.at", licenseText);
         Assert.Contains("assets/", File.ReadAllText(Path.Combine(RepoRoot, "AGENTS.md")));
+
+        var modDbDescPath = Path.Combine(RepoRoot, "docs", "moddb", "ModDBDescription.md");
+        var modDbMetaPath = Path.Combine(RepoRoot, "docs", "moddb", "ModDBMeta.md");
+        Assert.True(File.Exists(modDbDescPath), $"Missing ModDB description doc: {modDbDescPath}");
+        Assert.True(File.Exists(modDbMetaPath), $"Missing ModDB metadata doc: {modDbMetaPath}");
+
+        var modDbDesc = File.ReadAllText(modDbDescPath);
+        var modDbMeta = File.ReadAllText(modDbMetaPath);
+        Assert.Contains("External Tool", modDbDesc);
+        Assert.Contains("not affiliated with", modDbDesc);
+        Assert.Contains("External Tool", modDbMeta);
+        Assert.Contains("not affiliated with", modDbMeta);
     }
 
     [Fact]
