@@ -27,3 +27,14 @@ under `skills/`, `docs/`, `templates/`, `assets/`, `plugin.json`, `.claude-plugi
 Vintage Story is a trademark and copyrighted work of Anego Studios. This repository does NOT
 contain or redistribute Vintage Story game binaries, vanilla assets, or third-party mods.
 All tooling operates read-only against the user's own legally obtained local game installation.
+This is an unofficial community project and is not affiliated with, endorsed by, or sponsored by Anego Studios.
+
+## 4. Vintage Story ModDB Hosting Permission
+Notwithstanding the non-commercial restrictions in Sections 1 and 2, Anego Studios SIA
+(operator of https://mods.vintagestory.at) is hereby granted a perpetual, royalty-free,
+non-exclusive right to display, publish, host, and distribute the software, documentation,
+and assets comprising this project free of charge to users via the official Vintage Story
+Mod Database (mods.vintagestory.at), and any user may download, install, and use them free
+of charge in accordance with the Vintage Story ModDB Terms of Use
+(https://mods.vintagestory.at/terms). All other commercial uses outside free distribution
+on mods.vintagestory.at remain restricted under Sections 1 and 2.
