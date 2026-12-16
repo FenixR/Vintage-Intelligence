@@ -1,0 +1,12 @@
+{
+  "type": "Code",
+  "modid": "__MODID__",
+  "name": "__MOD_NAME__",
+  "version": "__VERSION__",
+  "description": "__DESCRIPTION__",
+  "authors": ["__AUTHOR__"],
+  "side": "__SIDE__",
+  "dependencies": {
+    "game": ""
+  }
+}

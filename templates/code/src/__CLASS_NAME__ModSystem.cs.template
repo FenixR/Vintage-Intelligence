@@ -1,0 +1,7 @@
+__MODSYSTEM_USINGS__
+namespace __NAMESPACE__;
+
+public sealed class __CLASS_NAME__ModSystem : ModSystem
+{
+__MODSYSTEM_BODY__
+}
