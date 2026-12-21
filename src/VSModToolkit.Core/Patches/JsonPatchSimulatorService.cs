@@ -54,73 +54,7 @@ public sealed class JsonPatchSimulatorService
         {
             [targetMod.ModId] = targetMod
         };
-
-        void TryAddModSource(string path)
-        {
-            if (string.IsNullOrWhiteSpace(path)) return;
-            var full = Path.GetFullPath(path);
-            if (full.Equals(fullTargetPath, StringComparison.OrdinalIgnoreCase)) return;
-
-            if (File.Exists(full) && full.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
-            {
-                var loaded = TryLoadModSafe(full);
-                if (loaded is not null && !collected.ContainsKey(loaded.ModId))
-                {
-                    collected[loaded.ModId] = loaded;
-                }
-            }
-            else if (Directory.Exists(full))
-            {
-                if (File.Exists(Path.Combine(full, "modinfo.json")) || Directory.Exists(Path.Combine(full, "assets")))
-                {
-                    var loaded = TryLoadModSafe(full);
-                    if (loaded is not null && !collected.ContainsKey(loaded.ModId))
-                    {
-                        collected[loaded.ModId] = loaded;
-                    }
-                }
-                else
-                {
-                    foreach (var zip in Directory.EnumerateFiles(full, "*.zip", SearchOption.TopDirectoryOnly))
-                    {
-                        var loaded = TryLoadModSafe(zip);
-                        if (loaded is not null && !collected.ContainsKey(loaded.ModId))
-                        {
-                            collected[loaded.ModId] = loaded;
-                        }
-                    }
-
-                    foreach (var sub in Directory.EnumerateDirectories(full))
-                    {
-                        if (!File.Exists(Path.Combine(sub, "modinfo.json")) && !Directory.Exists(Path.Combine(sub, "assets")))
-                        {
-                            continue;
-                        }
-                        var loaded = TryLoadModSafe(sub);
-                        if (loaded is not null && !collected.ContainsKey(loaded.ModId))
-                        {
-                            collected[loaded.ModId] = loaded;
-                        }
-                    }
-                }
-            }
-        }
-
-        if (includeInstalledModpack)
-        {
-            foreach (var mp in profile.ModPaths)
-            {
-                TryAddModSource(mp);
-            }
-        }
-
-        if (extraModPaths is not null)
-        {
-            foreach (var ep in extraModPaths)
-            {
-                TryAddModSource(ep);
-            }
-        }
+        CollectAdditionalMods(collected, fullTargetPath, profile, includeInstalledModpack, extraModPaths);
 
         // 2. Filter side-incompatible modpack mods (matching ModLoader.cs), then sort by dependencies
         var eligibleMods = collected.Values
@@ -129,26 +63,145 @@ public sealed class JsonPatchSimulatorService
         var orderedMods = SortModsByDependencies(eligibleMods);
         var loadOrderIds = orderedMods.Select(m => m.ModId).ToList();
 
-        var activeModIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        var activeModIds = BuildActiveModIds(loadOrderIds, enabledModIds);
+
+        // 3. Build virtual asset overlay (regular assets + ExecuteOrder 0.04 ModCompatiblityUtil remapping)
+        var (overlayJsonAssets, compatPatchesByMod) = BuildOverlayAndCompatPatches(orderedMods, activeModIds);
+
+        // 4. Execute patches across mods in load order
+        var ctx = new SimulationContext(
+            profile,
+            normalizedSide,
+            worldConfig,
+            targetFilter,
+            activeModIds,
+            overlayJsonAssets,
+            new Dictionary<string, JToken>(StringComparer.OrdinalIgnoreCase),
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase),
+            new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase),
+            new List<PatchOutcomeEntry>());
+
+        foreach (var mod in orderedMods)
         {
-            "game", "survival", "creative"
-        };
-        foreach (var id in loadOrderIds) activeModIds.Add(id);
-        if (enabledModIds is not null)
+            ExecuteModPatches(mod, compatPatchesByMod, ctx);
+        }
+
+        // 5. Build before/after diffs for assets touched by target mod
+        var diffs = BuildModifiedAssetDiffs(targetMod.ModId, ctx);
+
+        return new PatchSimulationReport(
+            fullTargetPath,
+            targetMod.ModId,
+            profile.VersionId,
+            normalizedSide,
+            loadOrderIds,
+            ctx.Entries,
+            diffs);
+    }
+
+    private sealed record SimulationContext(
+        VsInstallProfile Profile,
+        string NormalizedSide,
+        Dictionary<string, JToken> WorldConfig,
+        string? TargetFilter,
+        HashSet<string> ActiveModIds,
+        Dictionary<string, string> OverlayJsonAssets,
+        Dictionary<string, JToken> LiveDocs,
+        Dictionary<string, string> BeforeSnapshots,
+        Dictionary<string, List<string>> ModifiedByMods,
+        List<PatchOutcomeEntry> Entries);
+
+    private static void CollectAdditionalMods(
+        Dictionary<string, LoadedMod> collected,
+        string fullTargetPath,
+        VsInstallProfile profile,
+        bool includeInstalledModpack,
+        IEnumerable<string>? extraModPaths)
+    {
+        if (includeInstalledModpack)
         {
-            foreach (var id in enabledModIds.Where(x => !string.IsNullOrWhiteSpace(x)))
+            foreach (var mp in profile.ModPaths)
             {
-                activeModIds.Add(id.Trim());
+                TryAddModSource(collected, fullTargetPath, mp);
             }
         }
 
-        // 3. Build virtual asset overlay (regular assets + ExecuteOrder 0.04 ModCompatiblityUtil remapping)
-        var overlayJsonAssets = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (extraModPaths is not null)
+        {
+            foreach (var ep in extraModPaths)
+            {
+                TryAddModSource(collected, fullTargetPath, ep);
+            }
+        }
+    }
+
+    private static void TryAddModSource(Dictionary<string, LoadedMod> collected, string fullTargetPath, string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return;
+        var full = Path.GetFullPath(path);
+        if (full.Equals(fullTargetPath, StringComparison.OrdinalIgnoreCase)) return;
+
+        if (File.Exists(full) && full.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+        {
+            TryRegisterLoadedMod(collected, full);
+            return;
+        }
+
+        if (!Directory.Exists(full)) return;
+        if (IsSingleModDirectory(full))
+        {
+            TryRegisterLoadedMod(collected, full);
+            return;
+        }
+
+        foreach (var zip in Directory.EnumerateFiles(full, "*.zip", SearchOption.TopDirectoryOnly))
+        {
+            TryRegisterLoadedMod(collected, zip);
+        }
+
+        foreach (var sub in Directory.EnumerateDirectories(full))
+        {
+            if (IsSingleModDirectory(sub))
+            {
+                TryRegisterLoadedMod(collected, sub);
+            }
+        }
+    }
+
+    private static bool IsSingleModDirectory(string dir) =>
+        File.Exists(Path.Combine(dir, "modinfo.json")) || Directory.Exists(Path.Combine(dir, "assets"));
+
+    private static void TryRegisterLoadedMod(Dictionary<string, LoadedMod> collected, string path)
+    {
+        var loaded = TryLoadModSafe(path);
+        if (loaded is not null && !collected.ContainsKey(loaded.ModId))
+        {
+            collected[loaded.ModId] = loaded;
+        }
+    }
+
+    private static HashSet<string> BuildActiveModIds(List<string> loadOrderIds, IEnumerable<string>? enabledModIds)
+    {
+        var activeModIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "game", "survival", "creative" };
+        foreach (var id in loadOrderIds) activeModIds.Add(id);
+        if (enabledModIds is null) return activeModIds;
+
+        foreach (var id in enabledModIds.Where(x => !string.IsNullOrWhiteSpace(x)))
+        {
+            activeModIds.Add(id.Trim());
+        }
+        return activeModIds;
+    }
+
+    private static (Dictionary<string, string> Overlay, Dictionary<string, List<(string PatchFile, string Content)>> CompatPatches)
+        BuildOverlayAndCompatPatches(List<LoadedMod> orderedMods, HashSet<string> activeModIds)
+    {
+        var overlay = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var mod in orderedMods)
         {
             foreach (var (assetKey, content) in mod.RegularJsonAssets)
             {
-                overlayJsonAssets[assetKey] = content;
+                overlay[assetKey] = content;
             }
         }
 
@@ -159,11 +212,7 @@ public sealed class JsonPatchSimulatorService
             var remappedPatches = new List<(string PatchFile, string Content)>();
             foreach (var (otherModId, relPath, content) in mod.CompatibilityJsonAssets)
             {
-                if (!activeModIds.Contains(otherModId))
-                {
-                    continue;
-                }
-
+                if (!activeModIds.Contains(otherModId)) continue;
                 var remappedKey = $"{otherModId}:{relPath}";
                 if (relPath.StartsWith("patches/", StringComparison.OrdinalIgnoreCase))
                 {
@@ -171,324 +220,319 @@ public sealed class JsonPatchSimulatorService
                 }
                 else
                 {
-                    overlayJsonAssets[remappedKey] = content;
+                    overlay[remappedKey] = content;
                 }
             }
             remappedPatches.Sort((a, b) => StringComparer.OrdinalIgnoreCase.Compare(a.PatchFile, b.PatchFile));
             compatPatchesByMod[mod.ModId] = remappedPatches;
         }
+        return (overlay, compatPatchesByMod);
+    }
 
-        // 4. Execute patches across mods in load order
-        var liveDocs = new Dictionary<string, JToken>(StringComparer.OrdinalIgnoreCase);
-        var beforeSnapshots = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var modifiedByMods = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
-        var entries = new List<PatchOutcomeEntry>();
-
-        bool TryLoadAssetDoc(string assetKey, out JToken? token, out string? parseError)
+    private void ExecuteModPatches(
+        LoadedMod mod,
+        Dictionary<string, List<(string PatchFile, string Content)>> compatPatchesByMod,
+        SimulationContext ctx)
+    {
+        var allPatchFiles = new List<(string PatchFile, string Content)>(mod.PatchFiles);
+        if (compatPatchesByMod.TryGetValue(mod.ModId, out var compatPatches))
         {
-            parseError = null;
-            if (liveDocs.TryGetValue(assetKey, out token))
-            {
-                return true;
-            }
+            allPatchFiles.AddRange(compatPatches);
+        }
 
-            string? raw = null;
-            if (overlayJsonAssets.TryGetValue(assetKey, out var modRaw))
-            {
-                raw = modRaw;
-            }
-            else
-            {
-                try
-                {
-                    var read = _assetIndex.ReadAsset(profile, assetKey, sourceModId: "vanilla", startLine: 1, endLine: int.MaxValue);
-                    raw = read.Content;
-                }
-                catch (FileNotFoundException)
-                {
-                    token = null;
-                    return false;
-                }
-            }
+        foreach (var (patchFile, rawContent) in allPatchFiles)
+        {
+            var patchArray = TryParsePatchArray(mod, patchFile, rawContent, ctx.Entries);
+            if (patchArray is null) continue;
 
+            for (int idx = 0; idx < patchArray.Count; idx++)
+            {
+                if (patchArray[idx] is not JObject patchObj)
+                {
+                    if (mod.IsTarget)
+                    {
+                        ctx.Entries.Add(new PatchOutcomeEntry(mod.ModId, patchFile, idx, "", "", "", PatchOutcomeStatus.OperationError, $"Patch entry {idx} is not a JSON object."));
+                    }
+                    continue;
+                }
+
+                ExecuteSinglePatch(mod, patchFile, idx, ParsePatchObject(patchObj), ctx);
+            }
+        }
+    }
+
+    private static JArray? TryParsePatchArray(LoadedMod mod, string patchFile, string rawContent, List<PatchOutcomeEntry> entries)
+    {
+        JToken parsed;
+        try
+        {
+            parsed = RelaxedJsonParser.Parse(rawContent);
+        }
+        catch (Exception ex)
+        {
+            if (mod.IsTarget)
+            {
+                entries.Add(new PatchOutcomeEntry(mod.ModId, patchFile, -1, "parse", "", "", PatchOutcomeStatus.OperationError, $"Invalid JSON in patch file: {ex.Message}"));
+            }
+            return null;
+        }
+
+        if (parsed is JArray patchArray) return patchArray;
+        if (mod.IsTarget)
+        {
+            entries.Add(new PatchOutcomeEntry(mod.ModId, patchFile, -1, "parse", "", "", PatchOutcomeStatus.OperationError, $"Patch file root must be a JSON array '[ {{ ... }} ]', got {parsed.Type}."));
+        }
+        return null;
+    }
+
+    private void ExecuteSinglePatch(LoadedMod mod, string patchFile, int idx, VsJsonPatch patch, SimulationContext ctx)
+    {
+        if (!string.IsNullOrWhiteSpace(ctx.TargetFilter) && !MatchesTargetFilter(patch.File, ctx.TargetFilter))
+        {
+            return;
+        }
+
+        if (!TryEvaluatePreconditions(mod, patchFile, idx, ref patch, ctx))
+        {
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(patch.File))
+        {
+            if (mod.IsTarget)
+            {
+                ctx.Entries.Add(new PatchOutcomeEntry(mod.ModId, patchFile, idx, patch.Op, "", patch.Path, PatchOutcomeStatus.OperationError, "Missing target 'file' property."));
+            }
+            return;
+        }
+
+        var targets = ResolveTargetAssets(patch.File, ctx);
+        if (targets.Count == 0)
+        {
+            if (mod.IsTarget)
+            {
+                ctx.Entries.Add(new PatchOutcomeEntry(mod.ModId, patchFile, idx, patch.Op, patch.File, patch.Path, PatchOutcomeStatus.TargetFileNotFound, $"No target assets matched '{patch.File}'."));
+            }
+            return;
+        }
+
+        foreach (var targetAsset in targets)
+        {
+            ApplyPatchToTarget(mod, patchFile, idx, patch, targetAsset, ctx);
+        }
+    }
+
+    private static bool TryEvaluatePreconditions(LoadedMod mod, string patchFile, int idx, ref VsJsonPatch patch, SimulationContext ctx)
+    {
+        if (!patch.Enabled)
+        {
+            AddTargetEntry(mod, ctx.Entries, new PatchOutcomeEntry(mod.ModId, patchFile, idx, patch.Op, patch.File ?? "", patch.Path, PatchOutcomeStatus.SkippedDisabled, "Patch has enabled=false."));
+            return false;
+        }
+
+        if (!IsPatchSideMatch(patch.Side, ctx.NormalizedSide))
+        {
+            AddTargetEntry(mod, ctx.Entries, new PatchOutcomeEntry(mod.ModId, patchFile, idx, patch.Op, patch.File ?? "", patch.Path, PatchOutcomeStatus.SkippedSide, $"Patch side '{patch.Side}' skipped under simulated side '{ctx.NormalizedSide}'."));
+            return false;
+        }
+
+        if (!TryEvaluateCondition(mod, patchFile, idx, ref patch, ctx))
+        {
+            return false;
+        }
+
+        var unmet = GetUnmetDependencies(patch.DependsOn, ctx.ActiveModIds);
+        if (unmet.Count > 0)
+        {
+            AddTargetEntry(mod, ctx.Entries, new PatchOutcomeEntry(mod.ModId, patchFile, idx, patch.Op, patch.File ?? "", patch.Path, PatchOutcomeStatus.SkippedDependsOn, $"Unmet dependsOn: {string.Join(", ", unmet)}."));
+            return false;
+        }
+
+        return true;
+    }
+
+    private static void AddTargetEntry(LoadedMod mod, List<PatchOutcomeEntry> entries, PatchOutcomeEntry entry)
+    {
+        if (mod.IsTarget) entries.Add(entry);
+    }
+
+    private static bool IsPatchSideMatch(string? patchSide, string normalizedSide) =>
+        string.IsNullOrWhiteSpace(patchSide) ||
+        patchSide.Equals("Universal", StringComparison.OrdinalIgnoreCase) ||
+        normalizedSide.Equals("Universal", StringComparison.OrdinalIgnoreCase) ||
+        patchSide.Equals(normalizedSide, StringComparison.OrdinalIgnoreCase);
+
+    private static bool TryEvaluateCondition(LoadedMod mod, string patchFile, int idx, ref VsJsonPatch patch, SimulationContext ctx)
+    {
+        if (patch.Condition is null) return true;
+        if (!ctx.WorldConfig.TryGetValue(patch.Condition.When, out var wcVal))
+        {
+            AddTargetEntry(mod, ctx.Entries, new PatchOutcomeEntry(mod.ModId, patchFile, idx, patch.Op, patch.File ?? "", patch.Path, PatchOutcomeStatus.SkippedCondition, $"Unmet condition: worldConfig key '{patch.Condition.When}' not provided; pass worldConfigJson to test."));
+            return false;
+        }
+
+        if (patch.Condition.UseValue)
+        {
+            patch = patch with { Value = wcVal.DeepClone() };
+            return true;
+        }
+
+        var actualStr = wcVal.Type == JTokenType.Boolean ? (wcVal.Value<bool>() ? "true" : "false") : wcVal.ToString();
+        if (string.Equals(patch.Condition.IsValue ?? "", actualStr, StringComparison.OrdinalIgnoreCase)) return true;
+
+        AddTargetEntry(mod, ctx.Entries, new PatchOutcomeEntry(mod.ModId, patchFile, idx, patch.Op, patch.File ?? "", patch.Path, PatchOutcomeStatus.SkippedCondition, $"Unmet condition: '{patch.Condition.When}' is '{actualStr}', expected '{patch.Condition.IsValue}'."));
+        return false;
+    }
+
+    private static List<string> GetUnmetDependencies(IReadOnlyList<VsPatchDependency>? dependsOn, HashSet<string> activeModIds)
+    {
+        var unmet = new List<string>();
+        if (dependsOn is not { Count: > 0 }) return unmet;
+
+        foreach (var dep in dependsOn)
+        {
+            var present = activeModIds.Contains(dep.ModId);
+            if (!(present ^ dep.Invert))
+            {
+                unmet.Add((dep.Invert ? "!" : "") + dep.ModId);
+            }
+        }
+        return unmet;
+    }
+
+    private bool TryLoadAssetDoc(string assetKey, SimulationContext ctx, out JToken? token, out string? parseError)
+    {
+        parseError = null;
+        if (ctx.LiveDocs.TryGetValue(assetKey, out token)) return true;
+
+        string raw;
+        if (ctx.OverlayJsonAssets.TryGetValue(assetKey, out var modRaw))
+        {
+            raw = modRaw;
+        }
+        else
+        {
             try
             {
-                token = RelaxedJsonParser.Parse(raw);
-                liveDocs[assetKey] = token;
-                beforeSnapshots[assetKey] = token.ToString(Formatting.Indented);
-                return true;
+                raw = _assetIndex.ReadAsset(ctx.Profile, assetKey, sourceModId: "vanilla", startLine: 1, endLine: int.MaxValue).Content;
             }
-            catch (Exception ex)
+            catch (FileNotFoundException)
             {
-                parseError = ex.Message;
                 token = null;
                 return false;
             }
         }
 
-        IReadOnlyList<string> ResolveTargetAssets(string fileSpec)
+        try
         {
-            var trimmed = fileSpec.Trim().Replace('\\', '/');
-            var hasDomain = trimmed.Contains(':');
-            var domain = hasDomain ? trimmed[..trimmed.IndexOf(':')].ToLowerInvariant() : "game";
-            var pathPart = (hasDomain ? trimmed[(trimmed.IndexOf(':') + 1)..] : trimmed).TrimStart('/');
+            token = RelaxedJsonParser.Parse(raw);
+            ctx.LiveDocs[assetKey] = token;
+            ctx.BeforeSnapshots[assetKey] = token.ToString(Formatting.Indented);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            parseError = ex.Message;
+            token = null;
+            return false;
+        }
+    }
 
-            if (pathPart.EndsWith('*'))
+    private IReadOnlyList<string> ResolveTargetAssets(string fileSpec, SimulationContext ctx)
+    {
+        var trimmed = fileSpec.Trim().Replace('\\', '/');
+        var hasDomain = trimmed.Contains(':');
+        var domain = hasDomain ? trimmed[..trimmed.IndexOf(':')].ToLowerInvariant() : "game";
+        var pathPart = (hasDomain ? trimmed[(trimmed.IndexOf(':') + 1)..] : trimmed).TrimStart('/');
+
+        if (pathPart.EndsWith('*'))
+        {
+            var prefix = pathPart.TrimEnd('*');
+            var matches = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var k in ctx.OverlayJsonAssets.Keys)
             {
-                var prefix = pathPart.TrimEnd('*');
-                var matches = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-                foreach (var k in overlayJsonAssets.Keys)
+                if (k.StartsWith($"{domain}:{prefix}", StringComparison.OrdinalIgnoreCase) &&
+                    k.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
                 {
-                    if (k.StartsWith($"{domain}:{prefix}", StringComparison.OrdinalIgnoreCase) &&
-                        k.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
-                    {
-                        matches.Add(k);
-                    }
+                    matches.Add(k);
                 }
-
-                foreach (var fullAssetPath in _assetIndex.ListJsonAssetPathsByPrefix(profile, domain, prefix, sourceModId: "vanilla"))
-                {
-                    matches.Add(fullAssetPath);
-                }
-
-                return matches.OrderBy(m => m, StringComparer.OrdinalIgnoreCase).ToList();
             }
 
-            if (!pathPart.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+            foreach (var fullAssetPath in _assetIndex.ListJsonAssetPathsByPrefix(ctx.Profile, domain, prefix, sourceModId: "vanilla"))
             {
-                pathPart += ".json";
+                matches.Add(fullAssetPath);
             }
 
-            return [$"{domain}:{pathPart}"];
+            return matches.OrderBy(m => m, StringComparer.OrdinalIgnoreCase).ToList();
         }
 
-        foreach (var mod in orderedMods)
+        if (!pathPart.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
         {
-            var allPatchFiles = new List<(string PatchFile, string Content)>(mod.PatchFiles);
-            if (compatPatchesByMod.TryGetValue(mod.ModId, out var compatPatches))
-            {
-                allPatchFiles.AddRange(compatPatches);
-            }
-
-            foreach (var (patchFile, rawContent) in allPatchFiles)
-            {
-                JToken parsed;
-                try
-                {
-                    parsed = RelaxedJsonParser.Parse(rawContent);
-                }
-                catch (Exception ex)
-                {
-                    if (mod.IsTarget)
-                    {
-                        entries.Add(new PatchOutcomeEntry(mod.ModId, patchFile, -1, "parse", "", "", PatchOutcomeStatus.OperationError, $"Invalid JSON in patch file: {ex.Message}"));
-                    }
-                    continue;
-                }
-
-                if (parsed is not JArray patchArray)
-                {
-                    if (mod.IsTarget)
-                    {
-                        entries.Add(new PatchOutcomeEntry(mod.ModId, patchFile, -1, "parse", "", "", PatchOutcomeStatus.OperationError, $"Patch file root must be a JSON array '[ {{ ... }} ]', got {parsed.Type}."));
-                    }
-                    continue;
-                }
-
-                for (int idx = 0; idx < patchArray.Count; idx++)
-                {
-                    if (patchArray[idx] is not JObject patchObj)
-                    {
-                        if (mod.IsTarget)
-                        {
-                            entries.Add(new PatchOutcomeEntry(mod.ModId, patchFile, idx, "", "", "", PatchOutcomeStatus.OperationError, $"Patch entry {idx} is not a JSON object."));
-                        }
-                        continue;
-                    }
-
-                    var patch = ParsePatchObject(patchObj);
-                    if (!string.IsNullOrWhiteSpace(targetFilter) &&
-                        !MatchesTargetFilter(patch.File, targetFilter))
-                    {
-                        continue;
-                    }
-
-                    if (!patch.Enabled)
-                    {
-                        if (mod.IsTarget)
-                        {
-                            entries.Add(new PatchOutcomeEntry(mod.ModId, patchFile, idx, patch.Op, patch.File ?? "", patch.Path, PatchOutcomeStatus.SkippedDisabled, "Patch has enabled=false."));
-                        }
-                        continue;
-                    }
-
-                    if (!string.IsNullOrWhiteSpace(patch.Side) &&
-                        !patch.Side.Equals("Universal", StringComparison.OrdinalIgnoreCase) &&
-                        !normalizedSide.Equals("Universal", StringComparison.OrdinalIgnoreCase) &&
-                        !patch.Side.Equals(normalizedSide, StringComparison.OrdinalIgnoreCase))
-                    {
-                        if (mod.IsTarget)
-                        {
-                            entries.Add(new PatchOutcomeEntry(mod.ModId, patchFile, idx, patch.Op, patch.File ?? "", patch.Path, PatchOutcomeStatus.SkippedSide, $"Patch side '{patch.Side}' skipped under simulated side '{normalizedSide}'."));
-                        }
-                        continue;
-                    }
-
-                    if (patch.Condition is not null)
-                    {
-                        if (!worldConfig.TryGetValue(patch.Condition.When, out var wcVal))
-                        {
-                            if (mod.IsTarget)
-                            {
-                                entries.Add(new PatchOutcomeEntry(mod.ModId, patchFile, idx, patch.Op, patch.File ?? "", patch.Path, PatchOutcomeStatus.SkippedCondition, $"Unmet condition: worldConfig key '{patch.Condition.When}' not provided; pass worldConfigJson to test."));
-                            }
-                            continue;
-                        }
-
-                        if (patch.Condition.UseValue)
-                        {
-                            patch = patch with { Value = wcVal.DeepClone() };
-                        }
-                        else
-                        {
-                            var actualStr = wcVal.Type == JTokenType.Boolean
-                                ? (wcVal.Value<bool>() ? "true" : "false")
-                                : wcVal.ToString();
-                            if (!string.Equals(patch.Condition.IsValue ?? "", actualStr, StringComparison.OrdinalIgnoreCase))
-                            {
-                                if (mod.IsTarget)
-                                {
-                                    entries.Add(new PatchOutcomeEntry(mod.ModId, patchFile, idx, patch.Op, patch.File ?? "", patch.Path, PatchOutcomeStatus.SkippedCondition, $"Unmet condition: '{patch.Condition.When}' is '{actualStr}', expected '{patch.Condition.IsValue}'."));
-                                }
-                                continue;
-                            }
-                        }
-                    }
-
-                    if (patch.DependsOn is { Count: > 0 })
-                    {
-                        var unmet = new List<string>();
-                        foreach (var dep in patch.DependsOn)
-                        {
-                            var present = activeModIds.Contains(dep.ModId);
-                            if (!(present ^ dep.Invert))
-                            {
-                                unmet.Add((dep.Invert ? "!" : "") + dep.ModId);
-                            }
-                        }
-
-                        if (unmet.Count > 0)
-                        {
-                            if (mod.IsTarget)
-                            {
-                                entries.Add(new PatchOutcomeEntry(mod.ModId, patchFile, idx, patch.Op, patch.File ?? "", patch.Path, PatchOutcomeStatus.SkippedDependsOn, $"Unmet dependsOn: {string.Join(", ", unmet)}."));
-                            }
-                            continue;
-                        }
-                    }
-
-                    if (string.IsNullOrWhiteSpace(patch.File))
-                    {
-                        if (mod.IsTarget)
-                        {
-                            entries.Add(new PatchOutcomeEntry(mod.ModId, patchFile, idx, patch.Op, "", patch.Path, PatchOutcomeStatus.OperationError, "Missing target 'file' property."));
-                        }
-                        continue;
-                    }
-
-                    var targets = ResolveTargetAssets(patch.File);
-                    if (targets.Count == 0)
-                    {
-                        if (mod.IsTarget)
-                        {
-                            entries.Add(new PatchOutcomeEntry(mod.ModId, patchFile, idx, patch.Op, patch.File, patch.Path, PatchOutcomeStatus.TargetFileNotFound, $"No target assets matched '{patch.File}'."));
-                        }
-                        continue;
-                    }
-
-                    foreach (var targetAsset in targets)
-                    {
-                        if (!string.IsNullOrWhiteSpace(targetFilter) &&
-                            !targetAsset.Contains(targetFilter, StringComparison.OrdinalIgnoreCase))
-                        {
-                            continue;
-                        }
-
-                        if (!TryLoadAssetDoc(targetAsset, out var doc, out var parseErr) || doc is null)
-                        {
-                            if (mod.IsTarget)
-                            {
-                                var status = parseErr is null ? PatchOutcomeStatus.TargetFileNotFound : PatchOutcomeStatus.OperationError;
-                                var msg = parseErr is null
-                                    ? $"Target asset '{targetAsset}' not found in vanilla or loaded mod assets."
-                                    : $"Failed to parse target asset '{targetAsset}': {parseErr}";
-                                entries.Add(new PatchOutcomeEntry(mod.ModId, patchFile, idx, patch.Op, targetAsset, patch.Path, status, msg));
-                            }
-                            continue;
-                        }
-
-                        try
-                        {
-                            TavisJsonPatchEngine.Apply(doc, patch);
-                            if (!modifiedByMods.TryGetValue(targetAsset, out var modList))
-                            {
-                                modList = new List<string>();
-                                modifiedByMods[targetAsset] = modList;
-                            }
-                            if (!modList.Contains(mod.ModId, StringComparer.OrdinalIgnoreCase))
-                            {
-                                modList.Add(mod.ModId);
-                            }
-
-                            if (mod.IsTarget)
-                            {
-                                entries.Add(new PatchOutcomeEntry(mod.ModId, patchFile, idx, patch.Op, targetAsset, patch.Path, PatchOutcomeStatus.Applied, "OK"));
-                            }
-                        }
-                        catch (PatchPathNotFoundException ex)
-                        {
-                            if (mod.IsTarget)
-                            {
-                                var note = BuildEarlierModNote(targetAsset, mod.ModId, modifiedByMods);
-                                entries.Add(new PatchOutcomeEntry(mod.ModId, patchFile, idx, patch.Op, targetAsset, patch.Path, PatchOutcomeStatus.InvalidPointerPath, ex.Message + note));
-                            }
-                        }
-                        catch (Exception ex)
-                        {
-                            if (mod.IsTarget)
-                            {
-                                var note = BuildEarlierModNote(targetAsset, mod.ModId, modifiedByMods);
-                                entries.Add(new PatchOutcomeEntry(mod.ModId, patchFile, idx, patch.Op, targetAsset, patch.Path, PatchOutcomeStatus.OperationError, ex.Message + note));
-                            }
-                        }
-                    }
-                }
-            }
+            pathPart += ".json";
         }
 
-        // 5. Build before/after diffs for assets touched by target mod
+        return [$"{domain}:{pathPart}"];
+    }
+
+    private void ApplyPatchToTarget(LoadedMod mod, string patchFile, int idx, VsJsonPatch patch, string targetAsset, SimulationContext ctx)
+    {
+        if (!string.IsNullOrWhiteSpace(ctx.TargetFilter) &&
+            !targetAsset.Contains(ctx.TargetFilter, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        if (!TryLoadAssetDoc(targetAsset, ctx, out var doc, out var parseErr) || doc is null)
+        {
+            var status = parseErr is null ? PatchOutcomeStatus.TargetFileNotFound : PatchOutcomeStatus.OperationError;
+            var msg = parseErr is null
+                ? $"Target asset '{targetAsset}' not found in vanilla or loaded mod assets."
+                : $"Failed to parse target asset '{targetAsset}': {parseErr}";
+            AddTargetEntry(mod, ctx.Entries, new PatchOutcomeEntry(mod.ModId, patchFile, idx, patch.Op, targetAsset, patch.Path, status, msg));
+            return;
+        }
+
+        try
+        {
+            TavisJsonPatchEngine.Apply(doc, patch);
+            RecordModifiedAsset(ctx.ModifiedByMods, targetAsset, mod.ModId);
+            AddTargetEntry(mod, ctx.Entries, new PatchOutcomeEntry(mod.ModId, patchFile, idx, patch.Op, targetAsset, patch.Path, PatchOutcomeStatus.Applied, "OK"));
+        }
+        catch (PatchPathNotFoundException ex)
+        {
+            AddTargetEntry(mod, ctx.Entries, new PatchOutcomeEntry(mod.ModId, patchFile, idx, patch.Op, targetAsset, patch.Path, PatchOutcomeStatus.InvalidPointerPath, ex.Message + BuildEarlierModNote(targetAsset, mod.ModId, ctx.ModifiedByMods)));
+        }
+        catch (Exception ex)
+        {
+            AddTargetEntry(mod, ctx.Entries, new PatchOutcomeEntry(mod.ModId, patchFile, idx, patch.Op, targetAsset, patch.Path, PatchOutcomeStatus.OperationError, ex.Message + BuildEarlierModNote(targetAsset, mod.ModId, ctx.ModifiedByMods)));
+        }
+    }
+
+    private static void RecordModifiedAsset(Dictionary<string, List<string>> modifiedByMods, string targetAsset, string modId)
+    {
+        if (!modifiedByMods.TryGetValue(targetAsset, out var modList))
+        {
+            modList = new List<string>();
+            modifiedByMods[targetAsset] = modList;
+        }
+        if (!modList.Contains(modId, StringComparer.OrdinalIgnoreCase))
+        {
+            modList.Add(modId);
+        }
+    }
+
+    private static List<ModifiedAssetDiff> BuildModifiedAssetDiffs(string targetModId, SimulationContext ctx)
+    {
         var diffs = new List<ModifiedAssetDiff>();
-        foreach (var (assetKey, modsList) in modifiedByMods.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase))
+        foreach (var (assetKey, modsList) in ctx.ModifiedByMods.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase))
         {
-            if (!modsList.Contains(targetMod.ModId, StringComparer.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            var before = beforeSnapshots[assetKey];
-            var after = liveDocs[assetKey].ToString(Formatting.Indented);
+            if (!modsList.Contains(targetModId, StringComparer.OrdinalIgnoreCase)) continue;
+            var before = ctx.BeforeSnapshots[assetKey];
+            var after = ctx.LiveDocs[assetKey].ToString(Formatting.Indented);
             diffs.Add(new ModifiedAssetDiff(assetKey, modsList, before, after, ComputeCompactDiff(assetKey, before, after)));
         }
-
-        return new PatchSimulationReport(
-            fullTargetPath,
-            targetMod.ModId,
-            profile.VersionId,
-            normalizedSide,
-            loadOrderIds,
-            entries,
-            diffs);
+        return diffs;
     }
 
     private static string BuildEarlierModNote(string targetAsset, string currentModId, Dictionary<string, List<string>> modifiedByMods)
@@ -566,45 +610,11 @@ public sealed class JsonPatchSimulatorService
 
         if (File.Exists(fullPath) && fullPath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
         {
-            using var zip = ZipFile.OpenRead(fullPath);
-            foreach (var entry in zip.Entries)
-            {
-                if (string.IsNullOrEmpty(entry.Name)) continue;
-                var norm = entry.FullName.Replace('\\', '/').TrimStart('/');
-                if (norm.Equals("modinfo.json", StringComparison.OrdinalIgnoreCase))
-                {
-                    using var sr = new StreamReader(entry.Open(), Encoding.UTF8, true);
-                    modInfoRaw = sr.ReadToEnd();
-                    continue;
-                }
-
-                if (!norm.EndsWith(".json", StringComparison.OrdinalIgnoreCase) ||
-                    !norm.StartsWith("assets/", StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-
-                using var reader = new StreamReader(entry.Open(), Encoding.UTF8, true);
-                ClassifyAsset(norm, reader.ReadToEnd(), regular, compat, patches);
-            }
+            modInfoRaw = LoadZipModEntries(fullPath, regular, compat, patches);
         }
         else if (Directory.Exists(fullPath))
         {
-            var miPath = Path.Combine(fullPath, "modinfo.json");
-            if (File.Exists(miPath))
-            {
-                modInfoRaw = File.ReadAllText(miPath, Encoding.UTF8);
-            }
-
-            var assetsDir = Path.Combine(fullPath, "assets");
-            if (Directory.Exists(assetsDir))
-            {
-                foreach (var file in EnumerateJsonFiles(assetsDir))
-                {
-                    var rel = "assets/" + Path.GetRelativePath(assetsDir, file).Replace('\\', '/');
-                    ClassifyAsset(rel, File.ReadAllText(file, Encoding.UTF8), regular, compat, patches);
-                }
-            }
+            modInfoRaw = LoadDirectoryModEntries(fullPath, regular, compat, patches);
         }
 
         var fallbackId = Directory.Exists(fullPath)
@@ -613,6 +623,57 @@ public sealed class JsonPatchSimulatorService
         var (modId, modSide, deps) = ParseModInfoMeta(modInfoRaw, fallbackId);
         patches.Sort((a, b) => StringComparer.OrdinalIgnoreCase.Compare(a.PatchFile, b.PatchFile));
         return new LoadedMod(modId, modSide, isTarget, deps, regular, compat, patches);
+    }
+
+    private static string? LoadZipModEntries(
+        string fullPath,
+        Dictionary<string, string> regular,
+        List<(string OtherModId, string RelPath, string Content)> compat,
+        List<(string PatchFile, string Content)> patches)
+    {
+        string? modInfoRaw = null;
+        using var zip = ZipFile.OpenRead(fullPath);
+        foreach (var entry in zip.Entries)
+        {
+            if (string.IsNullOrEmpty(entry.Name)) continue;
+            var norm = entry.FullName.Replace('\\', '/').TrimStart('/');
+            if (norm.Equals("modinfo.json", StringComparison.OrdinalIgnoreCase))
+            {
+                using var sr = new StreamReader(entry.Open(), Encoding.UTF8, true);
+                modInfoRaw = sr.ReadToEnd();
+                continue;
+            }
+
+            if (!norm.EndsWith(".json", StringComparison.OrdinalIgnoreCase) ||
+                !norm.StartsWith("assets/", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            using var reader = new StreamReader(entry.Open(), Encoding.UTF8, true);
+            ClassifyAsset(norm, reader.ReadToEnd(), regular, compat, patches);
+        }
+        return modInfoRaw;
+    }
+
+    private static string? LoadDirectoryModEntries(
+        string fullPath,
+        Dictionary<string, string> regular,
+        List<(string OtherModId, string RelPath, string Content)> compat,
+        List<(string PatchFile, string Content)> patches)
+    {
+        var miPath = Path.Combine(fullPath, "modinfo.json");
+        var modInfoRaw = File.Exists(miPath) ? File.ReadAllText(miPath, Encoding.UTF8) : null;
+
+        var assetsDir = Path.Combine(fullPath, "assets");
+        if (!Directory.Exists(assetsDir)) return modInfoRaw;
+
+        foreach (var file in EnumerateJsonFiles(assetsDir))
+        {
+            var rel = "assets/" + Path.GetRelativePath(assetsDir, file).Replace('\\', '/');
+            ClassifyAsset(rel, File.ReadAllText(file, Encoding.UTF8), regular, compat, patches);
+        }
+        return modInfoRaw;
     }
 
     private static IEnumerable<string> EnumerateJsonFiles(string dir)
@@ -805,7 +866,30 @@ public sealed class JsonPatchSimulatorService
         sb.AppendLine($"--- {assetPath} (before)");
         sb.AppendLine($"+++ {assetPath} (after)");
 
-        // Trim unchanged prefix and suffix before computing LCS on the middle slice
+        var (prefix, suffix) = TrimCommonEdges(bLines, aLines);
+        int bMidLen = bLines.Length - prefix - suffix;
+        int aMidLen = aLines.Length - prefix - suffix;
+        const int maxDiffLines = 120;
+
+        if (bMidLen == 0 && aMidLen == 0)
+        {
+            return sb.ToString().TrimEnd();
+        }
+
+        if ((long)bMidLen * aMidLen > 1_000_000)
+        {
+            AppendFallbackDiff(sb, bLines, aLines, prefix, bMidLen, aMidLen, maxDiffLines);
+            return sb.ToString().TrimEnd();
+        }
+
+        var lcs = ComputeLcsTable(bLines, aLines, prefix, bMidLen, aMidLen);
+        var ops = BuildDiffOps(bLines, aLines, lcs, prefix, suffix, bMidLen, aMidLen);
+        AppendUnifiedHunks(sb, ops, context: 2, maxDiffLines);
+        return sb.ToString().TrimEnd();
+    }
+
+    private static (int Prefix, int Suffix) TrimCommonEdges(string[] bLines, string[] aLines)
+    {
         int prefix = 0;
         int minLen = Math.Min(bLines.Length, aLines.Length);
         while (prefix < minLen && string.Equals(bLines[prefix], aLines[prefix], StringComparison.Ordinal))
@@ -820,57 +904,61 @@ public sealed class JsonPatchSimulatorService
             suffix++;
         }
 
-        int bMidLen = bLines.Length - prefix - suffix;
-        int aMidLen = aLines.Length - prefix - suffix;
-        const int maxDiffLines = 120;
+        return (prefix, suffix);
+    }
 
-        if (bMidLen == 0 && aMidLen == 0)
+    private static void AppendFallbackDiff(
+        StringBuilder sb,
+        string[] bLines,
+        string[] aLines,
+        int prefix,
+        int bMidLen,
+        int aMidLen,
+        int maxDiffLines)
+    {
+        int emitted = 0;
+        int max = Math.Max(bMidLen, aMidLen);
+        for (int i = 0; i < max; i++)
         {
-            return sb.ToString().TrimEnd();
-        }
-
-        if ((long)bMidLen * aMidLen > 1_000_000)
-        {
-            int emittedFallback = 0;
-            int max = Math.Max(bMidLen, aMidLen);
-            for (int i = 0; i < max; i++)
+            var b = i < bMidLen ? bLines[prefix + i] : null;
+            var a = i < aMidLen ? aLines[prefix + i] : null;
+            if (string.Equals(b, a, StringComparison.Ordinal)) continue;
+            if (emitted >= maxDiffLines)
             {
-                var b = i < bMidLen ? bLines[prefix + i] : null;
-                var a = i < aMidLen ? aLines[prefix + i] : null;
-                if (string.Equals(b, a, StringComparison.Ordinal)) continue;
-                if (emittedFallback >= maxDiffLines)
-                {
-                    sb.AppendLine("... (diff truncated)");
-                    break;
-                }
-                if (b is not null) { sb.AppendLine($"- {b}"); emittedFallback++; }
-                if (a is not null) { sb.AppendLine($"+ {a}"); emittedFallback++; }
+                sb.AppendLine("... (diff truncated)");
+                break;
             }
-            return sb.ToString().TrimEnd();
+            if (b is not null) { sb.AppendLine($"- {b}"); emitted++; }
+            if (a is not null) { sb.AppendLine($"+ {a}"); emitted++; }
         }
+    }
 
-        // Standard LCS DP over the changed middle slice
+    private static int[,] ComputeLcsTable(string[] bLines, string[] aLines, int prefix, int bMidLen, int aMidLen)
+    {
         var lcs = new int[bMidLen + 1, aMidLen + 1];
         for (int i = bMidLen - 1; i >= 0; i--)
         {
             for (int j = aMidLen - 1; j >= 0; j--)
             {
-                if (string.Equals(bLines[prefix + i], aLines[prefix + j], StringComparison.Ordinal))
-                {
-                    lcs[i, j] = lcs[i + 1, j + 1] + 1;
-                }
-                else
-                {
-                    lcs[i, j] = Math.Max(lcs[i + 1, j], lcs[i, j + 1]);
-                }
+                lcs[i, j] = string.Equals(bLines[prefix + i], aLines[prefix + j], StringComparison.Ordinal)
+                    ? lcs[i + 1, j + 1] + 1
+                    : Math.Max(lcs[i + 1, j], lcs[i, j + 1]);
             }
         }
+        return lcs;
+    }
 
+    private static List<(char Kind, string Line, int OldLine, int NewLine)> BuildDiffOps(
+        string[] bLines,
+        string[] aLines,
+        int[,] lcs,
+        int prefix,
+        int suffix,
+        int bMidLen,
+        int aMidLen)
+    {
         var ops = new List<(char Kind, string Line, int OldLine, int NewLine)>(bLines.Length + aLines.Length);
-        for (int p = 0; p < prefix; p++)
-        {
-            ops.Add((' ', bLines[p], p + 1, p + 1));
-        }
+        for (int p = 0; p < prefix; p++) ops.Add((' ', bLines[p], p + 1, p + 1));
 
         int bi = 0, ai = 0;
         while (bi < bMidLen && ai < aMidLen)
@@ -892,16 +980,8 @@ public sealed class JsonPatchSimulatorService
                 ai++;
             }
         }
-        while (bi < bMidLen)
-        {
-            ops.Add(('-', bLines[prefix + bi], prefix + bi + 1, prefix + ai + 1));
-            bi++;
-        }
-        while (ai < aMidLen)
-        {
-            ops.Add(('+', aLines[prefix + ai], prefix + bi + 1, prefix + ai + 1));
-            ai++;
-        }
+        while (bi < bMidLen) { ops.Add(('-', bLines[prefix + bi], prefix + bi + 1, prefix + ai + 1)); bi++; }
+        while (ai < aMidLen) { ops.Add(('+', aLines[prefix + ai], prefix + bi + 1, prefix + ai + 1)); ai++; }
 
         for (int s = 0; s < suffix; s++)
         {
@@ -910,54 +990,23 @@ public sealed class JsonPatchSimulatorService
             ops.Add((' ', bLines[bIdx], bIdx + 1, aIdx + 1));
         }
 
-        // Group changed operations into unified diff hunks with 2 lines of context
-        const int context = 2;
+        return ops;
+    }
+
+    private static void AppendUnifiedHunks(
+        StringBuilder sb,
+        List<(char Kind, string Line, int OldLine, int NewLine)> ops,
+        int context,
+        int maxDiffLines)
+    {
         int emitted = 0;
         int idx = 0;
         while (idx < ops.Count)
         {
-            if (ops[idx].Kind == ' ')
-            {
-                idx++;
-                continue;
-            }
+            if (ops[idx].Kind == ' ') { idx++; continue; }
 
             int hunkStart = Math.Max(0, idx - context);
-            int hunkEnd = idx;
-            while (hunkEnd < ops.Count)
-            {
-                if (ops[hunkEnd].Kind != ' ')
-                {
-                    hunkEnd++;
-                    continue;
-                }
-
-                int nextChange = hunkEnd;
-                while (nextChange < ops.Count && ops[nextChange].Kind == ' ' && nextChange - hunkEnd <= context * 2)
-                {
-                    nextChange++;
-                }
-
-                if (nextChange < ops.Count && ops[nextChange].Kind != ' ')
-                {
-                    hunkEnd = nextChange + 1;
-                }
-                else
-                {
-                    hunkEnd = Math.Min(ops.Count, hunkEnd + context);
-                    break;
-                }
-            }
-
-            int oldStart = ops[hunkStart].OldLine;
-            int newStart = ops[hunkStart].NewLine;
-            int oldCount = 0;
-            int newCount = 0;
-            for (int k = hunkStart; k < hunkEnd; k++)
-            {
-                if (ops[k].Kind is ' ' or '-') oldCount++;
-                if (ops[k].Kind is ' ' or '+') newCount++;
-            }
+            int hunkEnd = FindHunkEnd(ops, idx, context);
 
             if (emitted >= maxDiffLines)
             {
@@ -965,26 +1014,70 @@ public sealed class JsonPatchSimulatorService
                 break;
             }
 
-            sb.AppendLine($"@@ -{oldStart},{oldCount} +{newStart},{newCount} @@");
-            emitted++;
-
-            for (int k = hunkStart; k < hunkEnd; k++)
-            {
-                if (emitted >= maxDiffLines)
-                {
-                    sb.AppendLine("... (diff truncated)");
-                    return sb.ToString().TrimEnd();
-                }
-
-                var prefixChar = ops[k].Kind == ' ' ? "  " : $"{ops[k].Kind} ";
-                sb.AppendLine(prefixChar + ops[k].Line);
-                emitted++;
-            }
-
+            if (!EmitSingleHunk(sb, ops, hunkStart, hunkEnd, maxDiffLines, ref emitted)) return;
             idx = hunkEnd;
         }
+    }
 
-        return sb.ToString().TrimEnd();
+    private static int FindHunkEnd(List<(char Kind, string Line, int OldLine, int NewLine)> ops, int startIdx, int context)
+    {
+        int hunkEnd = startIdx;
+        while (hunkEnd < ops.Count)
+        {
+            if (ops[hunkEnd].Kind != ' ') { hunkEnd++; continue; }
+
+            int nextChange = hunkEnd;
+            while (nextChange < ops.Count && ops[nextChange].Kind == ' ' && nextChange - hunkEnd <= context * 2)
+            {
+                nextChange++;
+            }
+
+            if (nextChange < ops.Count && ops[nextChange].Kind != ' ')
+            {
+                hunkEnd = nextChange + 1;
+            }
+            else
+            {
+                return Math.Min(ops.Count, hunkEnd + context);
+            }
+        }
+        return hunkEnd;
+    }
+
+    private static bool EmitSingleHunk(
+        StringBuilder sb,
+        List<(char Kind, string Line, int OldLine, int NewLine)> ops,
+        int hunkStart,
+        int hunkEnd,
+        int maxDiffLines,
+        ref int emitted)
+    {
+        int oldStart = ops[hunkStart].OldLine;
+        int newStart = ops[hunkStart].NewLine;
+        int oldCount = 0;
+        int newCount = 0;
+        for (int k = hunkStart; k < hunkEnd; k++)
+        {
+            if (ops[k].Kind is ' ' or '-') oldCount++;
+            if (ops[k].Kind is ' ' or '+') newCount++;
+        }
+
+        sb.AppendLine($"@@ -{oldStart},{oldCount} +{newStart},{newCount} @@");
+        emitted++;
+
+        for (int k = hunkStart; k < hunkEnd; k++)
+        {
+            if (emitted >= maxDiffLines)
+            {
+                sb.AppendLine("... (diff truncated)");
+                return false;
+            }
+
+            var prefixChar = ops[k].Kind == ' ' ? "  " : $"{ops[k].Kind} ";
+            sb.AppendLine(prefixChar + ops[k].Line);
+            emitted++;
+        }
+        return true;
     }
 
     private sealed record LoadedMod(
