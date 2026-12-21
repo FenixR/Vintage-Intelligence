@@ -23,7 +23,26 @@ public sealed class JsonPatchSimulatorService
         _assetIndex = assetIndex;
     }
 
+    internal sealed record PatchSimulationRun(
+        PatchSimulationReport Report,
+        IReadOnlyDictionary<string, string> OverlayJsonAssets,
+        IReadOnlyDictionary<string, JToken> LiveDocs,
+        IReadOnlyDictionary<string, List<string>> ModifiedByMods);
+
     public PatchSimulationReport SimulatePatches(
+        string modPath,
+        string? version = null,
+        string side = "Universal",
+        bool includeInstalledModpack = false,
+        IEnumerable<string>? extraModPaths = null,
+        IEnumerable<string>? enabledModIds = null,
+        string? worldConfigJson = null,
+        string? targetFilter = null) =>
+        SimulatePatchesInternal(
+            modPath, version, side, includeInstalledModpack,
+            extraModPaths, enabledModIds, worldConfigJson, targetFilter).Report;
+
+    internal PatchSimulationRun SimulatePatchesInternal(
         string modPath,
         string? version = null,
         string side = "Universal",
@@ -89,7 +108,7 @@ public sealed class JsonPatchSimulatorService
         // 5. Build before/after diffs for assets touched by target mod
         var diffs = BuildModifiedAssetDiffs(targetMod.ModId, ctx);
 
-        return new PatchSimulationReport(
+        var report = new PatchSimulationReport(
             fullTargetPath,
             targetMod.ModId,
             profile.VersionId,
@@ -97,6 +116,8 @@ public sealed class JsonPatchSimulatorService
             loadOrderIds,
             ctx.Entries,
             diffs);
+
+        return new PatchSimulationRun(report, overlayJsonAssets, ctx.LiveDocs, ctx.ModifiedByMods);
     }
 
     private sealed record SimulationContext(

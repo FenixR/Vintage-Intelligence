@@ -13,7 +13,7 @@ Reference sheet for publishing and maintaining `VSModToolkit` on the official **
 | **Short Summary (`< 200` chars)** | `Offline .NET 10 CLI & MCP toolkit for VS 1.22.7/1.23.0: relaxed-JSON/CIL validator, JsonPatch simulator, isolated server/client smoke runner, and version diff.` | `160` chars; fits browse cards cleanly. |
 | **Side** | `Universal` / `N/A` (if optional on External Tool) | Runs externally alongside client/server installs; does not load inside VS. |
 | **Primary Tags / Categories** | `External Tool`, `Utility` (+ `Server` / `Modding` if offered by live form) | Select only tool/utility tags; avoid gameplay, survival, or worldgen tags. |
-| **Supported Game Versions** | `1.22.7`, `1.23.0-pre` (plus `1.21.x` diff baseline) | Update whenever a new VS stable/preview release is verified. |
+| **Supported Game Versions** | `1.21.x`, `1.22.7`, `1.23.0-pre` | Update whenever a new VS stable/preview/legacy release is verified. |
 | **Source Code URL** | `<GITHUB_REPO_URL>` | **Strongly recommended:** public source link avoids closed-binary suspicion on ModDB. |
 | **Issue Tracker URL** | `<GITHUB_REPO_URL>/issues` | Standard GitHub Issues URL. |
 | **Homepage / Docs URL** | `<GITHUB_REPO_URL>#readme` | Points to GitHub `README.md` for full MCP/CLI reference. |
@@ -45,7 +45,7 @@ Reference sheet for publishing and maintaining `VSModToolkit` on the official **
 ## 4. Pre-Publish Checklist
 
 - [ ] `LICENSE` includes Section 4 (`Vintage Story ModDB Hosting Permission` for Anego Studios SIA).
-- [ ] `ModDBDescription.md` is pure English, accurate to current tool count (`12` tools, `4` skills), and free of local drive paths.
-- [ ] `scripts/test.ps1` passes (`102/102`, `0` warnings) and `agy plugin validate "publish/plugin/vsmodtoolkit" --strict --json` exits `0`.
+- [ ] `ModDBDescription.md` is pure English, accurate to current tool count (`13` tools, `4` skills), and free of local drive paths.
+- [ ] `scripts/test.ps1` passes (`113/113`, `0` warnings) and `agy plugin validate "publish/plugin/vsmodtoolkit" --strict --json` exits `0`.
 - [ ] Release archive contains zero game binaries, zero vanilla/mod assets, and zero personal paths/credentials.
 - [ ] Source Code URL (`<GITHUB_REPO_URL>`) is public before publishing on `mods.vintagestory.at`.
