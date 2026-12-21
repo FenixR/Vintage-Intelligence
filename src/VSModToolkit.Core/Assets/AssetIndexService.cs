@@ -253,6 +253,35 @@ public sealed class AssetIndexService
         return new AssetSearchResult(profile.VersionId, total, items, domains, categories, suggestions);
     }
 
+    private static readonly string[] GameDomainAliases = ["game", "survival", "creative"];
+
+    private static IReadOnlyList<string> ExpandDomainAliases(string domain)
+    {
+        var d = domain.Trim().ToLowerInvariant();
+        return d == "game" ? GameDomainAliases : [d];
+    }
+
+    private static IReadOnlyList<string> ExpandAssetPathAliases(string normalizedPath)
+    {
+        if (!normalizedPath.StartsWith("game:", StringComparison.OrdinalIgnoreCase))
+        {
+            return [normalizedPath];
+        }
+        var rel = normalizedPath["game:".Length..];
+        return [$"game:{rel}", $"survival:{rel}", $"creative:{rel}"];
+    }
+
+    private static string AddInParameters(SqliteCommand cmd, string prefix, IReadOnlyList<string> values)
+    {
+        var names = new string[values.Count];
+        for (int i = 0; i < values.Count; i++)
+        {
+            names[i] = $"{prefix}{i}";
+            cmd.Parameters.AddWithValue(names[i], values[i]);
+        }
+        return string.Join(", ", names);
+    }
+
     public IReadOnlyList<string> ListJsonAssetPathsByPrefix(
         VsInstallProfile profile,
         string domain,
@@ -263,28 +292,28 @@ public sealed class AssetIndexService
         using var conn = OpenConnection(dbPath, readOnly: true);
         using var cmd = conn.CreateCommand();
 
+        var domainIn = AddInParameters(cmd, "$d", ExpandDomainAliases(domain));
         var escapedPrefix = EscapeLike(relPathPrefix.TrimStart('/').Replace('\\', '/').ToLowerInvariant()) + "%";
         if (string.IsNullOrWhiteSpace(sourceModId))
         {
-            cmd.CommandText = """
+            cmd.CommandText = $"""
                 SELECT DISTINCT full_asset_path
                 FROM assets
-                WHERE domain = $domain AND extension = '.json' AND lower(rel_path) LIKE $prefix ESCAPE '\'
+                WHERE domain IN ({domainIn}) AND extension = '.json' AND lower(rel_path) LIKE $prefix ESCAPE '\'
                 ORDER BY full_asset_path;
                 """;
         }
         else
         {
-            cmd.CommandText = """
+            cmd.CommandText = $"""
                 SELECT DISTINCT full_asset_path
                 FROM assets
-                WHERE domain = $domain AND extension = '.json' AND lower(source_mod_id) = lower($mod) AND lower(rel_path) LIKE $prefix ESCAPE '\'
+                WHERE domain IN ({domainIn}) AND extension = '.json' AND lower(source_mod_id) = lower($mod) AND lower(rel_path) LIKE $prefix ESCAPE '\'
                 ORDER BY full_asset_path;
                 """;
             cmd.Parameters.AddWithValue("$mod", sourceModId.Trim());
         }
 
-        cmd.Parameters.AddWithValue("$domain", domain.Trim().ToLowerInvariant());
         cmd.Parameters.AddWithValue("$prefix", escapedPrefix);
 
         var results = new List<string>();
@@ -301,16 +330,17 @@ public sealed class AssetIndexService
         var dbPath = EnsureIndexExists(profile, includeModPaths: false);
         using var conn = OpenConnection(dbPath, readOnly: true);
         using var cmd = conn.CreateCommand();
+        var normalized = fullAssetPath.Trim().Replace('\\', '/');
+        var pathIn = AddInParameters(cmd, "$p", ExpandAssetPathAliases(normalized).Select(p => p.ToLowerInvariant()).ToArray());
         if (string.IsNullOrWhiteSpace(sourceModId))
         {
-            cmd.CommandText = "SELECT 1 FROM assets WHERE lower(full_asset_path) = lower($path) LIMIT 1;";
+            cmd.CommandText = $"SELECT 1 FROM assets WHERE lower(full_asset_path) IN ({pathIn}) LIMIT 1;";
         }
         else
         {
-            cmd.CommandText = "SELECT 1 FROM assets WHERE lower(full_asset_path) = lower($path) AND lower(source_mod_id) = lower($mod) LIMIT 1;";
+            cmd.CommandText = $"SELECT 1 FROM assets WHERE lower(full_asset_path) IN ({pathIn}) AND lower(source_mod_id) = lower($mod) LIMIT 1;";
             cmd.Parameters.AddWithValue("$mod", sourceModId.Trim());
         }
-        cmd.Parameters.AddWithValue("$path", fullAssetPath.Trim().Replace('\\', '/'));
         return cmd.ExecuteScalar() is not null;
     }
 
@@ -324,17 +354,17 @@ public sealed class AssetIndexService
         var dbPath = EnsureIndexExists(profile, includeModPaths: false);
         using var conn = OpenConnection(dbPath, readOnly: true);
         using var cmd = conn.CreateCommand();
+        var domainIn = AddInParameters(cmd, "$d", ExpandDomainAliases(domain));
         var escapedPrefix = EscapeLike(relPathPrefix.TrimStart('/').Replace('\\', '/').ToLowerInvariant()) + "%";
         if (string.IsNullOrWhiteSpace(sourceModId))
         {
-            cmd.CommandText = "SELECT 1 FROM assets WHERE domain = $domain AND extension = $ext AND lower(rel_path) LIKE $prefix ESCAPE '\\' LIMIT 1;";
+            cmd.CommandText = $"SELECT 1 FROM assets WHERE domain IN ({domainIn}) AND extension = $ext AND lower(rel_path) LIKE $prefix ESCAPE '\\' LIMIT 1;";
         }
         else
         {
-            cmd.CommandText = "SELECT 1 FROM assets WHERE domain = $domain AND extension = $ext AND lower(source_mod_id) = lower($mod) AND lower(rel_path) LIKE $prefix ESCAPE '\\' LIMIT 1;";
+            cmd.CommandText = $"SELECT 1 FROM assets WHERE domain IN ({domainIn}) AND extension = $ext AND lower(source_mod_id) = lower($mod) AND lower(rel_path) LIKE $prefix ESCAPE '\\' LIMIT 1;";
             cmd.Parameters.AddWithValue("$mod", sourceModId.Trim());
         }
-        cmd.Parameters.AddWithValue("$domain", domain.Trim().ToLowerInvariant());
         cmd.Parameters.AddWithValue("$ext", extension.Trim().ToLowerInvariant());
         cmd.Parameters.AddWithValue("$prefix", escapedPrefix);
         return cmd.ExecuteScalar() is not null;
@@ -411,27 +441,29 @@ public sealed class AssetIndexService
         using var conn = OpenConnection(dbPath, readOnly: true);
 
         using var cmd = conn.CreateCommand();
+        var pathIn = AddInParameters(cmd, "$p", ExpandAssetPathAliases(normalized).Select(p => p.ToLowerInvariant()).ToArray());
         if (!string.IsNullOrWhiteSpace(sourceModId))
         {
-            cmd.CommandText = """
+            cmd.CommandText = $"""
                 SELECT full_asset_path, source_mod_id, origin_type, origin_path, entry_path, extension, size_bytes
                 FROM assets
-                WHERE lower(full_asset_path) = lower($path) AND lower(source_mod_id) = lower($mod)
+                WHERE lower(full_asset_path) IN ({pathIn}) AND lower(source_mod_id) = lower($mod)
+                ORDER BY CASE WHEN domain = 'game' THEN 0 WHEN domain = 'survival' THEN 1 ELSE 2 END
                 LIMIT 1;
                 """;
             cmd.Parameters.AddWithValue("$mod", sourceModId.Trim());
         }
         else
         {
-            cmd.CommandText = """
+            cmd.CommandText = $"""
                 SELECT full_asset_path, source_mod_id, origin_type, origin_path, entry_path, extension, size_bytes
                 FROM assets
-                WHERE lower(full_asset_path) = lower($path)
-                ORDER BY CASE WHEN source_mod_id = 'vanilla' THEN 0 ELSE 1 END
+                WHERE lower(full_asset_path) IN ({pathIn})
+                ORDER BY CASE WHEN source_mod_id = 'vanilla' THEN 0 ELSE 1 END,
+                         CASE WHEN domain = 'game' THEN 0 WHEN domain = 'survival' THEN 1 ELSE 2 END
                 LIMIT 1;
                 """;
         }
-        cmd.Parameters.AddWithValue("$path", normalized);
 
         using var reader = cmd.ExecuteReader();
         if (!reader.Read())

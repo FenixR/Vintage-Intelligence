@@ -201,7 +201,7 @@ public sealed class JsonPatchSimulatorService
             {
                 try
                 {
-                    var read = _assetIndex.ReadAsset(profile, assetKey, sourceModId: "vanilla");
+                    var read = _assetIndex.ReadAsset(profile, assetKey, sourceModId: "vanilla", startLine: 1, endLine: int.MaxValue);
                     raw = read.Content;
                 }
                 catch (FileNotFoundException)
