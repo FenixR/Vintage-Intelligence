@@ -13,12 +13,13 @@ It replaces fragile guesswork and blind log-grepping with engine-accurate inspec
 3. [Prerequisites & Quickstart](#prerequisites--quickstart)
 4. [Scripts Reference (`scripts/`)](#scripts-reference-scripts)
 5. [Cross-Harness Plugin, MCP & CLI Integration](#cross-harness-plugin-mcp--cli-integration)
-6. [Complete 12-Tool Reference](#complete-12-tool-reference)
+6. [Complete 13-Tool Reference](#complete-13-tool-reference)
    - [A. Multi-Version Install Registry](#a-multi-version-install-registry)
    - [B. Relaxed-JSON Assets & C# API Inspection](#b-relaxed-json-assets--c-api-inspection)
    - [C. Scaffolding, Static/1.23 CIL Validation & JsonPatch Simulation](#c-scaffolding-static123-cil-validation--jsonpatch-simulation)
    - [D. Isolated Sandbox Smoke Runner & Multi-Mod Log Attribution](#d-isolated-sandbox-smoke-runner--multi-mod-log-attribution)
    - [E. Cross-Version Diffing & `1.22.7 <-> 1.23.0` Porting Auditor](#e-cross-version-diffing--1227---1230-porting-auditor)
+   - [F. Post-Load Merged Asset & Registry Exporter](#f-post-load-merged-asset--registry-exporter)
 7. [End-to-End Workflows](#end-to-end-workflows)
 8. [4 TDD-Verified Agent Skills (`skills/`)](#4-tdd-verified-agent-skills-skills)
 9. [License & Non-Commercial Release Notice](#license--non-commercial-release-notice)
@@ -47,10 +48,10 @@ The repository (`VSModToolkit.slnx`) is organized into 4 `.NET 10.0` projects pl
 
 | Path | Role |
 | :--- | :--- |
-| `src/VSModToolkit.Core/` | Domain services: multi-version registry, SQLite FTS5 asset & API indexers, `Newtonsoft.Json` relaxed JSON parser, `ICSharpCode.Decompiler`, embedded Tier 1-6 scaffolder, static & 1.23 CIL validator, `Tavis.JsonPatch` load-order simulator, isolated sandbox smoke runner, 6-source log analyzer, `PEReader` version diff & porting auditor, and all 12 `[McpServerTool]` definitions. |
+| `src/VSModToolkit.Core/` | Domain services: multi-version registry, 500 MB storage hygiene pruner, SQLite FTS5 asset & API indexers, `Newtonsoft.Json` relaxed JSON parser, `ICSharpCode.Decompiler`, embedded Tier 1-6 scaffolder, static & 1.23 CIL validator, `Tavis.JsonPatch` load-order simulator, post-load merged asset & runtime registry exporter, isolated sandbox smoke runner, 6-source log analyzer, `PEReader` version diff & porting auditor, and all 13 `[McpServerTool]` definitions. |
 | `src/VSModToolkit.MCP/` | Stdio MCP server (`ModelContextProtocol`). All logs route strictly to `stderr` so `stdout` remains pure JSON-RPC. |
 | `src/VSModToolkit.CLI/` | Reflection-driven CLI (`vsmod`) that automatically mirrors every `[McpServerTool]` in `Core` with exact `camelCase` parameter binding and non-zero exit codes on `"ERROR:"` responses. |
-| `tests/VSModToolkit.Tests/` | `102` `xUnit` + `FsCheck.Xunit` unit, property, packaging, and optional live-install integration tests. |
+| `tests/VSModToolkit.Tests/` | `113` `xUnit` + `FsCheck.Xunit` unit, property, packaging, storage hygiene, export, and optional live-install integration tests. |
 | `templates/` | Embedded `theme`, `content`, and `code` (`.NET 10`, `<Private>false</Private>`) mod scaffolds. |
 | `skills/` | 4 TDD-verified cross-harness `SKILL.md` agent skills (`modding-vintage-story`, `authoring-vs-json-assets`, `building-vs-code-mods`, `porting-and-debugging-vs-mods`). |
 | `plugin.json`, `.claude-plugin/plugin.json`, `mcp_config.json`, `.mcp.json.example`, `assets/logo.svg` | Cross-harness plugin and MCP packaging manifests. |
@@ -67,9 +68,12 @@ Zero game binaries, vanilla assets, or credentials are stored in this repository
     api-<version>.db          # SQLite FTS5 PEReader C# API + XML doc index
   sandbox\
     runs\                     # Per-run isolated headless server data/logs (auto-cleaned)
+    dumper-cache\             # Cached compiled runtime dumper mods per VS version/TFM (rebuildable)
     client-data\              # Persistent isolated client sandbox for GUI smoke runs
       clientsettings.json     # LOCAL ONLY -- contains VS session credentials; NEVER share or commit
 ```
+
+`StorageHygieneService` enforces a **500 MB max cap** across `cache/` and `sandbox/` (evicting oldest `sandbox/runs/*` -> `sandbox/dumper-cache/*` -> unused `cache/*.db`, while protecting `installs.json` and `clientsettings.json`). Post-load merged asset dumps live outside this cap (default `<cwd>/merged-assets/<worldKey>/`) and are wiped/rewritten per run.
 
 ---
 
@@ -82,7 +86,7 @@ Zero game binaries, vanilla assets, or credentials are stored in this repository
 # 1. Verify .NET 10 SDK, build Release, publish MCP/CLI + standalone plugin bundle, and register installs
 .\scripts\setup.ps1 -GamePaths "C:\Games\Vintagestory1.22", "C:\Games\VintagestoryPre1.23"
 
-# 2. List all 12 tools via the reflection-parity CLI
+# 2. List all 13 tools via the reflection-parity CLI
 dotnet .\publish\cli\vsmod.dll list-tools
 
 # 3. Inspect registered installs (or set a default alias)
@@ -90,7 +94,7 @@ dotnet .\publish\cli\vsmod.dll vs_register_install --gamePath "C:\Games\Vintages
 dotnet .\publish\cli\vsmod.dll vs_register_install --gamePath "C:\Games\Vintagestory1.22" --alias stable122 --setAsDefault false
 dotnet .\publish\cli\vsmod.dll vs_list_installs
 
-# 4. Run offline unit & packaging tests (102 tests)
+# 4. Run offline unit & packaging tests (113 tests)
 .\scripts\test.ps1
 
 # 5. Optional: run tests including live game integration tests against a local install
@@ -124,9 +128,9 @@ Run `.\scripts\publish.ps1` first to generate `publish/mcp/`, `publish/cli/`, an
 
 ---
 
-## Complete 12-Tool Reference
+## Complete 13-Tool Reference
 
-All 12 tools share identical `camelCase` parameter names across MCP and `vsmod` CLI.
+All 13 tools share identical `camelCase` parameter names across MCP and `vsmod` CLI.
 
 ### A. Multi-Version Install Registry
 
@@ -281,6 +285,26 @@ dotnet .\publish\cli\vsmod.dll vs_diff_versions --fromVersion stable122 --toVers
 
 # Print built-in 1.22.7 <-> 1.23.0 migration rules offline
 dotnet .\publish\cli\vsmod.dll vs_diff_versions --scope rules
+```
+
+---
+
+### F. Post-Load Merged Asset & Registry Exporter
+
+#### `vs_export_merged_assets`
+Dumps post-load merged assets to `<cwd>/merged-assets/<worldKey>/` (or custom `outputDir`), wiped and rewritten per world and excluded from the 500 MB `cache/`+`sandbox/` cap:
+- **`mode: "server"` / `"client"` (default `"server"`):** Compiles and runs a zero-game-file runtime dumper mod targeting the install's TFM (`net8.0` for `1.21.x`, `net10.0` for `1.22.7`/`1.23.0`) at `ExecuteOrder() = double.MaxValue`. Captures C# `AssetsLoaded`, `AssetsFinalize`, and `StartServerSide` mutations into `assets/` plus `registry/{blocks,items,entities,grid-recipes}.json` and `_manifest.json`.
+- **`mode: "static"`:** Fast offline JSON-patch-only export reusing `vs_simulate_patches`.
+- **Safety guard:** Refuses drive roots, game install paths, `%APPDATA%`/`%LOCALAPPDATA%`, and non-empty directories without `_manifest.json`.
+
+- **Parameters:** `modPath?`, `version?`, `mode?` (`server|client|static`, default `server`), `worldKey?` (default `"default"`), `outputDir?`, `includeUntouchedVanilla?` (`false`), `includeInstalledModpack?` (`false`), `extraModPathsCsv?`, `enabledModIdsCsv?`, `worldConfigJson?`, `timeoutSeconds?` (`180`).
+
+```powershell
+# Runtime server export capturing C# AssetsLoaded/AssetsFinalize/StartServerSide (1.21.6 / 1.22.7 / 1.23.0)
+dotnet .\publish\cli\vsmod.dll vs_export_merged_assets --version v121 --worldKey myworld --includeInstalledModpack true
+
+# Fast offline JSON-patch-only export
+dotnet .\publish\cli\vsmod.dll vs_export_merged_assets --modPath "C:\Mods\MyMod" --version pre123 --mode static --worldKey myworld
 ```
 
 ---
