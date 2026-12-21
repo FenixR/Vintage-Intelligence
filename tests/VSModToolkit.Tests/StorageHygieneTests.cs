@@ -75,8 +75,8 @@ public sealed class StorageHygieneTests : IDisposable
         var activeDb = Path.Combine(_paths.CacheDirectory, "assets_1.23.0.db");
         File.WriteAllBytes(oldDb, new byte[1000]);
         File.WriteAllBytes(activeDb, new byte[500]);
+        File.SetLastWriteTimeUtc(activeDb, DateTime.UtcNow.AddDays(-10));
         File.SetLastWriteTimeUtc(oldDb, DateTime.UtcNow.AddDays(-5));
-        File.SetLastWriteTimeUtc(activeDb, DateTime.UtcNow.AddDays(-1));
 
         var result = _hygiene.PruneIfNeeded(protectedPaths: [activeDb], maxBytesOverride: 600);
 
