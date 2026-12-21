@@ -263,6 +263,34 @@ public sealed class AssetIndexTests : IDisposable
     }
 
     [Fact]
+    public void GameDomain_ResolvesSurvivalAndCreativeAliases_PreferringExactGame()
+    {
+        var (registry, profile) = CreateSyntheticInstall();
+        var creativeDir = Path.Combine(profile.GamePath, "assets", "creative", "blocktypes");
+        Directory.CreateDirectory(creativeDir);
+        File.WriteAllText(Path.Combine(creativeDir, "marker.json"), """{"code":"creative-marker"}""");
+
+        var survivalShared = Path.Combine(profile.GamePath, "assets", "survival", "abilities", "examples");
+        Directory.CreateDirectory(survivalShared);
+        File.WriteAllText(Path.Combine(survivalShared, "cone-ability.json"), """{"code":"survival-shadowed"}""");
+
+        var svc = new AssetIndexService(registry);
+        svc.BuildOrRefreshIndex(profile, includeModPaths: false);
+
+        Assert.True(svc.AssetExists(profile, "game:patches/fallingblocks.json"));
+        Assert.True(svc.AssetExists(profile, "game:blocktypes/marker.json"));
+        Assert.True(svc.AssetExistsByPrefix(profile, "game", "patches/falling", ".json"));
+        Assert.Contains("survival:patches/fallingblocks.json", svc.ListJsonAssetPathsByPrefix(profile, "game", "patches/"));
+
+        var viaSurvival = svc.ReadAsset(profile, "game:patches/fallingblocks.json", sourceModId: "vanilla");
+        Assert.Equal("survival:patches/fallingblocks.json", viaSurvival.FullAssetPath);
+
+        var exactGame = svc.ReadAsset(profile, "game:abilities/examples/cone-ability.json", sourceModId: "vanilla");
+        Assert.Equal("game:abilities/examples/cone-ability.json", exactGame.FullAssetPath);
+        Assert.Contains("example-cone-ability", exactGame.Content);
+    }
+
+    [Fact]
     public void AssetIndexService_LiveInstallFromEnv_WhenPresent_ReadsFallingBlocksFast()
     {
         var livePath = Environment.GetEnvironmentVariable("VINTAGE_STORY");
