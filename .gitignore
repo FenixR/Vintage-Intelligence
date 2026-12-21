@@ -63,6 +63,7 @@ Reports/
 temp/
 logs/
 reports/
+merged-assets/
 .ps_local_history
 researcher/
 .agents/statusline-*.json
