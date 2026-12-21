@@ -186,6 +186,7 @@ public sealed class ApiIndexService
 
             SqliteConnection.ClearAllPools();
             File.Move(tmpDbPath, dbPath, overwrite: true);
+            new StorageHygieneService(_registry.Paths).PruneIfNeeded(protectedPaths: [dbPath]);
             sw.Stop();
             return new ApiIndexStats(profile.VersionId, assembliesIndexed, totalTypes, totalMembers, xmlDocsLoaded, sw.ElapsedMilliseconds, dbPath);
         }

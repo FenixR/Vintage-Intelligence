@@ -1,0 +1,585 @@
+using System.Diagnostics;
+using System.IO.Compression;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
+using VSModToolkit.Core.InstallRegistry;
+using VSModToolkit.Core.Patches;
+using VSModToolkit.Core.Smoke;
+
+namespace VSModToolkit.Core.Export;
+
+public sealed record MergedAssetExportRequest(
+    string? ModPath = null,
+    string? Version = null,
+    string Mode = "server",
+    string WorldKey = "default",
+    string? OutputDir = null,
+    bool IncludeUntouchedVanilla = false,
+    bool IncludeInstalledModpack = false,
+    IReadOnlyList<string>? ExtraModPaths = null,
+    IReadOnlyList<string>? EnabledModIds = null,
+    string? WorldConfigJson = null,
+    int TimeoutSeconds = 180);
+
+public sealed record MergedAssetExportReport(
+    bool IsSuccess,
+    string Mode,
+    string TargetVersion,
+    string WorldKey,
+    string OutputDirectory,
+    int JsonAssetsWritten,
+    int BlocksCount,
+    int ItemsCount,
+    int EntitiesCount,
+    int RecipesCount,
+    bool IncludesRuntimeCSharpMutations,
+    double DurationSeconds,
+    string SummaryMessage);
+
+public sealed class MergedAssetExportService
+{
+    public const string ManifestFileName = "_manifest.json";
+    private const string DumperStatusFileName = "_dumper_status.json";
+
+    private readonly InstallRegistryService _registry;
+    private readonly JsonPatchSimulatorService _simulator;
+    private readonly StorageHygieneService _hygiene;
+
+    public MergedAssetExportService(
+        InstallRegistryService registry,
+        JsonPatchSimulatorService simulator,
+        StorageHygieneService hygiene)
+    {
+        _registry = registry;
+        _simulator = simulator;
+        _hygiene = hygiene;
+    }
+
+    public MergedAssetExportReport ExportMergedAssets(MergedAssetExportRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var sw = Stopwatch.StartNew();
+
+        var mode = (request.Mode ?? "server").Trim().ToLowerInvariant();
+        if (mode is not ("static" or "server" or "client"))
+        {
+            throw new InvalidOperationException($"Invalid export mode '{request.Mode}'. Expected 'server', 'client', or 'static'.");
+        }
+
+        var profile = _registry.ResolveInstall(request.Version);
+        var worldKey = SanitizeWorldKey(request.WorldKey);
+        var outputDir = ResolveAndValidateOutputDirectory(request.OutputDir, worldKey, profile);
+
+        ResetOutputDirectory(outputDir);
+
+        return mode == "static"
+            ? ExportStatic(request, profile, worldKey, outputDir, sw)
+            : ExportRuntime(request, profile, mode, worldKey, outputDir, sw);
+    }
+
+    private MergedAssetExportReport ExportStatic(
+        MergedAssetExportRequest request,
+        VsInstallProfile profile,
+        string worldKey,
+        string outputDir,
+        Stopwatch sw)
+    {
+        if (string.IsNullOrWhiteSpace(request.ModPath))
+        {
+            throw new InvalidOperationException("modPath is required when mode='static'.");
+        }
+
+        var run = _simulator.SimulatePatchesInternal(
+            request.ModPath,
+            request.Version,
+            side: "Universal",
+            includeInstalledModpack: request.IncludeInstalledModpack,
+            extraModPaths: request.ExtraModPaths,
+            enabledModIds: request.EnabledModIds,
+            worldConfigJson: request.WorldConfigJson);
+
+        var assetsRoot = Path.Combine(outputDir, "assets");
+        Directory.CreateDirectory(assetsRoot);
+        var utf8NoBom = new UTF8Encoding(false);
+        var writtenKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        int written = 0;
+
+        // 1. Write patched docs (post-patch LiveDocs)
+        foreach (var (assetKey, doc) in run.LiveDocs)
+        {
+            WriteAssetFile(assetsRoot, assetKey, doc.ToString(Formatting.Indented), utf8NoBom);
+            writtenKeys.Add(assetKey);
+            written++;
+        }
+
+        // 2. Write mod-added / overridden JSON assets that were not patched further
+        foreach (var (assetKey, rawJson) in run.OverlayJsonAssets)
+        {
+            if (writtenKeys.Contains(assetKey)) continue;
+            WriteAssetFile(assetsRoot, assetKey, rawJson, utf8NoBom);
+            writtenKeys.Add(assetKey);
+            written++;
+        }
+
+        // 3. Optionally dump untouched vanilla JSON assets from disk
+        if (request.IncludeUntouchedVanilla)
+        {
+            var vanillaAssets = Path.Combine(profile.GamePath, "assets");
+            if (Directory.Exists(vanillaAssets))
+            {
+                foreach (var file in Directory.EnumerateFiles(vanillaAssets, "*.json", SearchOption.AllDirectories))
+                {
+                    var rel = Path.GetRelativePath(vanillaAssets, file).Replace('\\', '/');
+                    var slash = rel.IndexOf('/');
+                    if (slash <= 0) continue;
+                    var key = $"{rel[..slash]}:{rel[(slash + 1)..]}";
+                    if (writtenKeys.Contains(key)) continue;
+                    var dest = Path.Combine(assetsRoot, rel.Replace('/', Path.DirectorySeparatorChar));
+                    var parent = Path.GetDirectoryName(dest);
+                    if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+                    File.Copy(file, dest, overwrite: true);
+                    written++;
+                }
+            }
+        }
+
+        sw.Stop();
+        var manifest = new
+        {
+            tool = "vs_export_merged_assets",
+            mode = "static",
+            includesRuntimeCSharpMutations = false,
+            targetVersion = profile.VersionId,
+            targetFramework = profile.Tfm,
+            worldKey,
+            includeUntouchedVanilla = request.IncludeUntouchedVanilla,
+            loadOrder = run.Report.LoadOrder,
+            appliedPatches = run.Report.AppliedCount,
+            skippedPatches = run.Report.SkippedCount,
+            notFoundPatches = run.Report.NotFoundCount,
+            errorPatches = run.Report.ErrorCount,
+            jsonAssetsWritten = written,
+            modifiedByMods = run.ModifiedByMods,
+            timestampUtc = DateTimeOffset.UtcNow.ToString("O")
+        };
+        File.WriteAllText(Path.Combine(outputDir, ManifestFileName), JsonConvert.SerializeObject(manifest, Formatting.Indented), utf8NoBom);
+
+        return new MergedAssetExportReport(
+            IsSuccess: run.Report.ErrorCount == 0,
+            Mode: "static",
+            TargetVersion: profile.VersionId,
+            WorldKey: worldKey,
+            OutputDirectory: outputDir,
+            JsonAssetsWritten: written,
+            BlocksCount: 0,
+            ItemsCount: 0,
+            EntitiesCount: 0,
+            RecipesCount: 0,
+            IncludesRuntimeCSharpMutations: false,
+            DurationSeconds: Math.Round(sw.Elapsed.TotalSeconds, 2),
+            SummaryMessage: $"Exported {written} static merged JSON assets (JSON patches only; no C# AssetsLoaded/AssetsFinalize) to '{outputDir}'.");
+    }
+
+    private MergedAssetExportReport ExportRuntime(
+        MergedAssetExportRequest request,
+        VsInstallProfile profile,
+        string mode,
+        string worldKey,
+        string outputDir,
+        Stopwatch sw)
+    {
+        var exeName = mode == "client" ? "Vintagestory.exe" : "VintagestoryServer.exe";
+        var exePath = Path.Combine(profile.GamePath, exeName);
+        if (!File.Exists(exePath))
+        {
+            throw new InvalidOperationException($"Executable '{exePath}' was not found for VS {profile.VersionId}.");
+        }
+
+        // Build or reuse cached runtime dumper mod for this VS version/TFM (inside sandbox/dumper-cache under 500 MB cap).
+        var dumperModsRoot = EnsureDumperModBuilt(profile);
+        var runId = $"export_{DateTime.UtcNow:yyyyMMdd_HHmmss}_{Guid.NewGuid():N}"[..28];
+        var runDir = Path.Combine(_registry.Paths.SandboxRunsDirectory, runId);
+        var dataPath = mode == "client"
+            ? _registry.Paths.SandboxClientDataDirectory
+            : Path.Combine(runDir, "data");
+        var logPath = Path.Combine(runDir, "logs");
+        var stagedModsDir = Path.Combine(runDir, "staged-mods");
+
+        Directory.CreateDirectory(runDir);
+        Directory.CreateDirectory(dataPath);
+        Directory.CreateDirectory(logPath);
+        Directory.CreateDirectory(stagedModsDir);
+
+        try
+        {
+            var modSearchDirs = new List<string> { dumperModsRoot, stagedModsDir };
+            if (!string.IsNullOrWhiteSpace(request.ModPath))
+            {
+                StageSingleMod(Path.GetFullPath(request.ModPath), stagedModsDir);
+            }
+            if (request.IncludeInstalledModpack)
+            {
+                foreach (var dir in profile.ModPaths.Where(Directory.Exists))
+                {
+                    if (!modSearchDirs.Contains(dir, StringComparer.OrdinalIgnoreCase))
+                        modSearchDirs.Add(dir);
+                }
+            }
+            if (request.ExtraModPaths is not null)
+            {
+                foreach (var p in request.ExtraModPaths.Where(x => !string.IsNullOrWhiteSpace(x)))
+                {
+                    var full = Path.GetFullPath(p.Trim());
+                    if (Directory.Exists(full)) modSearchDirs.Add(full);
+                    else if (File.Exists(full)) StageSingleMod(full, stagedModsDir);
+                }
+            }
+
+            var args = BuildProcessArguments(mode, dataPath, logPath, $"vsmodexport_{runId}", modSearchDirs);
+            var statusFile = Path.Combine(outputDir, DumperStatusFileName);
+            var timeoutSec = Math.Clamp(request.TimeoutSeconds, 30, 600);
+
+            var psi = new ProcessStartInfo
+            {
+                FileName = exePath,
+                WorkingDirectory = profile.GamePath,
+                RedirectStandardInput = mode == "server",
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+            foreach (var arg in args) psi.ArgumentList.Add(arg);
+            psi.Environment["VSMOD_DUMP_DIR"] = outputDir;
+            psi.Environment["VSMOD_DUMP_INCLUDE_VANILLA"] = request.IncludeUntouchedVanilla ? "1" : "0";
+
+            using var proc = Process.Start(psi) ?? throw new InvalidOperationException($"Failed to launch '{exePath}'.");
+            var outputTail = new StringBuilder();
+            var tailLock = new object();
+            void AppendTail(string? line)
+            {
+                if (string.IsNullOrEmpty(line)) return;
+                lock (tailLock)
+                {
+                    outputTail.AppendLine(line);
+                    if (outputTail.Length > 2000) outputTail.Remove(0, outputTail.Length - 2000);
+                }
+            }
+            proc.OutputDataReceived += (_, e) => AppendTail(e.Data);
+            proc.ErrorDataReceived += (_, e) => AppendTail(e.Data);
+            proc.BeginOutputReadLine();
+            proc.BeginErrorReadLine();
+
+            var deadline = DateTime.UtcNow.AddSeconds(timeoutSec);
+            bool dumpDetected = false;
+
+            while (!proc.HasExited && DateTime.UtcNow < deadline)
+            {
+                if (File.Exists(statusFile))
+                {
+                    dumpDetected = true;
+                    if (mode == "server")
+                    {
+                        try { proc.StandardInput.WriteLine("/stop"); proc.StandardInput.Flush(); } catch { }
+                    }
+                    else
+                    {
+                        try { proc.Kill(entireProcessTree: true); } catch { }
+                    }
+                    break;
+                }
+                Thread.Sleep(500);
+            }
+
+            if (!proc.HasExited)
+            {
+                if (!proc.WaitForExit(10000))
+                {
+                    try { proc.Kill(entireProcessTree: true); } catch { }
+                }
+            }
+
+            sw.Stop();
+            if (!dumpDetected && !File.Exists(statusFile))
+            {
+                string tail;
+                lock (tailLock) tail = outputTail.ToString().Trim();
+                var detail = string.IsNullOrEmpty(tail) ? "" : $" Output tail: {tail.Replace("\r", "").Replace("\n", " | ")}";
+                return new MergedAssetExportReport(
+                    IsSuccess: false,
+                    Mode: mode,
+                    TargetVersion: profile.VersionId,
+                    WorldKey: worldKey,
+                    OutputDirectory: outputDir,
+                    JsonAssetsWritten: 0,
+                    BlocksCount: 0,
+                    ItemsCount: 0,
+                    EntitiesCount: 0,
+                    RecipesCount: 0,
+                    IncludesRuntimeCSharpMutations: true,
+                    DurationSeconds: Math.Round(sw.Elapsed.TotalSeconds, 2),
+                    SummaryMessage: $"Runtime {mode} export did not produce '{DumperStatusFileName}' within {timeoutSec}s.{detail}");
+            }
+
+            var statusObj = JObject.Parse(File.ReadAllText(statusFile));
+            bool ok = statusObj.Value<bool?>("ok") ?? false;
+            int assetsWritten = statusObj.Value<int?>("assetsWritten") ?? 0;
+            int blocksCount = statusObj.Value<int?>("blocksCount") ?? 0;
+            int itemsCount = statusObj.Value<int?>("itemsCount") ?? 0;
+            int entitiesCount = statusObj.Value<int?>("entitiesCount") ?? 0;
+            int recipesCount = statusObj.Value<int?>("recipesCount") ?? 0;
+
+            var manifest = new
+            {
+                tool = "vs_export_merged_assets",
+                mode,
+                includesRuntimeCSharpMutations = true,
+                targetVersion = profile.VersionId,
+                targetFramework = profile.Tfm,
+                worldKey,
+                includeUntouchedVanilla = request.IncludeUntouchedVanilla,
+                phase = statusObj.Value<string>("phase"),
+                assetsWritten,
+                blocksCount,
+                itemsCount,
+                entitiesCount,
+                recipesCount,
+                ok,
+                error = statusObj.Value<string>("error"),
+                timestampUtc = DateTimeOffset.UtcNow.ToString("O")
+            };
+            File.WriteAllText(Path.Combine(outputDir, ManifestFileName), JsonConvert.SerializeObject(manifest, Formatting.Indented), new UTF8Encoding(false));
+
+            return new MergedAssetExportReport(
+                IsSuccess: ok,
+                Mode: mode,
+                TargetVersion: profile.VersionId,
+                WorldKey: worldKey,
+                OutputDirectory: outputDir,
+                JsonAssetsWritten: assetsWritten,
+                BlocksCount: blocksCount,
+                ItemsCount: itemsCount,
+                EntitiesCount: entitiesCount,
+                RecipesCount: recipesCount,
+                IncludesRuntimeCSharpMutations: true,
+                DurationSeconds: Math.Round(sw.Elapsed.TotalSeconds, 2),
+                SummaryMessage: ok
+                    ? $"Runtime {mode} export wrote {assetsWritten} JSON assets + registry ({blocksCount} blocks, {itemsCount} items, {entitiesCount} entities, {recipesCount} recipes) to '{outputDir}'."
+                    : $"Runtime {mode} dumper reported error: {statusObj.Value<string>("error")}");
+        }
+        finally
+        {
+            TryDeleteDirectory(runDir);
+            if (mode == "client")
+            {
+                TryDeleteFile(Path.Combine(dataPath, "Saves", $"vsmodexport_{runId}.vcdbs"));
+                TryDeleteDirectory(Path.Combine(dataPath, "Cache", "unpack"));
+            }
+            _hygiene.PruneIfNeeded(protectedPaths: [dumperModsRoot]);
+        }
+    }
+
+    internal string EnsureDumperModBuilt(VsInstallProfile profile)
+    {
+        var cacheKey = $"{ToolkitPaths.SanitizeVersionId(profile.VersionId)}_{ToolkitPaths.SanitizeVersionId(profile.Tfm)}";
+        var cacheDir = Path.Combine(_registry.Paths.SandboxDumperCacheDirectory, cacheKey);
+        var modsRootDir = Path.Combine(cacheDir, "mods");
+        var modOutDir = Path.Combine(modsRootDir, RuntimeDumperModTemplate.ModId);
+        var dllPath = Path.Combine(modOutDir, $"{RuntimeDumperModTemplate.AssemblyName}.dll");
+
+        if (File.Exists(dllPath) && File.Exists(Path.Combine(modOutDir, "modinfo.json")))
+        {
+            return modsRootDir;
+        }
+
+        var srcDir = Path.Combine(cacheDir, "src");
+        Directory.CreateDirectory(srcDir);
+        Directory.CreateDirectory(modOutDir);
+
+        var utf8NoBom = new UTF8Encoding(false);
+        File.WriteAllText(Path.Combine(srcDir, $"{RuntimeDumperModTemplate.AssemblyName}.csproj"), RuntimeDumperModTemplate.BuildCsproj(profile), utf8NoBom);
+        File.WriteAllText(Path.Combine(srcDir, "AssetDumperModSystem.cs"), RuntimeDumperModTemplate.BuildSourceCode(), utf8NoBom);
+        File.WriteAllText(Path.Combine(modOutDir, "modinfo.json"), RuntimeDumperModTemplate.BuildModInfoJson(), utf8NoBom);
+
+        var psi = new ProcessStartInfo
+        {
+            FileName = "dotnet",
+            WorkingDirectory = srcDir,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+        psi.ArgumentList.Add("build");
+        psi.ArgumentList.Add("-c");
+        psi.ArgumentList.Add("Release");
+        psi.ArgumentList.Add("--nologo");
+        psi.ArgumentList.Add("-o");
+        psi.ArgumentList.Add(modOutDir);
+
+        using var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to invoke 'dotnet build' for runtime dumper mod.");
+        var stdout = proc.StandardOutput.ReadToEnd();
+        var stderr = proc.StandardError.ReadToEnd();
+        proc.WaitForExit(120000);
+
+        if (proc.ExitCode != 0 || !File.Exists(dllPath))
+        {
+            throw new InvalidOperationException($"Runtime dumper mod build failed for VS {profile.VersionId} ({profile.Tfm}): {stderr}\n{stdout}".Trim());
+        }
+
+        _hygiene.PruneIfNeeded(protectedPaths: [cacheDir]);
+        return modsRootDir;
+    }
+
+    public static string SanitizeWorldKey(string? worldKey)
+    {
+        if (string.IsNullOrWhiteSpace(worldKey)) return "default";
+        var sb = new StringBuilder(worldKey.Length);
+        foreach (var ch in worldKey.Trim())
+        {
+            sb.Append(char.IsLetterOrDigit(ch) || ch is '-' or '_' or '.' ? ch : '_');
+        }
+        var res = sb.ToString().Trim('_', '.');
+        return string.IsNullOrWhiteSpace(res) ? "default" : res;
+    }
+
+    public static string ResolveAndValidateOutputDirectory(string? outputDir, string worldKey, VsInstallProfile profile)
+    {
+        var target = string.IsNullOrWhiteSpace(outputDir)
+            ? Path.Combine(Directory.GetCurrentDirectory(), "merged-assets", worldKey)
+            : Path.GetFullPath(outputDir.Trim());
+
+        var normalized = target.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        var root = Path.GetPathRoot(normalized);
+        if (string.Equals(normalized, root, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException($"Refusing to use drive root '{target}' as merged assets output directory.");
+        }
+
+        var forbidden = new[]
+        {
+            profile.GamePath,
+            Path.Combine(profile.GamePath, "Data"),
+            profile.DefaultDataPath,
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)
+        };
+
+        foreach (var f in forbidden)
+        {
+            if (string.IsNullOrWhiteSpace(f)) continue;
+            var fn = Path.GetFullPath(f).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            if (string.Equals(normalized, fn, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException($"Refusing to overwrite protected directory '{target}'.");
+            }
+        }
+
+        if (Directory.Exists(target) &&
+            Directory.EnumerateFileSystemEntries(target).Any() &&
+            !File.Exists(Path.Combine(target, ManifestFileName)))
+        {
+            throw new InvalidOperationException(
+                $"Output directory '{target}' is not empty and has no '{ManifestFileName}' marker. " +
+                "Choose an empty folder or an existing merged-assets export folder to avoid accidental deletion.");
+        }
+
+        return target;
+    }
+
+    private static void ResetOutputDirectory(string outputDir)
+    {
+        if (Directory.Exists(outputDir))
+        {
+            Directory.Delete(outputDir, recursive: true);
+        }
+        Directory.CreateDirectory(outputDir);
+    }
+
+    private static void WriteAssetFile(string assetsRoot, string assetKey, string content, Encoding encoding)
+    {
+        var colon = assetKey.IndexOf(':');
+        var domain = colon > 0 ? assetKey[..colon] : "game";
+        var rel = colon > 0 ? assetKey[(colon + 1)..] : assetKey;
+        var dest = Path.Combine(assetsRoot, domain, rel.Replace('/', Path.DirectorySeparatorChar));
+        var parent = Path.GetDirectoryName(dest);
+        if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+        File.WriteAllText(dest, content, encoding);
+    }
+
+    private static void StageSingleMod(string fullPath, string stagedModsDir)
+    {
+        if (File.Exists(fullPath) && fullPath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+        {
+            File.Copy(fullPath, Path.Combine(stagedModsDir, Path.GetFileName(fullPath)), overwrite: true);
+        }
+        else if (Directory.Exists(fullPath))
+        {
+            var dest = Path.Combine(stagedModsDir, Path.GetFileName(fullPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)));
+            CopyDirRecursive(fullPath, dest);
+        }
+    }
+
+    private static void CopyDirRecursive(string src, string dst)
+    {
+        Directory.CreateDirectory(dst);
+        foreach (var file in Directory.EnumerateFiles(src, "*", SearchOption.TopDirectoryOnly))
+        {
+            File.Copy(file, Path.Combine(dst, Path.GetFileName(file)), overwrite: true);
+        }
+        foreach (var sub in Directory.EnumerateDirectories(src, "*", SearchOption.TopDirectoryOnly))
+        {
+            var name = Path.GetFileName(sub);
+            if (name is "bin" or "obj" or ".git" or ".vs" or "node_modules") continue;
+            CopyDirRecursive(sub, Path.Combine(dst, name));
+        }
+    }
+
+    private static List<string> BuildProcessArguments(string mode, string dataPath, string logPath, string worldName, List<string> modSearchDirs)
+    {
+        var args = new List<string>
+        {
+            "--dataPath", dataPath,
+            "--logPath", logPath
+        };
+        if (mode == "server")
+        {
+            args.Add("--ip");
+            args.Add("127.0.0.1");
+            args.Add("--port");
+            args.Add(FindFreeTcpPort().ToString());
+        }
+        else
+        {
+            args.Add("-o");
+            args.Add(worldName);
+        }
+        if (modSearchDirs.Count > 0)
+        {
+            args.Add("--addModPath");
+            args.AddRange(modSearchDirs);
+        }
+        return args;
+    }
+
+    private static int FindFreeTcpPort()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        return ((IPEndPoint)listener.LocalEndpoint).Port;
+    }
+
+    private static void TryDeleteDirectory(string path)
+    {
+        try { if (Directory.Exists(path)) Directory.Delete(path, recursive: true); } catch { }
+    }
+
+    private static void TryDeleteFile(string path)
+    {
+        try { if (File.Exists(path)) File.Delete(path); } catch { }
+    }
+}

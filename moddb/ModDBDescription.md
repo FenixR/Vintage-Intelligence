@@ -14,7 +14,7 @@
 
 ---
 
-## Capabilities Overview (12 Tools)
+## Capabilities Overview (13 Tools)
 
 | Category | Tools | What They Do |
 | :--- | :--- | :--- |
@@ -24,6 +24,7 @@
 | **Modpack Patch Simulation** | `vs_simulate_patches` | Dry-run VS-extended `JsonPatch` (`add`, `addmerge`, `addeach`, `dependsOn`, `condition`, `compatibility/`) across a full modpack in load order with collision diffs. |
 | **Isolated Smoke & Log Triage** | `vs_run_smoke_test`, `vs_analyze_logs` | Zero-copy `--addModPath` headless `VintagestoryServer.exe` & client `Vintagestory.exe` smoke runs (`BR-08` side-mismatch guard) + 6-source `modid` error attribution. |
 | **Porting & Version Diff** | `vs_diff_versions` | Binary C# API signature/`[Obsolete]` diff, vanilla JSON schema diff, built-in `1.22.7 <-> 1.23.0` migration rules, and mod folder/`.zip` porting audit. |
+| **Merged Asset Export** | `vs_export_merged_assets` | Export post-load merged assets & C# `AssetsLoaded`/`AssetsFinalize`/`StartServerSide` registry snapshots (rewritten per world, excluded from 500 MB `cache/`+`sandbox/` cap) across `1.21.x`, `1.22.7`, and `1.23.0-pre`. |
 
 Includes **4 optional agent skills** (`skills/`): `modding-vintage-story`, `authoring-vs-json-assets`, `building-vs-code-mods`, and `porting-and-debugging-vs-mods`.
 
