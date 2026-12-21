@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using Newtonsoft.Json.Linq;
 using VSModToolkit.Core.Assets;
 using VSModToolkit.Core.InstallRegistry;
@@ -393,5 +394,68 @@ public sealed class JsonPatchSimulatorTests : IDisposable
 
         var fromPosix = PatchTools.ParseExtraModPaths("/opt/mods/a:/opt/mods/b");
         Assert.Equal(["/opt/mods/a", "/opt/mods/b"], fromPosix!);
+    }
+
+    [Fact]
+    public void ComputeCompactDiff_HugeInput_UsesFallbackAndTruncates()
+    {
+        var items = string.Join(",\n", Enumerable.Range(0, 1050).Select(i => $"\"old-{i}\""));
+        var targetPath = Path.Combine(_fakeVsDir, "assets", "game", "blocktypes", "stone", "huge.json");
+        File.WriteAllText(targetPath, $$"""{ "code": "huge", "list": [{{items}}] }""");
+        _assetIndex.BuildOrRefreshIndex(_registry.ResolveInstall("fake"), includeModPaths: false);
+
+        var modDir = Path.Combine(_tempRoot, "huge_mod");
+        Directory.CreateDirectory(Path.Combine(modDir, "assets", "hugemod", "patches"));
+        File.WriteAllText(Path.Combine(modDir, "modinfo.json"), """
+            { "type": "Content", "modid": "hugemod", "name": "Huge", "version": "1.0.0" }
+            """);
+        var replacement = string.Join(",\n", Enumerable.Range(0, 1050).Select(i => $"\"new-{i}\""));
+        File.WriteAllText(Path.Combine(modDir, "assets", "hugemod", "patches", "h.json"), $$"""
+            [{ "op": "replace", "path": "/list", "value": [{{replacement}}], "file": "game:blocktypes/stone/huge.json" }]
+            """);
+
+        var report = _simulator.SimulatePatches(modDir, version: "fake");
+        var diff = report.ModifiedAssets.Single().UnifiedDiff;
+        Assert.Contains("-     \"old-0\"", diff);
+        Assert.Contains("+     \"new-0\"", diff);
+        Assert.Contains("(diff truncated)", diff);
+    }
+
+    [Fact]
+    public void SimulatePatches_LoadsZipAndNestedModsFromExtraModsDirectory()
+    {
+        var extraDir = Path.Combine(_tempRoot, "extra_mods");
+        Directory.CreateDirectory(extraDir);
+
+        var zipPath = Path.Combine(extraDir, "earlyzip.zip");
+        using (var zip = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+        {
+            using (var w = new StreamWriter(zip.CreateEntry("modinfo.json").Open()))
+            {
+                w.Write("""{ "type": "Content", "modid": "earlyzip", "name": "Early Zip", "version": "1.0.0" }""");
+            }
+            using (var w = new StreamWriter(zip.CreateEntry("assets/earlyzip/patches/p.json").Open()))
+            {
+                w.Write("""[{ "op": "add", "path": "/attributes/fromZip", "value": true, "file": "game:blocktypes/stone/granite.json" }]""");
+            }
+            using (var w = new StreamWriter(zip.CreateEntry("assets/earlyzip/notes.txt").Open()))
+            {
+                w.Write("ignored");
+            }
+        }
+
+        var targetDir = Path.Combine(_tempRoot, "target_mod");
+        Directory.CreateDirectory(Path.Combine(targetDir, "assets", "targetmod", "patches"));
+        File.WriteAllText(Path.Combine(targetDir, "modinfo.json"), """
+            { "type": "Content", "modid": "targetmod", "name": "Target", "version": "1.0.0", "dependencies": { "earlyzip": "" } }
+            """);
+        File.WriteAllText(Path.Combine(targetDir, "assets", "targetmod", "patches", "t.json"), """
+            [{ "op": "replace", "path": "/attributes/fromZip", "value": false, "file": "game:blocktypes/stone/granite.json" }]
+            """);
+
+        var report = _simulator.SimulatePatches(targetDir, version: "fake", extraModPaths: [extraDir]);
+        Assert.Equal(1, report.AppliedCount);
+        Assert.Contains("earlyzip", report.LoadOrder);
+        Assert.Contains("+     \"fromZip\": false", report.ModifiedAssets.Single().UnifiedDiff);
     }
 }
