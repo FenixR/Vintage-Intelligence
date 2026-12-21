@@ -136,6 +136,7 @@ public sealed class AssetIndexService
             SqliteConnection.ClearAllPools();
             File.Move(tmpDbPath, dbPath, overwrite: true);
             _registry.UpdateIndexedTimestamp(profile.VersionId, DateTimeOffset.UtcNow);
+            new StorageHygieneService(_registry.Paths).PruneIfNeeded(protectedPaths: [dbPath]);
 
             sw.Stop();
             return new AssetIndexStats(profile.VersionId, totalAssets, jsonAssets, modZips, sw.ElapsedMilliseconds, dbPath);

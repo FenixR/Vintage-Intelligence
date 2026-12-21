@@ -300,6 +300,8 @@ public sealed class SandboxSmokeRunnerService
         finally
         {
             CleanupRunArtifacts(mode, runDir, dataPath, clientWorldName, request.KeepLogs);
+            new StorageHygieneService(_registry.Paths).PruneIfNeeded(
+                protectedPaths: request.KeepLogs ? [runDir] : null);
         }
     }
 
