@@ -117,6 +117,11 @@ public sealed partial class ModScaffolderService
             throw new InvalidOperationException("includeHarmony=true is only valid when templateType='code'.");
         }
 
+        if (request.IncludeNetworking && templateType != "code")
+        {
+            throw new InvalidOperationException("includeNetworking=true is only valid when templateType='code'.");
+        }
+
         var outDir = Path.GetFullPath(request.OutputDirectory);
         var modName = string.IsNullOrWhiteSpace(request.ModName) ? request.ModId : request.ModName.Trim();
         var version = string.IsNullOrWhiteSpace(request.Version) ? "1.0.0" : request.Version.Trim();
@@ -148,9 +153,12 @@ public sealed partial class ModScaffolderService
             plannedFiles.Add((resSuffix, destPath));
         }
 
-        var (usings, body) = BuildModSystemCode(pascalName, side, request.IncludeHarmony);
+        var (usings, body) = BuildModSystemCode(pascalName, side, request.IncludeHarmony, request.IncludeNetworking);
         var harmonyRef = request.IncludeHarmony
             ? "\n    <Reference Include=\"0Harmony\">\n      <HintPath>$(VintageStoryPath)\\Lib\\0Harmony.dll</HintPath>\n      <Private>false</Private>\n    </Reference>"
+            : "";
+        var networkingRef = request.IncludeNetworking
+            ? "\n    <Reference Include=\"protobuf-net\">\n      <HintPath>$(VintageStoryPath)\\Lib\\protobuf-net.dll</HintPath>\n      <Private>false</Private>\n    </Reference>"
             : "";
 
         var assembly = typeof(ModScaffolderService).Assembly;
@@ -173,7 +181,7 @@ public sealed partial class ModScaffolderService
                 ["__PROJECT_NAME__"] = projectName,
                 ["__NAMESPACE__"] = pascalName,
                 ["__CLASS_NAME__"] = pascalName,
-                ["__HARMONY_REFERENCE__"] = harmonyRef,
+                ["__HARMONY_REFERENCE__"] = harmonyRef + networkingRef,
                 ["__MODSYSTEM_USINGS__"] = usings,
                 ["__MODSYSTEM_BODY__"] = body
             };
@@ -190,10 +198,38 @@ public sealed partial class ModScaffolderService
             created.Add(destPath);
         }
 
+        if (request.IncludeNetworking)
+        {
+            var configPath = Path.Combine(outDir, "src", $"{pascalName}Config.cs");
+            if (!request.Overwrite && File.Exists(configPath))
+            {
+                throw new InvalidOperationException(
+                    $"Target file '{configPath}' already exists. Pass overwrite=true to replace existing files.");
+            }
+
+            Directory.CreateDirectory(Path.GetDirectoryName(configPath)!);
+            File.WriteAllText(configPath, BuildConfigDtoCode(pascalName), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            created.Add(configPath);
+        }
+
         return new ScaffoldResult(outDir, request.ModId, templateType, side, created);
     }
 
-    private static (string Usings, string Body) BuildModSystemCode(string className, string side, bool includeHarmony)
+    private static string BuildConfigDtoCode(string className) =>
+        $$"""
+        using ProtoBuf;
+
+        namespace {{className}};
+
+        [ProtoContract]
+        public sealed class {{className}}Config
+        {
+            [ProtoMember(1)]
+            public bool Enabled { get; set; } = true;
+        }
+        """;
+
+    private static (string Usings, string Body) BuildModSystemCode(string className, string side, bool includeHarmony, bool includeNetworking)
     {
         var usings = new StringBuilder();
         if (includeHarmony)
@@ -216,14 +252,40 @@ public sealed partial class ModScaffolderService
             body.AppendLine("    private Harmony? _harmony;");
             body.AppendLine();
         }
+        if (includeNetworking)
+        {
+            body.AppendLine($"    private {className}Config _config = new();");
+            if (side is "Universal" or "Server")
+            {
+                body.AppendLine("    private IServerNetworkChannel? _serverChannel;");
+            }
+            if (side is "Universal" or "Client")
+            {
+                body.AppendLine("    private IClientNetworkChannel? _clientChannel;");
+            }
+            body.AppendLine();
+        }
 
         if (side == "Server")
         {
             body.AppendLine("    public override bool ShouldLoad(EnumAppSide forSide) => forSide == EnumAppSide.Server;");
             body.AppendLine();
+            if (includeNetworking)
+            {
+                body.AppendLine("    public override void Start(ICoreAPI api)");
+                body.AppendLine("    {");
+                body.AppendLine("        base.Start(api);");
+                body.AppendLine($"        api.Network.RegisterChannel(Mod.Info.ModID).RegisterMessageType<{className}Config>();");
+                body.AppendLine("    }");
+                body.AppendLine();
+            }
             body.AppendLine("    public override void StartServerSide(ICoreServerAPI api)");
             body.AppendLine("    {");
             body.AppendLine("        base.StartServerSide(api);");
+            if (includeNetworking)
+            {
+                AppendServerConfigSync(body, className);
+            }
             if (includeHarmony)
             {
                 AppendHarmonyPatchBlock(body, className);
@@ -234,9 +296,22 @@ public sealed partial class ModScaffolderService
         {
             body.AppendLine("    public override bool ShouldLoad(EnumAppSide forSide) => forSide == EnumAppSide.Client;");
             body.AppendLine();
+            if (includeNetworking)
+            {
+                body.AppendLine("    public override void Start(ICoreAPI api)");
+                body.AppendLine("    {");
+                body.AppendLine("        base.Start(api);");
+                body.AppendLine($"        api.Network.RegisterChannel(Mod.Info.ModID).RegisterMessageType<{className}Config>();");
+                body.AppendLine("    }");
+                body.AppendLine();
+            }
             body.AppendLine("    public override void StartClientSide(ICoreClientAPI api)");
             body.AppendLine("    {");
             body.AppendLine("        base.StartClientSide(api);");
+            if (includeNetworking)
+            {
+                AppendClientConfigSync(body, className);
+            }
             if (includeHarmony)
             {
                 AppendHarmonyPatchBlock(body, className);
@@ -248,6 +323,10 @@ public sealed partial class ModScaffolderService
             body.AppendLine("    public override void Start(ICoreAPI api)");
             body.AppendLine("    {");
             body.AppendLine("        base.Start(api);");
+            if (includeNetworking)
+            {
+                body.AppendLine($"        api.Network.RegisterChannel(Mod.Info.ModID).RegisterMessageType<{className}Config>();");
+            }
             if (includeHarmony)
             {
                 AppendHarmonyPatchBlock(body, className);
@@ -257,11 +336,19 @@ public sealed partial class ModScaffolderService
             body.AppendLine("    public override void StartServerSide(ICoreServerAPI api)");
             body.AppendLine("    {");
             body.AppendLine("        base.StartServerSide(api);");
+            if (includeNetworking)
+            {
+                AppendServerConfigSync(body, className);
+            }
             body.AppendLine("    }");
             body.AppendLine();
             body.AppendLine("    public override void StartClientSide(ICoreClientAPI api)");
             body.AppendLine("    {");
             body.AppendLine("        base.StartClientSide(api);");
+            if (includeNetworking)
+            {
+                AppendClientConfigSync(body, className);
+            }
             body.AppendLine("    }");
         }
 
@@ -277,6 +364,21 @@ public sealed partial class ModScaffolderService
         body.Append("    }");
 
         return (usings.ToString(), body.ToString());
+    }
+
+    private static void AppendServerConfigSync(StringBuilder sb, string className)
+    {
+        sb.AppendLine($"        var configFile = Mod.Info.ModID + \".json\";");
+        sb.AppendLine($"        _config = api.LoadModConfig<{className}Config>(configFile) ?? new {className}Config();");
+        sb.AppendLine("        api.StoreModConfig(_config, configFile);");
+        sb.AppendLine("        _serverChannel = api.Network.GetChannel(Mod.Info.ModID);");
+        sb.AppendLine("        api.Event.PlayerNowPlaying += player => _serverChannel.SendPacket(_config, player);");
+    }
+
+    private static void AppendClientConfigSync(StringBuilder sb, string className)
+    {
+        sb.AppendLine($"        _clientChannel = api.Network.GetChannel(Mod.Info.ModID)");
+        sb.AppendLine($"            .SetMessageHandler<{className}Config>(cfg => _config = cfg ?? new {className}Config());");
     }
 
     private static void AppendHarmonyPatchBlock(StringBuilder sb, string className)
