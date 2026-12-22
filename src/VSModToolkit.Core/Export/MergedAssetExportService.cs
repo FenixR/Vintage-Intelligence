@@ -22,7 +22,8 @@ public sealed record MergedAssetExportRequest(
     IReadOnlyList<string>? ExtraModPaths = null,
     IReadOnlyList<string>? EnabledModIds = null,
     string? WorldConfigJson = null,
-    int TimeoutSeconds = 180);
+    int TimeoutSeconds = 180,
+    string? CompareDir = null);
 
 public sealed record MergedAssetExportReport(
     bool IsSuccess,
@@ -64,9 +65,14 @@ public sealed class MergedAssetExportService
         var sw = Stopwatch.StartNew();
 
         var mode = (request.Mode ?? "server").Trim().ToLowerInvariant();
-        if (mode is not ("static" or "server" or "client"))
+        if (mode is not ("static" or "server" or "client" or "diff"))
         {
-            throw new InvalidOperationException($"Invalid export mode '{request.Mode}'. Expected 'server', 'client', or 'static'.");
+            throw new InvalidOperationException($"Invalid export mode '{request.Mode}'. Expected 'server', 'client', 'static', or 'diff'.");
+        }
+
+        if (mode == "diff")
+        {
+            return DiffExports(request, sw);
         }
 
         var profile = _registry.ResolveInstall(request.Version);
@@ -165,6 +171,163 @@ public sealed class MergedAssetExportService
             IncludesRuntimeCSharpMutations: false,
             DurationSeconds: Math.Round(sw.Elapsed.TotalSeconds, 2),
             SummaryMessage: $"Exported {written} static merged JSON assets (JSON patches only; no C# AssetsLoaded/AssetsFinalize) to '{outputDir}'.");
+    }
+
+    private static readonly string[] RegistrySnapshotFiles =
+        ["blocks.json", "items.json", "entities.json", "grid-recipes.json"];
+
+    private static MergedAssetExportReport DiffExports(MergedAssetExportRequest request, Stopwatch sw)
+    {
+        if (string.IsNullOrWhiteSpace(request.OutputDir) || string.IsNullOrWhiteSpace(request.CompareDir))
+        {
+            throw new InvalidOperationException("Both outputDir and compareDir are required when mode='diff'.");
+        }
+
+        var leftDir = Path.GetFullPath(request.OutputDir.Trim());
+        var rightDir = Path.GetFullPath(request.CompareDir.Trim());
+        if (!Directory.Exists(leftDir))
+        {
+            throw new InvalidOperationException($"Left export directory '{leftDir}' does not exist.");
+        }
+        if (!Directory.Exists(rightDir))
+        {
+            throw new InvalidOperationException($"Right export directory '{rightDir}' does not exist.");
+        }
+
+        var table = new StringBuilder();
+        table.AppendLine("| Area | Left | Right | Only Left | Only Right | Modified |");
+        table.AppendLine("| :--- | ---: | ---: | ---: | ---: | ---: |");
+
+        int totalMismatches = 0;
+        var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var details = new List<string>();
+
+        foreach (var fileName in RegistrySnapshotFiles)
+        {
+            var leftCodes = ReadRegistryCodes(Path.Combine(leftDir, "registry", fileName));
+            var rightCodes = ReadRegistryCodes(Path.Combine(rightDir, "registry", fileName));
+            var onlyLeft = leftCodes.Except(rightCodes, StringComparer.OrdinalIgnoreCase).OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
+            var onlyRight = rightCodes.Except(leftCodes, StringComparer.OrdinalIgnoreCase).OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
+            totalMismatches += onlyLeft.Count + onlyRight.Count;
+            counts[fileName] = onlyLeft.Count + onlyRight.Count;
+
+            table.AppendLine($"| `registry/{fileName}` | {leftCodes.Count} | {rightCodes.Count} | {onlyLeft.Count} | {onlyRight.Count} | - |");
+            AppendSampleDetails(details, $"registry/{fileName} only-left", onlyLeft, 10);
+            AppendSampleDetails(details, $"registry/{fileName} only-right", onlyRight, 10);
+        }
+
+        var leftAssets = HashJsonAssets(Path.Combine(leftDir, "assets"));
+        var rightAssets = HashJsonAssets(Path.Combine(rightDir, "assets"));
+        var assetsOnlyLeft = leftAssets.Keys.Except(rightAssets.Keys, StringComparer.OrdinalIgnoreCase).OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
+        var assetsOnlyRight = rightAssets.Keys.Except(leftAssets.Keys, StringComparer.OrdinalIgnoreCase).OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
+        var assetsModified = leftAssets.Keys
+            .Intersect(rightAssets.Keys, StringComparer.OrdinalIgnoreCase)
+            .Where(k => !string.Equals(leftAssets[k], rightAssets[k], StringComparison.Ordinal))
+            .OrderBy(x => x, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        int assetMismatches = assetsOnlyLeft.Count + assetsOnlyRight.Count + assetsModified.Count;
+        totalMismatches += assetMismatches;
+        table.AppendLine($"| `assets/**/*.json` | {leftAssets.Count} | {rightAssets.Count} | {assetsOnlyLeft.Count} | {assetsOnlyRight.Count} | {assetsModified.Count} |");
+        AppendSampleDetails(details, "assets only-left", assetsOnlyLeft, 10);
+        AppendSampleDetails(details, "assets only-right", assetsOnlyRight, 10);
+        AppendSampleDetails(details, "assets modified", assetsModified, 10);
+
+        if (details.Count > 0)
+        {
+            table.AppendLine();
+            table.AppendLine("Samples:");
+            foreach (var line in details)
+            {
+                table.AppendLine($"- {line}");
+            }
+        }
+
+        sw.Stop();
+        var header = totalMismatches == 0
+            ? $"Exports match with 0 mismatches ('{leftDir}' vs '{rightDir}')."
+            : $"Found {totalMismatches} mismatch(es) ('{leftDir}' vs '{rightDir}').";
+
+        return new MergedAssetExportReport(
+            IsSuccess: totalMismatches == 0,
+            Mode: "diff",
+            TargetVersion: "diff",
+            WorldKey: SanitizeWorldKey(request.WorldKey),
+            OutputDirectory: leftDir,
+            JsonAssetsWritten: assetMismatches,
+            BlocksCount: counts["blocks.json"],
+            ItemsCount: counts["items.json"],
+            EntitiesCount: counts["entities.json"],
+            RecipesCount: counts["grid-recipes.json"],
+            IncludesRuntimeCSharpMutations: false,
+            DurationSeconds: Math.Round(sw.Elapsed.TotalSeconds, 2),
+            SummaryMessage: $"{header}\n\n{table.ToString().TrimEnd()}");
+    }
+
+    private static HashSet<string> ReadRegistryCodes(string filePath)
+    {
+        var codes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!File.Exists(filePath)) return codes;
+
+        var token = VSModToolkit.Core.Assets.RelaxedJsonParser.Parse(File.ReadAllText(filePath));
+        if (token is not JArray arr) return codes;
+
+        foreach (var item in arr)
+        {
+            var code = item switch
+            {
+                JValue val => val.ToString(),
+                JObject obj => obj.Property("code", StringComparison.OrdinalIgnoreCase)?.Value?.ToString()
+                    ?? FormatRecipeKey(obj),
+                _ => null
+            };
+            if (!string.IsNullOrWhiteSpace(code))
+            {
+                codes.Add(code);
+            }
+        }
+        return codes;
+    }
+
+    private static string? FormatRecipeKey(JObject obj)
+    {
+        var name = obj.Property("name", StringComparison.OrdinalIgnoreCase)?.Value?.ToString();
+        var output = obj.Property("output", StringComparison.OrdinalIgnoreCase)?.Value?.ToString();
+        if (string.IsNullOrWhiteSpace(name) && string.IsNullOrWhiteSpace(output)) return null;
+        return $"{name ?? ""}->{output ?? ""}";
+    }
+
+    private static Dictionary<string, string> HashJsonAssets(string assetsRoot)
+    {
+        var hashes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (!Directory.Exists(assetsRoot)) return hashes;
+
+        foreach (var file in Directory.EnumerateFiles(assetsRoot, "*.json", SearchOption.AllDirectories))
+        {
+            var rel = Path.GetRelativePath(assetsRoot, file).Replace('\\', '/');
+            var raw = File.ReadAllText(file);
+            string normalized;
+            try
+            {
+                normalized = VSModToolkit.Core.Assets.RelaxedJsonParser.Parse(raw).ToString(Formatting.None);
+            }
+            catch
+            {
+                normalized = raw.Trim();
+            }
+
+            var digest = System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(normalized));
+            hashes[rel] = Convert.ToHexStringLower(digest);
+        }
+        return hashes;
+    }
+
+    private static void AppendSampleDetails(List<string> details, string label, List<string> items, int maxSamples)
+    {
+        if (items.Count == 0) return;
+        var sample = string.Join(", ", items.Take(maxSamples));
+        var suffix = items.Count > maxSamples ? $" (+{items.Count - maxSamples} more)" : "";
+        details.Add($"{label} ({items.Count}): {sample}{suffix}");
     }
 
     private static int CopyUntouchedVanillaAssets(VsInstallProfile profile, string assetsRoot, HashSet<string> writtenKeys)

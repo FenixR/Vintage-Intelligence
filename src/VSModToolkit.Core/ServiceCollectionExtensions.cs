@@ -4,6 +4,7 @@ using VSModToolkit.Core.Assets;
 using VSModToolkit.Core.Export;
 using VSModToolkit.Core.InstallRegistry;
 using VSModToolkit.Core.Logging;
+using VSModToolkit.Core.Packaging;
 using VSModToolkit.Core.Patches;
 using VSModToolkit.Core.Porting;
 using VSModToolkit.Core.Scaffolding;
@@ -26,6 +27,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<DecompilerService>();
         services.AddSingleton<ModScaffolderService>();
         services.AddSingleton<ModValidatorService>();
+        services.AddSingleton<ModPackagerService>();
         services.AddSingleton<JsonPatchSimulatorService>();
         services.AddSingleton<MergedAssetExportService>();
         services.AddSingleton<LogAnalyzerService>();
