@@ -24,7 +24,7 @@
 | `vs_read_asset` | Read vanilla or `.zip` mod asset by `domain:path` with optional relaxed-JSON normalization, line slicing, and binary asset guard (`.png`/`.ogg`/etc.). |
 | `vs_search_api` | Search `PEReader`-indexed C# types (including nested `Outer+Inner`), `VintagestoryAPI.xml` docs, and 1.23 `$type` definitions. |
 | `vs_decompile_type` | Decompile any vanilla/mod C# type or member via `ICSharpCode.Decompiler` (supports short & case-insensitive type names). |
-| `vs_scaffold_mod` | Scaffold Tier 1–6 mods (`theme`, `content`, `code` `.NET 10`, optional `0Harmony`) with `ModInfo.IsValidModID` validation and `<Private>false</Private>` refs. |
+| `vs_scaffold_mod` | Scaffold Tier 1–6 mods (`theme`, `content`, `code` `.NET 10`, optional `0Harmony` & `includeNetworking` config/channel sync) with `ModInfo.IsValidModID` validation and `<Private>false</Private>` refs. |
 | `vs_validate_mod` | Offline static & 1.23 CIL validator: `modinfo.json`, relaxed JSON (`BR-02`), `*byType` reachability (`BR-06`), variant explosion, 1.23 entity multiply & `$type`, missing asset refs, `dotnet build`, and 1.23 CIL side-isolation (`BR-05`). |
 | `vs_simulate_patches` | Dry-run VS-extended `JsonPatch` (`add`, `addmerge`, `addeach`, `remove`, `replace`, `copy`, `move`, wildcard `file`, `dependsOn`, `condition`, `compatibility/` remapping) with modpack load-order collision attribution and diffs. |
 | `vs_run_smoke_test` | Isolated `sandbox/` headless `VintagestoryServer.exe` & client `Vintagestory.exe` smoke runner (`BR-07`), zero-copy `--addModPath` layering, `.csproj` staging, `BR-08` Client-on-Server refusal, and post-launch log analysis. |
@@ -47,7 +47,7 @@
 ## Serena Project Memories
 - `project/architecture_overview` — 3-project reflection parity, caching, and design rules (`BR-01`–`BR-10`).
 - `project/vs_engine_facts_123` — Live-verified Vintage Story 1.22.7 / 1.23.0 engine, JSON, CLI, and Harmony mechanics.
-- `project/milestone_roadmap` — Completed M1–M5 (`#1`–`#17`), `#16` polish, ModDB compliance docs, Point 4 dogfooding (`e6ad812` + `4b476d1`), and `vs_export_merged_assets` + 500 MB `StorageHygieneService` (`5beb316` + `59a6f4d`, `113/113` tests, 13 tools, live-verified on `1.21.6`/`1.22.7`/`1.23.0-pre.3`).
+- `project/milestone_roadmap` — Completed M1–M5 (`#1`–`#17`), `#16` polish, ModDB compliance docs, Point 4 dogfooding (`e6ad812` + `4b476d1`), `vs_export_merged_assets` + 500 MB `StorageHygieneService` (`5beb316` + `59a6f4d`), and Stage 1 client-server config sync skill + `includeNetworking` (`031a435`, `114/114` tests, 13 tools).
 - `project/AssetIndexService/game-domain-alias-and-full-read` — `game:` → `survival:`/`creative:` alias expansion, full-asset read in patch simulator, and 1.23 `pan.json` move.
 - `project/SandboxSmokeRunnerService/vs-cli-stdin-and-modcontainer-staging` — M3 CLI `--addModPath`, `ServerConsole` stdin `/stop`, `ModContainer` staging, and `main`/`debug` log dedup rules.
 - `project/Porting/pereader-signatures-obsolete-and-sqlite-diff` — M4 PEReader signature/obsolete accessor rules, duplicate-key/JArray JSON diffing, and SQLite snippet fast path.
