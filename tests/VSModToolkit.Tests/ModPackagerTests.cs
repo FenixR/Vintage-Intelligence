@@ -213,6 +213,7 @@ public sealed class ModPackagerTests : IDisposable
             """);
         File.WriteAllText(Path.Combine(modDir, "Class1.cs"), "namespace CodeMod; public sealed class Ping { public int Ok => 1; }");
 
+        var beforeTempDirs = Directory.GetDirectories(Path.GetTempPath(), "vsmodtoolkit_pkg_*").ToHashSet(StringComparer.OrdinalIgnoreCase);
         var outZip = Path.Combine(_tempRoot, "codemod-out.zip");
         var report = _packager.PackageMod(new ModPackageRequest(
             ModPath: modDir,
@@ -222,10 +223,26 @@ public sealed class ModPackagerTests : IDisposable
             IncludePdb: true));
 
         Assert.True(report.IsSuccess, report.SummaryMessage);
+        Assert.Empty(Directory.GetDirectories(Path.GetTempPath(), "vsmodtoolkit_pkg_*").Where(d => !beforeTempDirs.Contains(d)));
         using (var zip = ZipFile.OpenRead(outZip))
         {
             Assert.Contains(zip.Entries, e => e.FullName == "codemod.dll");
             Assert.Contains(zip.Entries, e => e.FullName == "codemod.pdb");
+        }
+
+        // Default IncludePdb: false omits built .pdb
+        var noPdbZip = Path.Combine(_tempRoot, "codemod-nopdb.zip");
+        var noPdbReport = _packager.PackageMod(new ModPackageRequest(
+            ModPath: modDir,
+            OutputPath: noPdbZip,
+            BuildCode: true,
+            ValidateFirst: false,
+            IncludePdb: false));
+        Assert.True(noPdbReport.IsSuccess, noPdbReport.SummaryMessage);
+        using (var zip = ZipFile.OpenRead(noPdbZip))
+        {
+            Assert.Contains(zip.Entries, e => e.FullName == "codemod.dll");
+            Assert.DoesNotContain(zip.Entries, e => e.FullName.EndsWith(".pdb", StringComparison.OrdinalIgnoreCase));
         }
 
         // Break compilation and ensure packaging aborts cleanly with error report
@@ -237,6 +254,8 @@ public sealed class ModPackagerTests : IDisposable
             BuildCode: true,
             ValidateFirst: false));
         Assert.False(failReport.IsSuccess);
+        Assert.Equal(0, failReport.SizeBytes);
+        Assert.Equal(0, failReport.IncludedFileCount);
         Assert.True(failReport.ValidationErrorCount > 0);
         Assert.False(File.Exists(failZip));
     }
