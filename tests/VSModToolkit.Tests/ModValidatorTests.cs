@@ -307,7 +307,7 @@ public sealed class ModValidatorTests : IDisposable
             using Vintagestory.API.Server;
             public class UniCleanMod : ModSystem
             {
-                public override void Start(ICoreAPI api) { }
+                public override void Start(ICoreAPI api) { Vintagestory.API.Client.INetworkChannel ch = null!; _ = ch; }
                 public override void StartServerSide(ICoreServerAPI api) { }
                 public override void StartClientSide(ICoreClientAPI api)
                 {
@@ -541,6 +541,7 @@ public sealed class ModValidatorTests : IDisposable
         namespace Vintagestory.API.Client
         {
             public interface ICoreClientAPI : Vintagestory.API.Common.ICoreAPI { void ShowChat(); }
+            public interface INetworkChannel { }
             public class GuiDialog { public void TryOpen() { } }
         }
         namespace Cairo
