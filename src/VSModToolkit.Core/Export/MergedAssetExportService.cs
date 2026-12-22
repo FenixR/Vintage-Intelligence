@@ -330,7 +330,7 @@ public sealed class MergedAssetExportService
         details.Add($"{label} ({items.Count}): {sample}{suffix}");
     }
 
-    private static int CopyUntouchedVanillaAssets(VsInstallProfile profile, string assetsRoot, HashSet<string> writtenKeys)
+    internal static int CopyUntouchedVanillaAssets(VsInstallProfile profile, string assetsRoot, HashSet<string> writtenKeys)
     {
         var vanillaAssets = Path.Combine(profile.GamePath, "assets");
         if (!Directory.Exists(vanillaAssets)) return 0;
@@ -395,7 +395,7 @@ public sealed class MergedAssetExportService
         }
     }
 
-    private static string ResolveRuntimeExecutable(VsInstallProfile profile, string mode)
+    internal static string ResolveRuntimeExecutable(VsInstallProfile profile, string mode)
     {
         var exeName = mode == "client" ? "Vintagestory.exe" : "VintagestoryServer.exe";
         var exePath = Path.Combine(profile.GamePath, exeName);
@@ -551,7 +551,7 @@ public sealed class MergedAssetExportService
         try { proc.Kill(entireProcessTree: true); } catch { }
     }
 
-    private static MergedAssetExportReport FinalizeRuntimeReport(
+    internal static MergedAssetExportReport FinalizeRuntimeReport(
         MergedAssetExportRequest request,
         VsInstallProfile profile,
         string mode,
@@ -616,7 +616,7 @@ public sealed class MergedAssetExportService
                 : $"Runtime {mode} dumper reported error: {error}");
     }
 
-    private static MergedAssetExportReport BuildTimeoutReport(
+    internal static MergedAssetExportReport BuildTimeoutReport(
         VsInstallProfile profile,
         string mode,
         string worldKey,
@@ -677,7 +677,7 @@ public sealed class MergedAssetExportService
         return modsRootDir;
     }
 
-    private static void WriteDumperModSources(VsInstallProfile profile, string srcDir, string modOutDir)
+    internal static void WriteDumperModSources(VsInstallProfile profile, string srcDir, string modOutDir)
     {
         Directory.CreateDirectory(srcDir);
         Directory.CreateDirectory(modOutDir);
@@ -822,7 +822,7 @@ public sealed class MergedAssetExportService
         }
     }
 
-    private static List<string> BuildProcessArguments(string mode, string dataPath, string logPath, string worldName, List<string> modSearchDirs)
+    internal static List<string> BuildProcessArguments(string mode, string dataPath, string logPath, string worldName, List<string> modSearchDirs)
     {
         var args = new List<string>
         {
