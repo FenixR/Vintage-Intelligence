@@ -665,7 +665,7 @@ public static class CilSideIsolationScanner
         }
     }
 
-    private static string ResolveHandleTypeName(MetadataReader mr, EntityHandle handle)
+    internal static string ResolveHandleTypeName(MetadataReader mr, EntityHandle handle)
     {
         if (handle.IsNil) return "";
         return handle.Kind switch
@@ -689,7 +689,7 @@ public static class CilSideIsolationScanner
         }
     }
 
-    private static string GetTypeRefFullName(MetadataReader mr, TypeReference tr)
+    internal static string GetTypeRefFullName(MetadataReader mr, TypeReference tr)
     {
         var name = mr.GetString(tr.Name);
         var ns = mr.GetString(tr.Namespace);
@@ -701,7 +701,7 @@ public static class CilSideIsolationScanner
         return string.IsNullOrEmpty(ns) ? name : $"{ns}.{name}";
     }
 
-    private static string GetTypeFullName(MetadataReader mr, TypeDefinition td)
+    internal static string GetTypeFullName(MetadataReader mr, TypeDefinition td)
     {
         var name = mr.GetString(td.Name);
         var declaring = td.GetDeclaringType();
@@ -713,7 +713,7 @@ public static class CilSideIsolationScanner
         return string.IsNullOrEmpty(ns) ? name : $"{ns}.{name}";
     }
 
-    private static IEnumerable<string> ExtractTypeNames(string formatted)
+    internal static IEnumerable<string> ExtractTypeNames(string formatted)
     {
         if (string.IsNullOrWhiteSpace(formatted)) yield break;
         foreach (var part in formatted.Split(['<', '>', ',', '[', ']', '&', '*', ' '], StringSplitOptions.RemoveEmptyEntries))
@@ -722,7 +722,7 @@ public static class CilSideIsolationScanner
         }
     }
 
-    private static bool MatchesAnyNamespace(string fullTypeName, string[] prefixes)
+    internal static bool MatchesAnyNamespace(string fullTypeName, string[] prefixes)
     {
         if (string.IsNullOrEmpty(fullTypeName)) return false;
         foreach (var p in prefixes)
@@ -736,7 +736,7 @@ public static class CilSideIsolationScanner
         return false;
     }
 
-    private sealed class FullTypeNameProvider : ISignatureTypeProvider<string, object?>
+    internal sealed class FullTypeNameProvider : ISignatureTypeProvider<string, object?>
     {
         public string GetPrimitiveType(PrimitiveTypeCode typeCode) => typeCode.ToString();
         public string GetTypeFromDefinition(MetadataReader reader, TypeDefinitionHandle handle, byte rawTypeKind) =>
