@@ -1,0 +1,196 @@
+using System.IO.Compression;
+using System.Security.Cryptography;
+using VSModToolkit.Core.ApiIndex;
+using VSModToolkit.Core.Assets;
+using VSModToolkit.Core.InstallRegistry;
+using VSModToolkit.Core.Packaging;
+using VSModToolkit.Core.Validation;
+using Xunit;
+
+namespace VSModToolkit.Tests;
+
+public sealed class ModPackagerTests : IDisposable
+{
+    private readonly string _tempRoot;
+    private readonly string _fakeGameDir;
+    private readonly ModPackagerService _packager;
+
+    public ModPackagerTests()
+    {
+        _tempRoot = Path.Combine(Path.GetTempPath(), $"vsmod_pkg_{Guid.NewGuid():N}");
+        var homeDir = Path.Combine(_tempRoot, "home");
+        _fakeGameDir = Path.Combine(_tempRoot, "game");
+        Directory.CreateDirectory(homeDir);
+        Directory.CreateDirectory(_fakeGameDir);
+        File.WriteAllText(Path.Combine(_fakeGameDir, "VintagestoryAPI.dll"), "");
+
+        var paths = new ToolkitPaths(homeDir);
+        var registry = new InstallRegistryService(paths);
+        var profile = new VsInstallProfile(
+            VersionId: "1.22.7",
+            GamePath: _fakeGameDir,
+            Tfm: "net10.0",
+            ApiFileVersion: "1.22.0",
+            Alias: "test",
+            DefaultDataPath: Path.Combine(_tempRoot, "appdata"),
+            ModPaths: [],
+            IndexedAtUtc: null);
+        File.WriteAllText(paths.InstallsFilePath, Newtonsoft.Json.JsonConvert.SerializeObject(new
+        {
+            DefaultVersionId = "1.22.7",
+            Installs = new[] { profile }
+        }));
+
+        var assets = new AssetIndexService(registry);
+        var api = new ApiIndexService(registry);
+        var validator = new ModValidatorService(registry, assets, api);
+        _packager = new ModPackagerService(registry, validator);
+    }
+
+    public void Dispose()
+    {
+        try { if (Directory.Exists(_tempRoot)) Directory.Delete(_tempRoot, recursive: true); } catch { }
+    }
+
+    private string CreateContentMod(string name = "samplemod", string version = "1.2.3")
+    {
+        var modDir = Path.Combine(_tempRoot, name);
+        Directory.CreateDirectory(Path.Combine(modDir, "assets", name, "itemtypes"));
+        Directory.CreateDirectory(Path.Combine(modDir, "src"));
+        Directory.CreateDirectory(Path.Combine(modDir, "bin"));
+        Directory.CreateDirectory(Path.Combine(modDir, "obj"));
+        Directory.CreateDirectory(Path.Combine(modDir, "_notes"));
+        Directory.CreateDirectory(Path.Combine(modDir, "merged-assets", "default"));
+
+        File.WriteAllText(
+            Path.Combine(modDir, "modinfo.json"),
+            $$"""{"type":"content","modid":"{{name}}","name":"Sample Mod","version":"{{version}}"}""");
+        File.WriteAllText(
+            Path.Combine(modDir, "assets", name, "itemtypes", "gem.json"),
+            """{"code":"gem"}""");
+
+        // Dev junk & game DLLs that must be excluded
+        File.WriteAllText(Path.Combine(modDir, "src", "Helper.cs"), "class Helper {}");
+        File.WriteAllText(Path.Combine(modDir, "bin", "debug.dll"), "junk");
+        File.WriteAllText(Path.Combine(modDir, "obj", "cache.txt"), "junk");
+        File.WriteAllText(Path.Combine(modDir, "_notes", "todo.md"), "junk");
+        File.WriteAllText(Path.Combine(modDir, "merged-assets", "default", "_manifest.json"), "{}");
+        File.WriteAllText(Path.Combine(modDir, "Sample.cs"), "class Sample {}");
+        File.WriteAllText(Path.Combine(modDir, "Sample.csproj.user"), "junk");
+        File.WriteAllText(Path.Combine(modDir, "Sample.pdb"), "symbols");
+        File.WriteAllText(Path.Combine(modDir, "VintagestoryAPI.dll"), "game-dll");
+        File.WriteAllText(Path.Combine(modDir, "0Harmony.dll"), "game-dll");
+        File.WriteAllText(Path.Combine(modDir, "SampleMod.dll"), "mod-dll");
+
+        return modDir;
+    }
+
+    [Fact]
+    public void PackageMod_ExcludesDevFilesAndGameDlls_AndComputesSha256()
+    {
+        var modDir = CreateContentMod();
+        var outDir = Path.Combine(_tempRoot, "dist");
+
+        var report = _packager.PackageMod(new ModPackageRequest(
+            ModPath: modDir,
+            OutputPath: outDir,
+            BuildCode: false,
+            ValidateFirst: true));
+
+        Assert.True(report.IsSuccess, report.SummaryMessage);
+        Assert.Equal("samplemod", report.ModId);
+        Assert.Equal("1.2.3", report.ModVersion);
+        Assert.Equal(Path.Combine(outDir, "samplemod-1.2.3.zip"), report.OutputZipPath);
+        Assert.Equal(3, report.IncludedFileCount);
+        Assert.Equal(10, report.ExcludedFileCount);
+        Assert.True(report.SizeBytes > 0);
+
+        using var stream = File.OpenRead(report.OutputZipPath);
+        var expectedHash = Convert.ToHexStringLower(SHA256.HashData(stream));
+        Assert.Equal(expectedHash, report.Sha256);
+
+        using var zip = ZipFile.OpenRead(report.OutputZipPath);
+        var names = zip.Entries.Select(e => e.FullName).OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
+        Assert.Equal(["assets/samplemod/itemtypes/gem.json", "modinfo.json", "SampleMod.dll"], names);
+    }
+
+    [Fact]
+    public void PackageMod_IncludesPdbWhenRequested()
+    {
+        var modDir = CreateContentMod();
+        var outZip = Path.Combine(_tempRoot, "with-pdb.zip");
+
+        var report = _packager.PackageMod(new ModPackageRequest(
+            ModPath: modDir,
+            OutputPath: outZip,
+            BuildCode: false,
+            ValidateFirst: false,
+            IncludePdb: true));
+
+        Assert.True(report.IsSuccess, report.SummaryMessage);
+        using var zip = ZipFile.OpenRead(outZip);
+        Assert.Contains(zip.Entries, e => e.FullName == "Sample.pdb");
+    }
+
+    [Fact]
+    public void PackageMod_RefusesOverwriteUnlessFlagSet()
+    {
+        var modDir = CreateContentMod();
+        var outZip = Path.Combine(_tempRoot, "dup.zip");
+        File.WriteAllText(outZip, "existing");
+
+        Assert.Throws<InvalidOperationException>(() =>
+            _packager.PackageMod(new ModPackageRequest(ModPath: modDir, OutputPath: outZip, BuildCode: false, ValidateFirst: false)));
+
+        var report = _packager.PackageMod(new ModPackageRequest(
+            ModPath: modDir,
+            OutputPath: outZip,
+            BuildCode: false,
+            ValidateFirst: false,
+            Overwrite: true));
+        Assert.True(report.IsSuccess);
+    }
+
+    [Fact]
+    public void PackageMod_RejectsOutputInsideModOrGameDirectory()
+    {
+        var modDir = CreateContentMod();
+        Assert.Throws<InvalidOperationException>(() =>
+            _packager.PackageMod(new ModPackageRequest(ModPath: modDir, OutputPath: Path.Combine(modDir, "out.zip"), BuildCode: false)));
+        Assert.Throws<InvalidOperationException>(() =>
+            _packager.PackageMod(new ModPackageRequest(ModPath: modDir, OutputPath: Path.Combine(_fakeGameDir, "Mods", "out.zip"), BuildCode: false)));
+    }
+
+    [Fact]
+    public void PackageMod_AbortsWhenValidateFirstFindsErrors()
+    {
+        var modDir = Path.Combine(_tempRoot, "badmod");
+        Directory.CreateDirectory(modDir);
+        File.WriteAllText(Path.Combine(modDir, "modinfo.json"), """{"type":"invalidtype","modid":"badmod","name":"Bad","version":"1.0.0"}""");
+        var outZip = Path.Combine(_tempRoot, "badmod.zip");
+
+        var report = _packager.PackageMod(new ModPackageRequest(
+            ModPath: modDir,
+            OutputPath: outZip,
+            BuildCode: false,
+            ValidateFirst: true));
+
+        Assert.False(report.IsSuccess);
+        Assert.True(report.ValidationErrorCount > 0);
+        Assert.False(File.Exists(outZip));
+    }
+
+    [Fact]
+    public void PackageMod_ThrowsWhenMissingModInfo()
+    {
+        var modDir = Path.Combine(_tempRoot, "nomodinfo");
+        Directory.CreateDirectory(modDir);
+
+        Assert.Throws<InvalidOperationException>(() =>
+            _packager.PackageMod(new ModPackageRequest(ModPath: modDir, BuildCode: false)));
+
+        File.WriteAllText(Path.Combine(modDir, "modinfo.json"), """{"type":"content","modid":"onlyid"}""");
+        Assert.Throws<InvalidOperationException>(() =>
+            _packager.PackageMod(new ModPackageRequest(ModPath: modDir, BuildCode: false)));
+    }
+}

@@ -22,9 +22,10 @@ public sealed class ExportTools
     public string ExportMergedAssets(
         [Description("Path to target mod folder or .zip (optional in runtime mode to dump vanilla + modpack only; required in mode='static').")] string? modPath = null,
         [Description("Optional registered Vintage Story version or alias (supports 1.21.x, 1.22.7, 1.23.0, etc.).")] string? version = null,
-        [Description("Export mode: 'server' (default, captures C# AssetsLoaded/AssetsFinalize), 'client' (client-side C#), or 'static' (offline JSON patches only).")] string mode = "server",
+        [Description("Export mode: 'server' (default, captures C# AssetsLoaded/AssetsFinalize), 'client' (client-side C#), 'static' (offline JSON patches only), or 'diff' (compare outputDir vs compareDir).")] string mode = "server",
         [Description("World key subfolder name under '<cwd>/merged-assets/' (rewritten each run).")] string worldKey = "default",
-        [Description("Optional custom output directory override (must be empty or contain _manifest.json).")] string? outputDir = null,
+        [Description("Optional custom output directory override (must be empty or contain _manifest.json). Left directory in mode='diff'.")] string? outputDir = null,
+        [Description("Right export directory to compare against outputDir when mode='diff'.")] string? compareDir = null,
         [Description("If true, also include untouched vanilla JSON assets (default false).")] bool includeUntouchedVanilla = false,
         [Description("If true, also load mods from the registered install's ModPaths.")] bool includeInstalledModpack = false,
         [Description("Optional extra mod folder/.zip paths (semicolon, OS path separator, or JSON string array).")] string? extraModPathsCsv = null,
@@ -50,7 +51,8 @@ public sealed class ExportTools
                 ExtraModPaths: extraPaths,
                 EnabledModIds: enabledIds,
                 WorldConfigJson: worldConfigJson,
-                TimeoutSeconds: timeoutSeconds));
+                TimeoutSeconds: timeoutSeconds,
+                CompareDir: compareDir));
 
             var sb = new StringBuilder();
             var status = report.IsSuccess ? "PASS" : "FAIL";
