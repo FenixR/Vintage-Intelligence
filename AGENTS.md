@@ -48,7 +48,7 @@
 ## Serena Project Memories
 - `project/architecture_overview` — 3-project reflection parity, caching, and design rules (`BR-01`–`BR-10`).
 - `project/vs_engine_facts_123` — Live-verified Vintage Story 1.22.7 / 1.23.0 engine, JSON, CLI, and Harmony mechanics.
-- `project/milestone_roadmap` — Completed M1–M5 (`#1`–`#17`), `#16` polish, ModDB compliance docs, Point 4 dogfooding (`e6ad812` + `4b476d1`), `vs_export_merged_assets` + 500 MB `StorageHygieneService` (`5beb316` + `59a6f4d`), and Stages 1–3 (`031a435`, `1623e1c`, `2f3c89a`, `d2a62f0`; `127/127` tests, live `pre123` multiplayer smoke `PASS`, 13 tools).
+- `project/milestone_roadmap` — Completed M1–M5 (`#1`–`#17`), `#16` polish, ModDB compliance docs, Point 4 dogfooding (`e6ad812` + `4b476d1`), `vs_export_merged_assets` + 500 MB `StorageHygieneService` (`5beb316` + `59a6f4d`), and Stages 1–4 (`#18`–`#20`, `031a435`, `1623e1c`, `2f3c89a`, `d2a62f0`, `6383b48`..`a803071`; `140/140` tests, live `pre123` multiplayer smoke + `vs_package_mod` + `grid-recipes` diff `PASS`, 14 tools).
 - `project/AssetIndexService/game-domain-alias-and-full-read` — `game:` → `survival:`/`creative:` alias expansion, full-asset read in patch simulator, and 1.23 `pan.json` move.
 - `project/SandboxSmokeRunnerService/vs-cli-stdin-and-modcontainer-staging` — M3 CLI `--addModPath`, `ServerConsole` stdin `/stop`, `ModContainer` staging, and `main`/`debug` log dedup rules.
 - `project/Porting/pereader-signatures-obsolete-and-sqlite-diff` — M4 PEReader signature/obsolete accessor rules, duplicate-key/JArray JSON diffing, and SQLite snippet fast path.
