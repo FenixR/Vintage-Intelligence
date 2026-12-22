@@ -16,6 +16,7 @@
 
   <ItemGroup>
     <EmbeddedResource Include="..\..\templates\**\*.template" Link="Templates\%(RecursiveDir)%(Filename)%(Extension)" WithCulture="false" />
+    <InternalsVisibleTo Include="VSModToolkit.Tests" />
   </ItemGroup>
 
 </Project>

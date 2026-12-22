@@ -48,10 +48,10 @@ The repository (`VSModToolkit.slnx`) is organized into 4 `.NET 10.0` projects pl
 
 | Path | Role |
 | :--- | :--- |
-| `src/VSModToolkit.Core/` | Domain services: multi-version registry, 500 MB storage hygiene pruner, SQLite FTS5 asset & API indexers, `Newtonsoft.Json` relaxed JSON parser, `ICSharpCode.Decompiler`, embedded Tier 1-6 scaffolder, static & 1.23 CIL validator, `Tavis.JsonPatch` load-order simulator, post-load merged asset & runtime registry exporter, isolated sandbox smoke runner, 6-source log analyzer, `PEReader` version diff & porting auditor, and all 13 `[McpServerTool]` definitions. |
+| `src/VSModToolkit.Core/` | Domain services: multi-version registry, 500 MB storage hygiene pruner, SQLite FTS5 asset & API indexers, `Newtonsoft.Json` relaxed JSON parser, `ICSharpCode.Decompiler`, embedded Tier 1-6 scaffolder, static & 1.23 CIL validator, clean `.zip` mod packager, `Tavis.JsonPatch` load-order simulator, post-load merged asset & runtime registry exporter (`diff` included), isolated sandbox smoke runner, 6-source log analyzer, `PEReader` version diff & porting auditor, and all 14 `[McpServerTool]` definitions. |
 | `src/VSModToolkit.MCP/` | Stdio MCP server (`ModelContextProtocol`). All logs route strictly to `stderr` so `stdout` remains pure JSON-RPC. |
 | `src/VSModToolkit.CLI/` | Reflection-driven CLI (`vsmod`) that automatically mirrors every `[McpServerTool]` in `Core` with exact `camelCase` parameter binding and non-zero exit codes on `"ERROR:"` responses. |
-| `tests/VSModToolkit.Tests/` | `113` `xUnit` + `FsCheck.Xunit` unit, property, packaging, storage hygiene, export, and optional live-install integration tests. |
+| `tests/VSModToolkit.Tests/` | `135` `xUnit` + `FsCheck.Xunit` unit, property, packaging, storage hygiene, export, and optional live-install integration tests. |
 | `templates/` | Embedded `theme`, `content`, and `code` (`.NET 10`, `<Private>false</Private>`) mod scaffolds. |
 | `skills/` | 4 TDD-verified cross-harness `SKILL.md` agent skills (`modding-vintage-story`, `authoring-vs-json-assets`, `building-vs-code-mods`, `porting-and-debugging-vs-mods`). |
 | `plugin.json`, `.claude-plugin/plugin.json`, `mcp_config.json`, `.mcp.json.example`, `assets/logo.svg` | Cross-harness plugin and MCP packaging manifests. |
@@ -86,7 +86,7 @@ Zero game binaries, vanilla assets, or credentials are stored in this repository
 # 1. Verify .NET 10 SDK, build Release, publish MCP/CLI + standalone plugin bundle, and register installs
 .\scripts\setup.ps1 -GamePaths "C:\Games\Vintagestory1.22", "C:\Games\VintagestoryPre1.23"
 
-# 2. List all 13 tools via the reflection-parity CLI
+# 2. List all 14 tools via the reflection-parity CLI
 dotnet .\publish\cli\vsmod.dll list-tools
 
 # 3. Inspect registered installs (or set a default alias)
@@ -94,7 +94,7 @@ dotnet .\publish\cli\vsmod.dll vs_register_install --gamePath "C:\Games\Vintages
 dotnet .\publish\cli\vsmod.dll vs_register_install --gamePath "C:\Games\Vintagestory1.22" --alias stable122 --setAsDefault false
 dotnet .\publish\cli\vsmod.dll vs_list_installs
 
-# 4. Run offline unit & packaging tests (113 tests)
+# 4. Run offline unit & packaging tests (135 tests)
 .\scripts\test.ps1
 
 # 5. Optional: run tests including live game integration tests against a local install
@@ -128,9 +128,9 @@ Run `.\scripts\publish.ps1` first to generate `publish/mcp/`, `publish/cli/`, an
 
 ---
 
-## Complete 13-Tool Reference
+## Complete 14-Tool Reference
 
-All 13 tools share identical `camelCase` parameter names across MCP and `vsmod` CLI.
+All 14 tools share identical `camelCase` parameter names across MCP and `vsmod` CLI.
 
 ### A. Multi-Version Install Registry
 

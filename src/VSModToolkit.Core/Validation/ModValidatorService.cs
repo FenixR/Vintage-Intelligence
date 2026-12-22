@@ -30,7 +30,7 @@ public sealed partial class ModValidatorService
         "Universal", "Client", "Server"
     };
 
-    private static readonly HashSet<string> GameProvidedDlls = new(StringComparer.OrdinalIgnoreCase)
+    internal static readonly HashSet<string> GameProvidedDlls = new(StringComparer.OrdinalIgnoreCase)
     {
         "VintagestoryAPI.dll",
         "VintagestoryLib.dll",
@@ -898,7 +898,7 @@ public sealed partial class ModValidatorService
         return found;
     }
 
-    private static void TryBuildCsproj(
+    internal static void TryBuildCsproj(
         string csprojPath,
         string gamePath,
         string buildOutDir,
