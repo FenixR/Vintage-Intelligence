@@ -419,6 +419,221 @@ public sealed class SandboxSmokeRunnerTests : IDisposable
         Assert.False(Directory.Exists(report.SandboxLogPath));
     }
 
+    [Fact]
+    public void RunSmokeTest_MultiplayerMode_HappyPath_JoinsAndStopsBothSides()
+    {
+        var modDir = CreateModDir("mpmod", "Content", "Universal");
+        var seenModes = new List<string>();
+        string? serverPort = null;
+        string? clientConnect = null;
+        SmokeSignal? clientSignal = null;
+        SmokeSignal? serverSignal = null;
+
+        var fake = new FakeProcessRunner((spec, monitor) =>
+        {
+            if (spec.IsHeadlessServer)
+            {
+                seenModes.Add("server");
+                var portIdx = spec.Arguments.ToList().IndexOf("--port");
+                Assert.True(portIdx >= 0);
+                serverPort = spec.Arguments[portIdx + 1];
+
+                File.WriteAllText(Path.Combine(spec.LogDirectory, "server-main.log"), """
+                    1.1.2026 12:00:00 [Notification] Mods, sorted by dependency: game, survival, mpmod
+                    1.1.2026 12:00:02 [Event] Dedicated Server now running on 127.0.0.1!
+                    """);
+                serverSignal = monitor(new SmokeMonitorContext("Dedicated Server now running", ""));
+                return new SmokeProcessResult(0, false, serverSignal == SmokeSignal.SendServerStop, "", "");
+            }
+            else
+            {
+                seenModes.Add("client");
+                var connIdx = spec.Arguments.ToList().IndexOf("--connect");
+                Assert.True(connIdx >= 0);
+                clientConnect = spec.Arguments[connIdx + 1];
+
+                // Append server join line after client connects, then emit client level finalize
+                var serverLog = Path.Combine(Path.GetDirectoryName(spec.LogDirectory)!, "server-logs", "server-main.log");
+                File.AppendAllText(serverLog, "\n1.1.2026 12:00:04 [Notification] Tester 127.0.0.1:50000 joins.\n");
+                File.WriteAllText(Path.Combine(spec.LogDirectory, "client-main.log"), """
+                    1.1.2026 12:00:03 [Notification] Mods, sorted by dependency: game, survival, mpmod
+                    1.1.2026 12:00:05 [Notification] Received level finalize
+                    """);
+                clientSignal = monitor(new SmokeMonitorContext("Received level finalize", ""));
+                return new SmokeProcessResult(0, false, clientSignal == SmokeSignal.TerminateClientWindow, "", "");
+            }
+        });
+
+        var runner = new SandboxSmokeRunnerService(_registry, new LogAnalyzerService(), fake);
+        var report = runner.RunSmokeTest(new SmokeRunRequest(modDir, Mode: "multiplayer", KeepLogs: false));
+
+        Assert.Equal(["server", "client"], seenModes);
+        Assert.Equal($"127.0.0.1:{serverPort}", clientConnect);
+        Assert.Equal(SmokeSignal.TerminateClientWindow, clientSignal);
+        Assert.Equal(SmokeSignal.SendServerStop, serverSignal);
+        Assert.True(report.IsSuccess, report.SummaryMessage);
+        Assert.Equal(SmokeOutcome.Completed, report.Outcome);
+        Assert.NotNull(report.LogReport);
+        Assert.NotNull(report.ClientLogReport);
+    }
+
+    [Fact]
+    public void RunSmokeTest_MultiplayerMode_ServerFailsEarly_DoesNotLaunchClient()
+    {
+        var modDir = CreateModDir("mpfail", "Content", "Universal");
+        int callCount = 0;
+
+        var fake = new FakeProcessRunner((spec, monitor) =>
+        {
+            callCount++;
+            File.WriteAllText(Path.Combine(spec.LogDirectory, "server-main.log"),
+                "1.1.2026 12:00:00 [Fatal] Server crashed during startup\n");
+            monitor(new SmokeMonitorContext("Server crashed", ""));
+            return new SmokeProcessResult(1, false, false, "", "fatal crash");
+        });
+
+        var runner = new SandboxSmokeRunnerService(_registry, new LogAnalyzerService(), fake);
+        var report = runner.RunSmokeTest(new SmokeRunRequest(modDir, Mode: "multiplayer"));
+
+        Assert.Equal(1, callCount);
+        Assert.False(report.IsSuccess);
+        Assert.Equal(SmokeOutcome.CrashedOrFailed, report.Outcome);
+        Assert.Null(report.ClientLogReport);
+    }
+
+    [Fact]
+    public void RunSmokeTest_MultiplayerMode_ClientAuthRequired_TearsDownServerCleanly()
+    {
+        var modDir = CreateModDir("mpauth", "Content", "Universal");
+        SmokeSignal? serverSignal = null;
+
+        var fake = new FakeProcessRunner((spec, monitor) =>
+        {
+            if (spec.IsHeadlessServer)
+            {
+                File.WriteAllText(Path.Combine(spec.LogDirectory, "server-main.log"),
+                    "1.1.2026 12:00:01 [Notification] Dedicated Server now running\n");
+                serverSignal = monitor(new SmokeMonitorContext("Dedicated Server now running", ""));
+                return new SmokeProcessResult(0, false, serverSignal == SmokeSignal.SendServerStop, "", "");
+            }
+
+            File.WriteAllText(Path.Combine(spec.LogDirectory, "client-main.log"),
+                "1.1.2026 12:00:02 [Warning] Cached session key is invalid, require login\n");
+            var sig = monitor(new SmokeMonitorContext("Cached session key is invalid, require login", ""));
+            Assert.Equal(SmokeSignal.TerminateClientWindow, sig);
+            return new SmokeProcessResult(0, false, true, "", "");
+        });
+
+        var runner = new SandboxSmokeRunnerService(_registry, new LogAnalyzerService(), fake);
+        var report = runner.RunSmokeTest(new SmokeRunRequest(modDir, Mode: "multiplayer"));
+
+        Assert.False(report.IsSuccess);
+        Assert.Equal(SmokeOutcome.ClientAuthRequired, report.Outcome);
+        Assert.Equal(SmokeSignal.SendServerStop, serverSignal);
+    }
+
+    [Fact]
+    public void RunSmokeTest_MultiplayerMode_FailsOnClientTargetModError()
+    {
+        var modDir = CreateModDir("mpcerr", "Content", "Universal");
+
+        var fake = new FakeProcessRunner((spec, monitor) =>
+        {
+            if (spec.IsHeadlessServer)
+            {
+                File.WriteAllText(Path.Combine(spec.LogDirectory, "server-main.log"), """
+                    1.1.2026 12:00:00 [Notification] Mods, sorted by dependency: game, survival, mpcerr
+                    1.1.2026 12:00:01 [Event] Dedicated Server now running
+                    """);
+                monitor(new SmokeMonitorContext("Dedicated Server now running", ""));
+                return new SmokeProcessResult(0, false, true, "", "");
+            }
+
+            var serverLog = Path.Combine(Path.GetDirectoryName(spec.LogDirectory)!, "server-logs", "server-main.log");
+            File.AppendAllText(serverLog, "\n1.1.2026 12:00:02 [Notification] Tester 127.0.0.1:50001 joins.\n");
+            File.WriteAllText(Path.Combine(spec.LogDirectory, "client-main.log"), """
+                1.1.2026 12:00:02 [Notification] Mods, sorted by dependency: game, survival, mpcerr
+                1.1.2026 12:00:02 [Error] [mpcerr] Client handler blew up
+                1.1.2026 12:00:03 [Notification] Received level finalize
+                """);
+            monitor(new SmokeMonitorContext("Received level finalize", ""));
+            return new SmokeProcessResult(0, false, true, "", "");
+        });
+
+        var runner = new SandboxSmokeRunnerService(_registry, new LogAnalyzerService(), fake);
+        var report = runner.RunSmokeTest(new SmokeRunRequest(modDir, Mode: "multiplayer"));
+
+        Assert.False(report.IsSuccess);
+        Assert.Equal(SmokeOutcome.CrashedOrFailed, report.Outcome);
+        Assert.Contains("mpcerr", report.SummaryMessage);
+    }
+
+    [Fact]
+    public void RunSmokeTest_MultiplayerMode_FailsWhenServerNeverSeesPlayerJoin()
+    {
+        var modDir = CreateModDir("mpnojoin", "Content", "Universal");
+        SmokeSignal? clientSignal = null;
+
+        var fake = new FakeProcessRunner((spec, monitor) =>
+        {
+            if (spec.IsHeadlessServer)
+            {
+                File.WriteAllText(Path.Combine(spec.LogDirectory, "server-main.log"), """
+                    1.1.2026 12:00:00 [Notification] Mods, sorted by dependency: game, survival, mpnojoin
+                    1.1.2026 12:00:01 [Event] Dedicated Server now running
+                    """);
+                monitor(new SmokeMonitorContext("Dedicated Server now running", ""));
+                return new SmokeProcessResult(0, false, true, "", "");
+            }
+
+            File.WriteAllText(Path.Combine(spec.LogDirectory, "client-main.log"), """
+                1.1.2026 12:00:02 [Notification] Mods, sorted by dependency: game, survival, mpnojoin
+                1.1.2026 12:00:03 [Notification] Received level finalize
+                """);
+            clientSignal = monitor(new SmokeMonitorContext("Received level finalize", ""));
+            return new SmokeProcessResult(0, false, false, "", "");
+        });
+
+        var runner = new SandboxSmokeRunnerService(_registry, new LogAnalyzerService(), fake);
+        var report = runner.RunSmokeTest(new SmokeRunRequest(modDir, Mode: "multiplayer"));
+
+        Assert.Equal(SmokeSignal.Continue, clientSignal);
+        Assert.False(report.IsSuccess);
+        Assert.Equal(SmokeOutcome.CrashedOrFailed, report.Outcome);
+    }
+
+    [Fact]
+    public void RunSmokeTest_MultiplayerMode_FailsWhenClientNeverFinalizes()
+    {
+        var modDir = CreateModDir("mpnofin", "Content", "Universal");
+
+        var fake = new FakeProcessRunner((spec, monitor) =>
+        {
+            if (spec.IsHeadlessServer)
+            {
+                File.WriteAllText(Path.Combine(spec.LogDirectory, "server-main.log"), """
+                    1.1.2026 12:00:00 [Notification] Mods, sorted by dependency: game, survival, mpnofin
+                    1.1.2026 12:00:01 [Event] Dedicated Server now running
+                    """);
+                monitor(new SmokeMonitorContext("Dedicated Server now running", ""));
+                return new SmokeProcessResult(0, false, true, "", "");
+            }
+
+            var serverLog = Path.Combine(Path.GetDirectoryName(spec.LogDirectory)!, "server-logs", "server-main.log");
+            File.AppendAllText(serverLog, "\n1.1.2026 12:00:02 [Notification] Tester 127.0.0.1:50002 joins.\n");
+            File.WriteAllText(Path.Combine(spec.LogDirectory, "client-main.log"),
+                "1.1.2026 12:00:02 [Notification] Mods, sorted by dependency: game, survival, mpnofin\n");
+            monitor(new SmokeMonitorContext("Connecting...", ""));
+            return new SmokeProcessResult(0, false, false, "", "");
+        });
+
+        var runner = new SandboxSmokeRunnerService(_registry, new LogAnalyzerService(), fake);
+        var report = runner.RunSmokeTest(new SmokeRunRequest(modDir, Mode: "multiplayer"));
+
+        Assert.False(report.IsSuccess);
+        Assert.Equal(SmokeOutcome.CrashedOrFailed, report.Outcome);
+    }
+
     private string CreateModDir(string modId, string type, string side)
     {
         var dir = Path.Combine(_tempRoot, "mod_" + modId + "_" + Guid.NewGuid().ToString("N")[..6]);
