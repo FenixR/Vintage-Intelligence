@@ -171,14 +171,15 @@ public sealed class MergedAssetExportTests : IDisposable
         File.WriteAllText(Path.Combine(left, "registry", "items.json"), """["mymod:gem"]""");
         File.WriteAllText(Path.Combine(right, "registry", "items.json"), """["mymod:gem"]""");
         File.WriteAllText(Path.Combine(left, "registry", "grid-recipes.json"), """[{"name":"mymod:r1","output":"mymod:gem"},{"name":"mymod:r2","output":"mymod:only"},{"output":"mymod:outonly"}]""");
-        File.WriteAllText(Path.Combine(right, "registry", "grid-recipes.json"), """[{"name":"mymod:r1","output":"mymod:gem"},{"output":"mymod:outonly"}]""");
+        File.WriteAllText(Path.Combine(right, "registry", "grid-recipes.json"), """[{"name":"mymod:r1","output":"mymod:gem"}]""");
 
         // Same JSON content with different whitespace -> must match after normalization
         File.WriteAllText(Path.Combine(left, "assets", "mymod", "same.json"), "{ code: \"same\", a: 1 }");
         File.WriteAllText(Path.Combine(right, "assets", "mymod", "same.json"), "{\"code\":\"same\",\"a\":1}");
-        // Modified content
+        // Modified content and one-sided right asset
         File.WriteAllText(Path.Combine(left, "assets", "mymod", "changed.json"), """{"v":1}""");
         File.WriteAllText(Path.Combine(right, "assets", "mymod", "changed.json"), """{"v":2}""");
+        File.WriteAllText(Path.Combine(right, "assets", "mymod", "only-right.json"), """{"v":3}""");
 
         var diffReport = _exporter.ExportMergedAssets(new MergedAssetExportRequest(
             Mode: "diff",
@@ -190,14 +191,29 @@ public sealed class MergedAssetExportTests : IDisposable
         Assert.Equal("diff", diffReport.Mode);
         Assert.Equal(2, diffReport.BlocksCount);
         Assert.Equal(0, diffReport.ItemsCount);
-        Assert.Equal(1, diffReport.RecipesCount);
-        Assert.Equal(1, diffReport.JsonAssetsWritten);
-        Assert.Contains("Found 4 mismatch(es)", diffReport.SummaryMessage);
+        Assert.Equal(2, diffReport.RecipesCount);
+        Assert.Equal(2, diffReport.JsonAssetsWritten);
+        Assert.Contains("Found 6 mismatch(es)", diffReport.SummaryMessage);
         Assert.Contains("mymod:r2->mymod:only", diffReport.SummaryMessage);
+        Assert.Contains("->mymod:outonly", diffReport.SummaryMessage);
         Assert.Contains("mymod:serveronly", diffReport.SummaryMessage);
         Assert.Contains("mymod:clientonly", diffReport.SummaryMessage);
         Assert.Contains("mymod/changed.json", diffReport.SummaryMessage);
+        Assert.Contains("mymod/only-right.json", diffReport.SummaryMessage);
         Assert.DoesNotContain("mymod/same.json", diffReport.SummaryMessage);
+
+        // Single detail line still renders Samples: header
+        var singleLeft = Path.Combine(_tempRoot, "diff-single-left");
+        var singleRight = Path.Combine(_tempRoot, "diff-single-right");
+        Directory.CreateDirectory(Path.Combine(singleLeft, "assets", "mymod"));
+        Directory.CreateDirectory(Path.Combine(singleRight, "assets", "mymod"));
+        File.WriteAllText(Path.Combine(singleLeft, "assets", "mymod", "a.json"), """{"v":1}""");
+        var singleReport = _exporter.ExportMergedAssets(new MergedAssetExportRequest(
+            Mode: "diff",
+            OutputDir: singleLeft,
+            CompareDir: singleRight));
+        Assert.False(singleReport.IsSuccess);
+        Assert.Contains("Samples:", singleReport.SummaryMessage);
 
         // Identical comparison passes with 0 mismatches
         var selfReport = _exporter.ExportMergedAssets(new MergedAssetExportRequest(

@@ -81,6 +81,8 @@ public sealed class ModPackagerTests : IDisposable
         File.WriteAllText(Path.Combine(modDir, "VintagestoryAPI.dll"), "game-dll");
         File.WriteAllText(Path.Combine(modDir, "0Harmony.dll"), "game-dll");
         File.WriteAllText(Path.Combine(modDir, "SampleMod.dll"), "mod-dll");
+        // File whose basename matches an excluded directory name must stay included
+        File.WriteAllText(Path.Combine(modDir, "assets", name, "itemtypes", "bin"), "keep-me");
 
         return modDir;
     }
@@ -101,7 +103,7 @@ public sealed class ModPackagerTests : IDisposable
         Assert.Equal("samplemod", report.ModId);
         Assert.Equal("1.2.3", report.ModVersion);
         Assert.Equal(Path.Combine(outDir, "samplemod-1.2.3.zip"), report.OutputZipPath);
-        Assert.Equal(3, report.IncludedFileCount);
+        Assert.Equal(4, report.IncludedFileCount);
         Assert.Equal(10, report.ExcludedFileCount);
         Assert.True(report.SizeBytes > 0);
 
@@ -111,7 +113,7 @@ public sealed class ModPackagerTests : IDisposable
 
         using var zip = ZipFile.OpenRead(report.OutputZipPath);
         var names = zip.Entries.Select(e => e.FullName).OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
-        Assert.Equal(["assets/samplemod/itemtypes/gem.json", "modinfo.json", "SampleMod.dll"], names);
+        Assert.Equal(["assets/samplemod/itemtypes/bin", "assets/samplemod/itemtypes/gem.json", "modinfo.json", "SampleMod.dll"], names);
     }
 
     [Fact]
