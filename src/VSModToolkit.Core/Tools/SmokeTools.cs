@@ -22,7 +22,7 @@ public sealed class SmokeTools
     public string RunSmokeTest(
         [Description("Path to unpacked mod directory or packaged .zip mod archive to smoke-test.")] string modPath,
         [Description("Optional registered Vintage Story version or alias.")] string? version = null,
-        [Description("Smoke test mode: 'server' (default, headless VintagestoryServer.exe) or 'client' (Vintagestory.exe test world).")] string mode = "server",
+        [Description("Smoke test mode: 'server' (default, headless VintagestoryServer.exe), 'client' (Vintagestory.exe test world), or 'multiplayer' (isolated headless server + connected client on loopback).")] string mode = "server",
         [Description("If true, also layer all registered ModPaths from the VS install via zero-copy --addModPath (default false).")] bool includeInstalledModpack = false,
         [Description("Optional semicolon-separated paths to extra modpack folders or individual mod folders/.zips to layer via --addModPath.")] string? extraModPathsCsv = null,
         [Description("Maximum seconds to wait for startup readiness before terminating (15-600, default 90).")] int timeoutSeconds = 90,
@@ -68,7 +68,18 @@ public sealed class SmokeTools
             if (report.LogReport is not null)
             {
                 sb.AppendLine();
+                if (report.ClientLogReport is not null)
+                {
+                    sb.AppendLine("## Server Logs");
+                }
                 sb.AppendLine(LogTools.FormatReport(report.LogReport, onlyTargetMod: false, maxFindings: 50));
+            }
+
+            if (report.ClientLogReport is not null)
+            {
+                sb.AppendLine();
+                sb.AppendLine("## Client Logs");
+                sb.AppendLine(LogTools.FormatReport(report.ClientLogReport, onlyTargetMod: false, maxFindings: 50));
             }
 
             return sb.ToString().TrimEnd();
