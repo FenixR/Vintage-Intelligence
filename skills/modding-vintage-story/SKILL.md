@@ -20,3 +20,5 @@ description: Use when creating, modifying, patching, porting, or debugging any V
 - Using C#/`0Harmony` for stat, drop, or recipe tweaks solvable at Tier 2 `JsonPatch`.
 - Guessing `domain: "game"`, patch paths, or `"side": "Server"` on shared stats before reading live assets.
 - Acting without loading the required sub-skill.
+
+- **Packaging (`vs_package_mod`):** Non-blocking reminder: never repackage/redistribute other authors' mods without permission.
