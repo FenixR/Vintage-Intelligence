@@ -1,7 +1,9 @@
+using System.Diagnostics;
 using VSModToolkit.Core.Assets;
 using VSModToolkit.Core.Export;
 using VSModToolkit.Core.InstallRegistry;
 using VSModToolkit.Core.Patches;
+using VSModToolkit.Core.Tools;
 using Xunit;
 
 namespace VSModToolkit.Tests;
@@ -237,5 +239,100 @@ public sealed class MergedAssetExportTests : IDisposable
                 Mode: "diff",
                 OutputDir: existing,
                 CompareDir: Path.Combine(_tempRoot, "missing"))));
+    }
+
+    [Fact]
+    public void RuntimeHelpers_CoverVanillaCopy_Finalize_Timeout_SearchDirs_Args_AndExeResolution()
+    {
+        // CopyUntouchedVanillaAssets skips already-written keys
+        var outAssets = Path.Combine(_tempRoot, "vanilla-copy");
+        Directory.CreateDirectory(outAssets);
+        var written = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        Assert.Equal(1, MergedAssetExportService.CopyUntouchedVanillaAssets(_profile, outAssets, written));
+        Assert.True(File.Exists(Path.Combine(outAssets, "survival", "itemtypes", "apple.json")));
+        written.Add("survival:itemtypes/apple.json");
+        Assert.Equal(0, MergedAssetExportService.CopyUntouchedVanillaAssets(_profile, outAssets, written));
+
+        // ResolveRuntimeExecutable throws when missing, returns path when present
+        Assert.Throws<InvalidOperationException>(() => MergedAssetExportService.ResolveRuntimeExecutable(_profile, "server"));
+        var fakeExe = Path.Combine(_fakeGameDir, "VintagestoryServer.exe");
+        File.WriteAllText(fakeExe, "");
+        Assert.Equal(fakeExe, MergedAssetExportService.ResolveRuntimeExecutable(_profile, "server"));
+
+        // BuildProcessArguments for server & client modes
+        var srvArgs = MergedAssetExportService.BuildProcessArguments("server", "d", "l", "w", ["m1"]);
+        Assert.Contains("--ip", srvArgs);
+        Assert.Contains("--addModPath", srvArgs);
+        var cliArgs = MergedAssetExportService.BuildProcessArguments("client", "d", "l", "w", []);
+        Assert.Contains("-o", cliArgs);
+        Assert.DoesNotContain("--addModPath", cliArgs);
+
+        // PrepareRuntimeModSearchDirs stages folder mod, extra dir, and extra zip
+        var dumperRoot = Path.Combine(_tempRoot, "dumper");
+        var stagedDir = Path.Combine(_tempRoot, "staged");
+        var extraDir = Path.Combine(_tempRoot, "extra-dir");
+        var targetMod = Path.Combine(_tempRoot, "target-mod");
+        Directory.CreateDirectory(Path.Combine(targetMod, "bin"));
+        File.WriteAllText(Path.Combine(targetMod, "modinfo.json"), "{}");
+        File.WriteAllText(Path.Combine(targetMod, "bin", "skip.dll"), "");
+        Directory.CreateDirectory(dumperRoot);
+        Directory.CreateDirectory(stagedDir);
+        Directory.CreateDirectory(extraDir);
+        var extraZip = Path.Combine(_tempRoot, "extra.zip");
+        File.WriteAllText(extraZip, "zip");
+        var searchDirs = MergedAssetExportService.PrepareRuntimeModSearchDirs(
+            new MergedAssetExportRequest(ModPath: targetMod, IncludeInstalledModpack: true, ExtraModPaths: [extraDir, extraZip]),
+            _profile with { ModPaths = [extraDir] },
+            dumperRoot,
+            stagedDir);
+        Assert.Contains(extraDir, searchDirs);
+        Assert.True(File.Exists(Path.Combine(stagedDir, "extra.zip")));
+        Assert.True(File.Exists(Path.Combine(stagedDir, "target-mod", "modinfo.json")));
+        Assert.False(Directory.Exists(Path.Combine(stagedDir, "target-mod", "bin")));
+
+        // FinalizeRuntimeReport: timeout, ok, and error status
+        var runOut = Path.Combine(_tempRoot, "finalize-out");
+        Directory.CreateDirectory(runOut);
+        var statusFile = Path.Combine(runOut, "_dumper_status.json");
+        var sw = Stopwatch.StartNew();
+        var timeout = MergedAssetExportService.FinalizeRuntimeReport(
+            new MergedAssetExportRequest(), _profile, "server", "w", runOut, statusFile, false, "line1\nline2", 60, sw);
+        Assert.False(timeout.IsSuccess);
+        Assert.Contains("line1 | line2", timeout.SummaryMessage);
+
+        File.WriteAllText(statusFile, """{"ok":true,"phase":"RunGame","assetsWritten":3,"blocksCount":10,"itemsCount":5,"entitiesCount":2,"recipesCount":4}""");
+        var ok = MergedAssetExportService.FinalizeRuntimeReport(
+            new MergedAssetExportRequest(), _profile, "server", "w", runOut, statusFile, true, "", 60, sw);
+        Assert.True(ok.IsSuccess);
+        Assert.Equal(10, ok.BlocksCount);
+        Assert.True(File.Exists(Path.Combine(runOut, MergedAssetExportService.ManifestFileName)));
+
+        File.WriteAllText(statusFile, """{"ok":false,"error":"boom"}""");
+        var err = MergedAssetExportService.FinalizeRuntimeReport(
+            new MergedAssetExportRequest(), _profile, "client", "w", runOut, statusFile, true, "", 60, sw);
+        Assert.False(err.IsSuccess);
+        Assert.Contains("boom", err.SummaryMessage);
+
+        // WriteDumperModSources writes csproj, code, and modinfo
+        var srcDir = Path.Combine(_tempRoot, "dumper-src");
+        var modOutDir = Path.Combine(_tempRoot, "dumper-out");
+        MergedAssetExportService.WriteDumperModSources(_profile, srcDir, modOutDir);
+        Assert.True(File.Exists(Path.Combine(srcDir, "AssetDumperModSystem.cs")));
+        Assert.True(File.Exists(Path.Combine(modOutDir, "modinfo.json")));
+    }
+
+    [Fact]
+    public void ExportTools_FormatsSuccessAndErrorResponses()
+    {
+        var tool = new ExportTools(_exporter);
+        var dir = Path.Combine(_tempRoot, "tool-export");
+        Directory.CreateDirectory(dir);
+
+        var ok = tool.ExportMergedAssets(mode: "diff", outputDir: dir, compareDir: dir);
+        Assert.Contains("[PASS | Mode: diff", ok);
+        Assert.Contains("0 mismatches", ok);
+
+        var err = tool.ExportMergedAssets(mode: "bogus");
+        Assert.StartsWith("ERROR:", err);
     }
 }

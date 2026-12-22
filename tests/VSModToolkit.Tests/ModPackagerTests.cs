@@ -4,6 +4,7 @@ using VSModToolkit.Core.ApiIndex;
 using VSModToolkit.Core.Assets;
 using VSModToolkit.Core.InstallRegistry;
 using VSModToolkit.Core.Packaging;
+using VSModToolkit.Core.Tools;
 using VSModToolkit.Core.Validation;
 using Xunit;
 
@@ -194,5 +195,93 @@ public sealed class ModPackagerTests : IDisposable
         File.WriteAllText(Path.Combine(modDir, "modinfo.json"), """{"type":"content","modid":"onlyid"}""");
         Assert.Throws<InvalidOperationException>(() =>
             _packager.PackageMod(new ModPackageRequest(ModPath: modDir, BuildCode: false)));
+    }
+
+    [Fact]
+    public void PackageMod_BuildsSyntheticCsproj_IncludesPdb_AndAbortsOnBuildError()
+    {
+        var modDir = Path.Combine(_tempRoot, "codemod");
+        Directory.CreateDirectory(modDir);
+        File.WriteAllText(Path.Combine(modDir, "modinfo.json"), """{"type":"code","modid":"codemod","name":"Code Mod","version":"2.0.0"}""");
+        File.WriteAllText(Path.Combine(modDir, "codemod.csproj"), """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <TargetFramework>net10.0</TargetFramework>
+                <ImplicitUsings>enable</ImplicitUsings>
+              </PropertyGroup>
+            </Project>
+            """);
+        File.WriteAllText(Path.Combine(modDir, "Class1.cs"), "namespace CodeMod; public sealed class Ping { public int Ok => 1; }");
+
+        var outZip = Path.Combine(_tempRoot, "codemod-out.zip");
+        var report = _packager.PackageMod(new ModPackageRequest(
+            ModPath: modDir,
+            OutputPath: outZip,
+            BuildCode: true,
+            ValidateFirst: false,
+            IncludePdb: true));
+
+        Assert.True(report.IsSuccess, report.SummaryMessage);
+        using (var zip = ZipFile.OpenRead(outZip))
+        {
+            Assert.Contains(zip.Entries, e => e.FullName == "codemod.dll");
+            Assert.Contains(zip.Entries, e => e.FullName == "codemod.pdb");
+        }
+
+        // Break compilation and ensure packaging aborts cleanly with error report
+        File.WriteAllText(Path.Combine(modDir, "Class1.cs"), "invalid csharp {{{");
+        var failZip = Path.Combine(_tempRoot, "codemod-fail.zip");
+        var failReport = _packager.PackageMod(new ModPackageRequest(
+            ModPath: modDir,
+            OutputPath: failZip,
+            BuildCode: true,
+            ValidateFirst: false));
+        Assert.False(failReport.IsSuccess);
+        Assert.True(failReport.ValidationErrorCount > 0);
+        Assert.False(File.Exists(failZip));
+    }
+
+    [Fact]
+    public void PackageMod_AbortsWhenCsprojPresentAndNoInstallRegistered()
+    {
+        var emptyHome = Path.Combine(_tempRoot, "empty-home");
+        Directory.CreateDirectory(emptyHome);
+        var paths = new ToolkitPaths(emptyHome);
+        var reg = new InstallRegistryService(paths);
+        var validator = new ModValidatorService(reg, new AssetIndexService(reg), new ApiIndexService(reg));
+        var packager = new ModPackagerService(reg, validator);
+
+        var modDir = Path.Combine(_tempRoot, "noinstallmod");
+        Directory.CreateDirectory(modDir);
+        File.WriteAllText(Path.Combine(modDir, "modinfo.json"), """{"type":"code","modid":"noinstallmod","name":"No Install","version":"1.0.0"}""");
+        File.WriteAllText(Path.Combine(modDir, "noinstallmod.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>");
+
+        var prev = Environment.GetEnvironmentVariable("VINTAGE_STORY");
+        try
+        {
+            Environment.SetEnvironmentVariable("VINTAGE_STORY", null);
+            var report = packager.PackageMod(new ModPackageRequest(ModPath: modDir, BuildCode: true, ValidateFirst: false));
+            Assert.False(report.IsSuccess);
+            Assert.Contains("no Vintage Story install", report.SummaryMessage);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("VINTAGE_STORY", prev);
+        }
+    }
+
+    [Fact]
+    public void PackagingTools_FormatsSuccessAndErrorResponses()
+    {
+        var tool = new PackagingTools(_packager);
+        var modDir = CreateContentMod("toolpkg", "0.5.0");
+        var outDir = Path.Combine(_tempRoot, "tool-dist");
+
+        var ok = tool.PackageMod(modDir, outDir, buildCode: false, validateFirst: true);
+        Assert.Contains("[PASS | toolpkg v0.5.0", ok);
+        Assert.Contains("SHA-256:", ok);
+
+        var err = tool.PackageMod(Path.Combine(_tempRoot, "missing-mod"));
+        Assert.StartsWith("ERROR:", err);
     }
 }
