@@ -356,7 +356,7 @@ Every skill under `skills/` was authored and pressure-tested via `superpowers:wr
 This repository is dual-licensed for free, non-commercial use (see [LICENSE](LICENSE)):
 
 - **Code, MCP Server, CLI, Tests, and Scripts** (`src/`, `tests/`, `scripts/`, solution/project files): **PolyForm Noncommercial License 1.0.0**
-- **Skills, Documentation, Vector Assets, Manifests, and Mod Templates** (`skills/`, `docs/`, `templates/`, `assets/`, `plugin.json`, `.claude-plugin/plugin.json`, `mcp_config.json`, `.mcp.json.example`, `AGENTS.md`, `README.md`): **Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International (CC BY-NC-SA 4.0)**
+- **Skills, Documentation, Vector Assets, Manifests, and Mod Templates** (`skills/`, `moddb/`, `Specs.MD`, `templates/`, `assets/`, `plugin.json`, `.claude-plugin/plugin.json`, `mcp_config.json`, `.mcp.json.example`, `AGENTS.md`, `README.md`): **Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International (CC BY-NC-SA 4.0)**
 - **ModDB Hosting Permission:** `LICENSE` explicitly grants Anego Studios SIA free hosting and distribution rights on `mods.vintagestory.at` in compliance with the ModDB Terms of Use.
 
 Vintage Story is a trademark and copyrighted work of Anego Studios. This is an unofficial community tool and is not affiliated with Anego Studios. This project redistributes zero Vintage Story binaries, vanilla assets, or third-party mods.
