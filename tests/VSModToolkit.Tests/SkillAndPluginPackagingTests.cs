@@ -110,8 +110,8 @@ public sealed class SkillAndPluginPackagingTests
         Assert.Contains("mods.vintagestory.at", licenseText);
         Assert.Contains("assets/", File.ReadAllText(Path.Combine(RepoRoot, "AGENTS.md")));
 
-        var modDbDescPath = Path.Combine(RepoRoot, "docs", "moddb", "ModDBDescription.md");
-        var modDbMetaPath = Path.Combine(RepoRoot, "docs", "moddb", "ModDBMeta.md");
+        var modDbDescPath = Path.Combine(RepoRoot, "moddb", "ModDBDescription.md");
+        var modDbMetaPath = Path.Combine(RepoRoot, "moddb", "ModDBMeta.md");
         Assert.True(File.Exists(modDbDescPath), $"Missing ModDB description doc: {modDbDescPath}");
         Assert.True(File.Exists(modDbMetaPath), $"Missing ModDB metadata doc: {modDbMetaPath}");
 
@@ -147,12 +147,16 @@ public sealed class SkillAndPluginPackagingTests
             Assert.False(strictForbidden.IsMatch(text), $"Hardcoded personal drive/user path found in {file}");
         }
 
-        // AGENTS.md and docs/ intentionally quote (`L:\`, `S:\`) in rule prose; forbid any concrete drive/user path.
-        var concreteFiles = new List<string> { Path.Combine(RepoRoot, "AGENTS.md") };
-        var docsDir = Path.Combine(RepoRoot, "docs");
-        if (Directory.Exists(docsDir))
+        // AGENTS.md, moddb/, and Specs.MD intentionally quote (`L:\`, `S:\`) in rule prose; forbid any concrete drive/user path.
+        var concreteFiles = new List<string>
         {
-            concreteFiles.AddRange(Directory.GetFiles(docsDir, "*.md", SearchOption.AllDirectories));
+            Path.Combine(RepoRoot, "AGENTS.md"),
+            Path.Combine(RepoRoot, "Specs.MD")
+        };
+        var modDbDir = Path.Combine(RepoRoot, "moddb");
+        if (Directory.Exists(modDbDir))
+        {
+            concreteFiles.AddRange(Directory.GetFiles(modDbDir, "*.md", SearchOption.AllDirectories));
         }
         var concreteForbidden = new Regex(@"(?:(?<![A-Za-z])[LS]:[\\/]\w|(?<![A-Za-z])[A-Za-z]:[\\/]Users[\\/]|/Users/\w)", RegexOptions.IgnoreCase);
         foreach (var file in concreteFiles)
