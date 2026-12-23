@@ -11,8 +11,8 @@
   - `templates/` — Embedded Tier 1–6 mod scaffolds (`theme`, `content`, `code` targeting `net10.0`).
   - `skills/` — 4 TDD-verified cross-harness skills (`modding-vintage-story`, `authoring-vs-json-assets`, `building-vs-code-mods`, `porting-and-debugging-vs-mods`).
   - `plugin.json`, `.claude-plugin/plugin.json`, `mcp_config.json`, `.mcp.json.example`, `assets/logo.svg`, `README.md` — Cross-harness plugin, MCP manifests & full documentation.
-  - `docs/superpowers/` — Approved design specs (`specs/`) and milestone plans (`plans/`).
-  - `docs/moddb/` — Official Vintage Story ModDB (`External Tool`) front-page description (`ModDBDescription.md`) and submission metadata (`ModDBMeta.md`).
+  - `Specs.MD` — Approved design specification.
+  - `moddb/` — Official Vintage Story ModDB (`External Tool`) front-page description (`ModDBDescription.md`) and submission metadata (`ModDBMeta.md`).
 
 ## Implemented MCP / CLI Tools (Milestones 1–4)
 
@@ -36,14 +36,14 @@
 ## Hard Project Rules
 1. **Relaxed JSON only for Vintage Story assets:** Vanilla VS `.json` files contain unquoted property names, `//` comments, and trailing commas. Always parse VS JSON via `VSModToolkit.Core.Assets.RelaxedJsonParser` (`Newtonsoft.Json`), never `System.Text.Json`.
 2. **Zero redistributed game files & zero hardcoded local paths:** Never commit `VintagestoryAPI.dll`, vanilla assets, `.db` caches, or user drive paths (`L:\`, `S:\`) in `src/`, `tests/`, or `scripts/`. Game installs live in `%LOCALAPPDATA%\VSModToolkit\installs.json` (overridable via `VSMODTOOLKIT_HOME` for tests).
-3. **Dual Non-Commercial License:** Code/tests/scripts (`src/`, `tests/`, `scripts/`) = PolyForm Noncommercial 1.0.0; Docs/skills/templates/assets/manifests (`docs/`, `skills/`, `templates/`, `assets/`, `plugin.json`, `.claude-plugin/plugin.json`, `mcp_config.json`, `.mcp.json.example`, `AGENTS.md`, `README.md`) = CC BY-NC-SA 4.0, plus an explicit **Anego Studios SIA / ModDB Hosting Permission** clause in `LICENSE` for `mods.vintagestory.at/terms` compatibility.
+3. **Dual Non-Commercial License:** Code/tests/scripts (`src/`, `tests/`, `scripts/`) = PolyForm Noncommercial 1.0.0; Docs/skills/templates/assets/manifests (`moddb/`, `Specs.MD`, `skills/`, `templates/`, `assets/`, `plugin.json`, `.claude-plugin/plugin.json`, `mcp_config.json`, `.mcp.json.example`, `AGENTS.md`, `README.md`) = CC BY-NC-SA 4.0, plus an explicit **Anego Studios SIA / ModDB Hosting Permission** clause in `LICENSE` for `mods.vintagestory.at/terms` compatibility.
 4. **Gitflow:** `master` (releases) + `dev` (integration) + `feature/*` branches. Never commit directly to `master` or `dev`, and never merge/push without explicit user permission.
 5. **CLI Parameter Binding:** `vsmod` binds JSON `--args` and `--flag` arguments to exact C# `camelCase` parameter names (case-insensitive, not `snake_case`), preserves value-type defaults on JSON `null`, and exits `1` on `"ERROR:"` responses.
 6. **Anego Studios ToS & ModDB Compliance (`External Tool`):**
    - Decompilation (`ICSharpCode.Decompiler`) is local-only for modding per `anegostudios/vsapi` "read and learn" terms; never publish raw decompiled Anego code, game binaries, or vanilla/mod assets in git, docs, skills, releases, or ModDB listings.
-   - Keep `assets/logo.svg` and any artwork 100% original (no VS textures/logos) and retain the *"Unofficial community tool — not affiliated with Anego Studios"* disclaimer in `LICENSE`, `README.md`, and `docs/moddb/*`.
+   - Keep `assets/logo.svg` and any artwork 100% original (no VS textures/logos) and retain the *"Unofficial community tool — not affiliated with Anego Studios"* disclaimer in `LICENSE`, `README.md`, and `moddb/*`.
    - Publish on `mods.vintagestory.at` strictly under **External Tool** (never as a game mod), with an English description, public source link, zero obfuscated/malicious code, zero telemetry/credential upload, and transparent framing as a local developer validation & agent toolkit (not an AI content generator).
-   - Keep `docs/moddb/ModDBDescription.md` and `docs/moddb/ModDBMeta.md` synced whenever tool count, supported VS versions, license terms, or capabilities change.
+   - Keep `moddb/ModDBDescription.md` and `moddb/ModDBMeta.md` synced whenever tool count, supported VS versions, license terms, or capabilities change.
 
 ## Serena Project Memories
 - `project/architecture_overview` — 3-project reflection parity, caching, and design rules (`BR-01`–`BR-10`).
