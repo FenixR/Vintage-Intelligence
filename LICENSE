@@ -15,7 +15,7 @@ solution/project build files) are licensed under the **PolyForm Noncommercial Li
 
 ## 2. Agent Skills, Documentation, Assets, Manifests, and Mod Templates
 All documentation, agent skill definitions, vector assets, plugin/MCP manifests, and mod templates
-under `skills/`, `docs/`, `templates/`, `assets/`, `plugin.json`, `.claude-plugin/plugin.json`,
+under `skills/`, `moddb/`, `Specs.MD`, `templates/`, `assets/`, `plugin.json`, `.claude-plugin/plugin.json`,
 `mcp_config.json`, `.mcp.json.example`, `AGENTS.md`, and `README.md` are licensed under the
 **Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International License (CC BY-NC-SA 4.0)**.
 

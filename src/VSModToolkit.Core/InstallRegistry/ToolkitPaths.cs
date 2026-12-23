@@ -4,12 +4,15 @@ namespace VSModToolkit.Core.InstallRegistry;
 
 public sealed class ToolkitPaths
 {
+    public const long MaxTotalStorageBytes = 500L * 1024 * 1024;
+
     public string HomeDirectory { get; }
     public string InstallsFilePath => Path.Combine(HomeDirectory, "installs.json");
     public string CacheDirectory => Path.Combine(HomeDirectory, "cache");
     public string SandboxDirectory => Path.Combine(HomeDirectory, "sandbox");
     public string SandboxRunsDirectory => Path.Combine(SandboxDirectory, "runs");
     public string SandboxClientDataDirectory => Path.Combine(SandboxDirectory, "client-data");
+    public string SandboxDumperCacheDirectory => Path.Combine(SandboxDirectory, "dumper-cache");
 
     public ToolkitPaths(string? homeDirectoryOverride = null)
     {

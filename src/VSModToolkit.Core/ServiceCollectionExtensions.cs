@@ -1,8 +1,10 @@
 using Microsoft.Extensions.DependencyInjection;
 using VSModToolkit.Core.ApiIndex;
 using VSModToolkit.Core.Assets;
+using VSModToolkit.Core.Export;
 using VSModToolkit.Core.InstallRegistry;
 using VSModToolkit.Core.Logging;
+using VSModToolkit.Core.Packaging;
 using VSModToolkit.Core.Patches;
 using VSModToolkit.Core.Porting;
 using VSModToolkit.Core.Scaffolding;
@@ -18,13 +20,16 @@ public static class ServiceCollectionExtensions
         string? homeDirectoryOverride = null)
     {
         services.AddSingleton(_ => new ToolkitPaths(homeDirectoryOverride));
+        services.AddSingleton<StorageHygieneService>();
         services.AddSingleton<InstallRegistryService>();
         services.AddSingleton<AssetIndexService>();
         services.AddSingleton<ApiIndexService>();
         services.AddSingleton<DecompilerService>();
         services.AddSingleton<ModScaffolderService>();
         services.AddSingleton<ModValidatorService>();
+        services.AddSingleton<ModPackagerService>();
         services.AddSingleton<JsonPatchSimulatorService>();
+        services.AddSingleton<MergedAssetExportService>();
         services.AddSingleton<LogAnalyzerService>();
         services.AddSingleton<ISmokeProcessRunner, SystemSmokeProcessRunner>();
         services.AddSingleton<SandboxSmokeRunnerService>();

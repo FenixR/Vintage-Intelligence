@@ -41,6 +41,17 @@ Or isolate client calls behind `[MethodImpl(MethodImplOptions.NoInlining)]` help
 
 `FromBytes(BinaryReader, ...)` on `Entity`, `ItemStack`, and `TreeAttribute` is `[Obsolete(..., true)]` (hard compile error in 1.23). Override or call `FromBytes(ref BinarySpanReader reader, ...)` (`Vintagestory.API.Datastructures`).
 
+## Client-Server Config Sync & Networking
+
+| Area | Contract |
+| :--- | :--- |
+| **Config Split** | `LoadModConfig<T>`/`StoreModConfig<T>` for mod settings; `api.World.Config` for engine-synced world settings. |
+| **Authoritative Sync** | Load/validate on `StartServerSide`; push DTO on `PlayerNowPlaying` via `IServerNetworkChannel.SendPacket`. Client keeps read-only copy. |
+| **Channel Symmetry** | Call `RegisterChannel` + `RegisterMessageType<T>()` in shared `Start(ICoreAPI)` in identical order on both sides. |
+| **Protobuf DTOs** | `[ProtoContract]`, stable `[ProtoMember(n)]` tags, parameterless ctor, zero `Client`/`Cairo`/`OpenTK` fields. |
+| **State vs Packets** | `WatchedAttributes`/`TreeAttribute` for persistent state; Protobuf packets for one-shot actions/config pushes. |
+| **Side Flags** | Match `modinfo.json` `requiredOnClient`/`requiredOnServer` to channels (`Universal`+channels = both `true`). |
+
 ## Mandatory Verification Gate
 
 1. Decompile every Harmony/override target first (`vs_decompile_type`).

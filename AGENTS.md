@@ -11,8 +11,8 @@
   - `templates/` — Embedded Tier 1–6 mod scaffolds (`theme`, `content`, `code` targeting `net10.0`).
   - `skills/` — 4 TDD-verified cross-harness skills (`modding-vintage-story`, `authoring-vs-json-assets`, `building-vs-code-mods`, `porting-and-debugging-vs-mods`).
   - `plugin.json`, `.claude-plugin/plugin.json`, `mcp_config.json`, `.mcp.json.example`, `assets/logo.svg`, `README.md` — Cross-harness plugin, MCP manifests & full documentation.
-  - `docs/superpowers/` — Approved design specs (`specs/`) and milestone plans (`plans/`).
-  - `docs/moddb/` — Official Vintage Story ModDB (`External Tool`) front-page description (`ModDBDescription.md`) and submission metadata (`ModDBMeta.md`).
+  - `Specs.MD` — Approved design specification.
+  - `moddb/` — Official Vintage Story ModDB (`External Tool`) front-page description (`ModDBDescription.md`) and submission metadata (`ModDBMeta.md`).
 
 ## Implemented MCP / CLI Tools (Milestones 1–4)
 
@@ -24,28 +24,31 @@
 | `vs_read_asset` | Read vanilla or `.zip` mod asset by `domain:path` with optional relaxed-JSON normalization, line slicing, and binary asset guard (`.png`/`.ogg`/etc.). |
 | `vs_search_api` | Search `PEReader`-indexed C# types (including nested `Outer+Inner`), `VintagestoryAPI.xml` docs, and 1.23 `$type` definitions. |
 | `vs_decompile_type` | Decompile any vanilla/mod C# type or member via `ICSharpCode.Decompiler` (supports short & case-insensitive type names). |
-| `vs_scaffold_mod` | Scaffold Tier 1–6 mods (`theme`, `content`, `code` `.NET 10`, optional `0Harmony`) with `ModInfo.IsValidModID` validation and `<Private>false</Private>` refs. |
-| `vs_validate_mod` | Offline static & 1.23 CIL validator: `modinfo.json`, relaxed JSON (`BR-02`), `*byType` reachability (`BR-06`), variant explosion, 1.23 entity multiply & `$type`, missing asset refs, `dotnet build`, and 1.23 CIL side-isolation (`BR-05`). |
+| `vs_scaffold_mod` | Scaffold Tier 1–6 mods (`theme`, `content`, `code` `.NET 10`, optional `0Harmony` & `includeNetworking` config/channel sync) with `ModInfo.IsValidModID` validation and `<Private>false</Private>` refs. |
+| `vs_validate_mod` | Offline static & 1.23 CIL validator: `modinfo.json` (`MODINFO-REQUIRED-SIDE`), relaxed JSON (`BR-02`), `*byType` reachability (`BR-06`), variant explosion, 1.23 entity multiply & `$type`, missing asset refs, `dotnet build`, 1.23 CIL side-isolation (`BR-05`, allowlisting shared `INetworkChannel`), and `NetworkContractScanner` (`NET-CHANNEL-SIDE`, `NET-PROTO-CLIENT-TYPE`, `NET-PROTO-NO-MEMBERS`, `NET-REQUIRED-ON-MISMATCH`). |
 | `vs_simulate_patches` | Dry-run VS-extended `JsonPatch` (`add`, `addmerge`, `addeach`, `remove`, `replace`, `copy`, `move`, wildcard `file`, `dependsOn`, `condition`, `compatibility/` remapping) with modpack load-order collision attribution and diffs. |
-| `vs_run_smoke_test` | Isolated `sandbox/` headless `VintagestoryServer.exe` & client `Vintagestory.exe` smoke runner (`BR-07`), zero-copy `--addModPath` layering, `.csproj` staging, `BR-08` Client-on-Server refusal, and post-launch log analysis. |
+| `vs_run_smoke_test` | Isolated `sandbox/` headless `VintagestoryServer.exe`, client `Vintagestory.exe`, and `multiplayer` (loopback server + connected client) smoke runner (`BR-07`), zero-copy `--addModPath` layering, `.csproj` staging, `BR-08` Client-on-Server refusal, and paired server+client log analysis. |
 | `vs_analyze_logs` | Multi-mod log parser (`server-main/debug/crash`, `client-main/debug/crash`) with 6-source `modid` attribution separating target-mod errors from background modpack noise. |
 | `vs_diff_versions` | Binary C# API signature & `[Obsolete]` diff (`PEReader`), vanilla relaxed-JSON path/schema diff, built-in `1.22.7 <-> 1.23.0` migration rules (`BR-09`), and mod folder/`.zip` porting auditor. |
+| `vs_export_merged_assets` | Dump post-load merged assets + registry snapshots (rewritten per world in `<cwd>/merged-assets/<worldKey>` or custom `outputDir`, excluded from the 500 MB `cache/`+`sandbox/` hygiene cap). Default `server`/`client` runtime mode compiles & runs a zero-game-file dumper mod targeting the install's TFM (`1.21.x` `net8.0`, `1.22.7`/`1.23.0` `net10.0`) to capture C# `AssetsLoaded`/`AssetsFinalize`/`StartServerSide` mutations; `static` mode runs offline JSON patches only; `diff` mode compares `outputDir` vs `compareDir`. |
+| `vs_package_mod` | Optional validate-first & Release `.csproj` build, dev-file and game-DLL exclusion, root `modinfo.json` verification, and atomic `<modId>-<version>.zip` output with SHA-256 and file counts. |
 
 ## Hard Project Rules
 1. **Relaxed JSON only for Vintage Story assets:** Vanilla VS `.json` files contain unquoted property names, `//` comments, and trailing commas. Always parse VS JSON via `VSModToolkit.Core.Assets.RelaxedJsonParser` (`Newtonsoft.Json`), never `System.Text.Json`.
 2. **Zero redistributed game files & zero hardcoded local paths:** Never commit `VintagestoryAPI.dll`, vanilla assets, `.db` caches, or user drive paths (`L:\`, `S:\`) in `src/`, `tests/`, or `scripts/`. Game installs live in `%LOCALAPPDATA%\VSModToolkit\installs.json` (overridable via `VSMODTOOLKIT_HOME` for tests).
-3. **Dual Non-Commercial License:** Code/tests/scripts (`src/`, `tests/`, `scripts/`) = PolyForm Noncommercial 1.0.0; Docs/skills/templates/assets/manifests (`docs/`, `skills/`, `templates/`, `assets/`, `plugin.json`, `.claude-plugin/plugin.json`, `mcp_config.json`, `.mcp.json.example`, `AGENTS.md`, `README.md`) = CC BY-NC-SA 4.0, plus an explicit **Anego Studios SIA / ModDB Hosting Permission** clause in `LICENSE` for `mods.vintagestory.at/terms` compatibility.
+3. **Dual Non-Commercial License:** Code/tests/scripts (`src/`, `tests/`, `scripts/`) = PolyForm Noncommercial 1.0.0; Docs/skills/templates/assets/manifests (`moddb/`, `Specs.MD`, `skills/`, `templates/`, `assets/`, `plugin.json`, `.claude-plugin/plugin.json`, `mcp_config.json`, `.mcp.json.example`, `AGENTS.md`, `README.md`) = CC BY-NC-SA 4.0, plus an explicit **Anego Studios SIA / ModDB Hosting Permission** clause in `LICENSE` for `mods.vintagestory.at/terms` compatibility.
 4. **Gitflow:** `master` (releases) + `dev` (integration) + `feature/*` branches. Never commit directly to `master` or `dev`, and never merge/push without explicit user permission.
 5. **CLI Parameter Binding:** `vsmod` binds JSON `--args` and `--flag` arguments to exact C# `camelCase` parameter names (case-insensitive, not `snake_case`), preserves value-type defaults on JSON `null`, and exits `1` on `"ERROR:"` responses.
 6. **Anego Studios ToS & ModDB Compliance (`External Tool`):**
    - Decompilation (`ICSharpCode.Decompiler`) is local-only for modding per `anegostudios/vsapi` "read and learn" terms; never publish raw decompiled Anego code, game binaries, or vanilla/mod assets in git, docs, skills, releases, or ModDB listings.
-   - Keep `assets/logo.svg` and any artwork 100% original (no VS textures/logos) and retain the *"Unofficial community tool — not affiliated with Anego Studios"* disclaimer in `LICENSE`, `README.md`, and `docs/moddb/*`.
+   - Keep `assets/logo.svg` and any artwork 100% original (no VS textures/logos) and retain the *"Unofficial community tool — not affiliated with Anego Studios"* disclaimer in `LICENSE`, `README.md`, and `moddb/*`.
    - Publish on `mods.vintagestory.at` strictly under **External Tool** (never as a game mod), with an English description, public source link, zero obfuscated/malicious code, zero telemetry/credential upload, and transparent framing as a local developer validation & agent toolkit (not an AI content generator).
-   - Keep `docs/moddb/ModDBDescription.md` and `docs/moddb/ModDBMeta.md` synced whenever tool count, supported VS versions, license terms, or capabilities change.
+   - Keep `moddb/ModDBDescription.md` and `moddb/ModDBMeta.md` synced whenever tool count, supported VS versions, license terms, or capabilities change.
 
 ## Serena Project Memories
 - `project/architecture_overview` — 3-project reflection parity, caching, and design rules (`BR-01`–`BR-10`).
 - `project/vs_engine_facts_123` — Live-verified Vintage Story 1.22.7 / 1.23.0 engine, JSON, CLI, and Harmony mechanics.
-- `project/milestone_roadmap` — Completed M1–M5 (`#1`–`#15`), live `1.22.7` + `1.23.0-pre.3` server & GUI client smoke (`#17`), full `#16` polish (`102/102` tests on `dev`), and comprehensive `README.md`.
+- `project/milestone_roadmap` — Completed M1–M5 (`#1`–`#17`), `#16` polish, ModDB compliance docs, Point 4 dogfooding (`e6ad812` + `4b476d1`), `vs_export_merged_assets` + 500 MB `StorageHygieneService` (`5beb316` + `59a6f4d`), and Stages 1–4 (`#18`–`#20`, `031a435`, `1623e1c`, `2f3c89a`, `d2a62f0`, `6383b48`..`a803071`; `140/140` tests, live `pre123` multiplayer smoke + `vs_package_mod` + `grid-recipes` diff `PASS`, 14 tools).
+- `project/AssetIndexService/game-domain-alias-and-full-read` — `game:` → `survival:`/`creative:` alias expansion, full-asset read in patch simulator, and 1.23 `pan.json` move.
 - `project/SandboxSmokeRunnerService/vs-cli-stdin-and-modcontainer-staging` — M3 CLI `--addModPath`, `ServerConsole` stdin `/stop`, `ModContainer` staging, and `main`/`debug` log dedup rules.
 - `project/Porting/pereader-signatures-obsolete-and-sqlite-diff` — M4 PEReader signature/obsolete accessor rules, duplicate-key/JArray JSON diffing, and SQLite snippet fast path.
