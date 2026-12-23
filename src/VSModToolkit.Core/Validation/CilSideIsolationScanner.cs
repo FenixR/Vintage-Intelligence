@@ -15,6 +15,12 @@ public static class CilSideIsolationScanner
         "OpenTK"
     ];
 
+    // INetworkAPI.RegisterChannel returns Vintagestory.API.Client.INetworkChannel on both Server and Client.
+    private static readonly HashSet<string> SharedTypesInClientNamespace = new(StringComparer.Ordinal)
+    {
+        "Vintagestory.API.Client.INetworkChannel"
+    };
+
     private static readonly string[] StrictFieldNamespaces =
     [
         "Vintagestory.Client",
@@ -154,7 +160,7 @@ public static class CilSideIsolationScanner
                 {
                     var refs = InspectMethod(pe, mr, mdh, provider, out _);
                     var mName = mr.GetString(mr.GetMethodDefinition(mdh).Name);
-                    foreach (var r in refs.Where(t => MatchesAnyNamespace(t, RestrictedNamespaces)))
+                    foreach (var r in refs.Where(t => IsRestrictedSideType(t, RestrictedNamespaces)))
                     {
                         EmitViolation($"{typeName}.{mName}", r, "Remove client-only references from Server mods or move them to a Client/Universal mod.");
                     }
@@ -218,7 +224,7 @@ public static class CilSideIsolationScanner
                             var refs = InspectMethod(pe, mr, current, provider, out var internalCalls, out var stateMachines);
                             foreach (var r in refs)
                             {
-                                if (MatchesAnyNamespace(r, RestrictedNamespaces))
+                                if (IsRestrictedSideType(r, RestrictedNamespaces))
                                 {
                                     var origin = current == mdh
                                         ? $"{typeName}.{mName}"
@@ -249,7 +255,7 @@ public static class CilSideIsolationScanner
                     {
                         // Direct method body/signature/local check (JIT resolves all referenced types on Server entry)
                         var refs = InspectMethod(pe, mr, mdh, provider, out _, out var stateMachines);
-                        foreach (var r in refs.Where(t => MatchesAnyNamespace(t, RestrictedNamespaces)))
+                        foreach (var r in refs.Where(t => IsRestrictedSideType(t, RestrictedNamespaces)))
                         {
                             EmitViolation(
                                 $"{typeName}.{mName}",
@@ -273,7 +279,7 @@ public static class CilSideIsolationScanner
                     if (!SharedGameplayMethods.Contains(mName)) continue;
 
                     var refs = InspectMethod(pe, mr, mdh, provider, out _, out var stateMachines);
-                    foreach (var r in refs.Where(t => MatchesAnyNamespace(t, RestrictedNamespaces)))
+                    foreach (var r in refs.Where(t => IsRestrictedSideType(t, RestrictedNamespaces)))
                     {
                         EmitViolation(
                             $"{typeName}.{mName}",
@@ -299,7 +305,7 @@ public static class CilSideIsolationScanner
         Action<string, string> onViolation)
     {
         var baseName = ResolveHandleTypeName(mr, td.BaseType);
-        if (MatchesAnyNamespace(baseName, restrictedPrefixes))
+        if (IsRestrictedSideType(baseName, restrictedPrefixes))
         {
             onViolation(typeName, baseName);
         }
@@ -308,7 +314,7 @@ public static class CilSideIsolationScanner
         {
             var iface = mr.GetInterfaceImplementation(ifaceHandle);
             var ifaceName = ResolveHandleTypeName(mr, iface.Interface);
-            if (MatchesAnyNamespace(ifaceName, restrictedPrefixes))
+            if (IsRestrictedSideType(ifaceName, restrictedPrefixes))
             {
                 onViolation(typeName, ifaceName);
             }
@@ -323,7 +329,7 @@ public static class CilSideIsolationScanner
                 var sigType = fd.DecodeSignature(provider, genericContext: null);
                 foreach (var extracted in ExtractTypeNames(sigType))
                 {
-                    if (MatchesAnyNamespace(extracted, restrictedPrefixes))
+                    if (IsRestrictedSideType(extracted, restrictedPrefixes))
                     {
                         onViolation($"{typeName}.{fieldName}", extracted);
                     }
@@ -665,7 +671,7 @@ public static class CilSideIsolationScanner
         }
     }
 
-    private static string ResolveHandleTypeName(MetadataReader mr, EntityHandle handle)
+    internal static string ResolveHandleTypeName(MetadataReader mr, EntityHandle handle)
     {
         if (handle.IsNil) return "";
         return handle.Kind switch
@@ -689,7 +695,7 @@ public static class CilSideIsolationScanner
         }
     }
 
-    private static string GetTypeRefFullName(MetadataReader mr, TypeReference tr)
+    internal static string GetTypeRefFullName(MetadataReader mr, TypeReference tr)
     {
         var name = mr.GetString(tr.Name);
         var ns = mr.GetString(tr.Namespace);
@@ -701,7 +707,7 @@ public static class CilSideIsolationScanner
         return string.IsNullOrEmpty(ns) ? name : $"{ns}.{name}";
     }
 
-    private static string GetTypeFullName(MetadataReader mr, TypeDefinition td)
+    internal static string GetTypeFullName(MetadataReader mr, TypeDefinition td)
     {
         var name = mr.GetString(td.Name);
         var declaring = td.GetDeclaringType();
@@ -713,7 +719,7 @@ public static class CilSideIsolationScanner
         return string.IsNullOrEmpty(ns) ? name : $"{ns}.{name}";
     }
 
-    private static IEnumerable<string> ExtractTypeNames(string formatted)
+    internal static IEnumerable<string> ExtractTypeNames(string formatted)
     {
         if (string.IsNullOrWhiteSpace(formatted)) yield break;
         foreach (var part in formatted.Split(['<', '>', ',', '[', ']', '&', '*', ' '], StringSplitOptions.RemoveEmptyEntries))
@@ -722,7 +728,10 @@ public static class CilSideIsolationScanner
         }
     }
 
-    private static bool MatchesAnyNamespace(string fullTypeName, string[] prefixes)
+    private static bool IsRestrictedSideType(string fullTypeName, string[] prefixes) =>
+        !SharedTypesInClientNamespace.Contains(fullTypeName) && MatchesAnyNamespace(fullTypeName, prefixes);
+
+    internal static bool MatchesAnyNamespace(string fullTypeName, string[] prefixes)
     {
         if (string.IsNullOrEmpty(fullTypeName)) return false;
         foreach (var p in prefixes)
@@ -736,7 +745,7 @@ public static class CilSideIsolationScanner
         return false;
     }
 
-    private sealed class FullTypeNameProvider : ISignatureTypeProvider<string, object?>
+    internal sealed class FullTypeNameProvider : ISignatureTypeProvider<string, object?>
     {
         public string GetPrimitiveType(PrimitiveTypeCode typeCode) => typeCode.ToString();
         public string GetTypeFromDefinition(MetadataReader reader, TypeDefinitionHandle handle, byte rawTypeKind) =>
@@ -781,7 +790,7 @@ public static class CilSideIsolationScanner
                 var smMethodName = mr.GetString(mr.GetMethodDefinition(smMdh).Name);
                 if (smMethodName != "MoveNext") continue;
                 var smRefs = InspectMethod(pe, mr, smMdh, provider, out _, out _);
-                foreach (var r in smRefs.Where(t => MatchesAnyNamespace(t, RestrictedNamespaces)))
+                foreach (var r in smRefs.Where(t => IsRestrictedSideType(t, RestrictedNamespaces)))
                 {
                     emitViolation($"{typeName}.{methodName} -> {smName}.{smMethodName}", r, suggestion);
                 }

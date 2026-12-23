@@ -70,9 +70,9 @@ public sealed class SandboxSmokeRunnerService
         }
 
         var mode = (request.Mode ?? "server").Trim().ToLowerInvariant();
-        if (mode is not ("server" or "client"))
+        if (mode is not ("server" or "client" or "multiplayer"))
         {
-            throw new InvalidOperationException($"Invalid smoke mode '{request.Mode}'. Expected 'server' or 'client'.");
+            throw new InvalidOperationException($"Invalid smoke mode '{request.Mode}'. Expected 'server', 'client', or 'multiplayer'.");
         }
 
         var profile = _registry.ResolveInstall(request.Version);
@@ -164,6 +164,18 @@ public sealed class SandboxSmokeRunnerService
             // 2. Collect --addModPath search directories (zero-copy for modpack dirs, staged for individual mods)
             var modSearchDirs = BuildModSearchPaths(profile, request.IncludeInstalledModpack, request.ExtraModPaths, stagedExtraModsDir, stagedModsDir);
 
+            if (mode == "multiplayer")
+            {
+                return RunMultiplayerSmoke(
+                    request,
+                    profile,
+                    modId,
+                    modSide,
+                    runDir,
+                    modSearchDirs,
+                    sw);
+            }
+
             // 3. Build process arguments (single --addModPath flag followed by all dirs per CommandLine.Parser)
             var args = BuildProcessArguments(mode, dataPath, logPath, clientWorldName, modSearchDirs);
             var primaryLogFile = mode == "client" ? "client-main.log" : "server-main.log";
@@ -194,8 +206,7 @@ public sealed class SandboxSmokeRunnerService
                 }
                 else
                 {
-                    if (combined.Contains("Cached session key is invalid, require login", StringComparison.OrdinalIgnoreCase) ||
-                        combined.Contains("Server validation response: Bad", StringComparison.OrdinalIgnoreCase))
+                    if (ContainsClientAuthRequired(combined))
                     {
                         authRequiredObserved = true;
                         return SmokeSignal.TerminateClientWindow;
@@ -300,6 +311,249 @@ public sealed class SandboxSmokeRunnerService
         finally
         {
             CleanupRunArtifacts(mode, runDir, dataPath, clientWorldName, request.KeepLogs);
+            new StorageHygieneService(_registry.Paths).PruneIfNeeded(
+                protectedPaths: request.KeepLogs ? [runDir] : null);
+        }
+    }
+
+    private SmokeTestReport RunMultiplayerSmoke(
+        SmokeRunRequest request,
+        VsInstallProfile profile,
+        string? modId,
+        string? modSide,
+        string runDir,
+        List<string> modSearchDirs,
+        Stopwatch sw)
+    {
+        var serverExe = ResolveExecutablePath(profile.GamePath, "server");
+        var clientExe = ResolveExecutablePath(profile.GamePath, "client");
+        var serverDataPath = Path.Combine(runDir, "server-data");
+        var serverLogPath = Path.Combine(runDir, "server-logs");
+        var clientDataPath = _registry.Paths.SandboxClientDataDirectory;
+        var clientLogPath = Path.Combine(runDir, "client-logs");
+
+        ValidateIsolatedSandboxPaths(serverDataPath, serverLogPath, profile);
+        ValidateIsolatedSandboxPaths(clientDataPath, clientLogPath, profile);
+
+        Directory.CreateDirectory(serverDataPath);
+        Directory.CreateDirectory(serverLogPath);
+        Directory.CreateDirectory(clientDataPath);
+        Directory.CreateDirectory(clientLogPath);
+
+        var port = AllocateEphemeralLoopbackPort();
+        var serverArgs = BuildServerArguments(serverDataPath, serverLogPath, port, modSearchDirs);
+        var clientArgs = BuildMultiplayerClientArguments(clientDataPath, clientLogPath, port, modSearchDirs);
+        var timeoutSec = Math.Clamp(request.TimeoutSeconds, 15, 600);
+
+        bool serverReadyObserved = false;
+        bool clientStarted = false;
+        bool clientFinalized = false;
+        bool serverPlayerJoined = false;
+        bool authRequiredObserved = false;
+        SmokeProcessResult? clientProcResult = null;
+
+        var serverSpec = new SmokeProcessSpec(
+            FileName: serverExe,
+            WorkingDirectory: profile.GamePath,
+            Arguments: serverArgs,
+            LogDirectory: serverLogPath,
+            PrimaryLogFileName: "server-main.log",
+            TimeoutSeconds: timeoutSec,
+            IsHeadlessServer: true);
+
+        var serverMainLogFile = Path.Combine(serverLogPath, "server-main.log");
+
+        var serverProcResult = _processRunner.Run(serverSpec, serverCtx =>
+        {
+            var combined = (serverCtx.LatestOutputLine ?? "") + "\n" + serverCtx.LogFileSnapshot;
+            if (ContainsServerReady(combined) && !clientStarted)
+            {
+                serverReadyObserved = true;
+                clientStarted = true;
+                var remainingSec = Math.Clamp(timeoutSec - (int)sw.Elapsed.TotalSeconds, 15, timeoutSec);
+                var clientSpec = new SmokeProcessSpec(
+                    FileName: clientExe,
+                    WorkingDirectory: profile.GamePath,
+                    Arguments: clientArgs,
+                    LogDirectory: clientLogPath,
+                    PrimaryLogFileName: "client-main.log",
+                    TimeoutSeconds: remainingSec,
+                    IsHeadlessServer: false);
+
+                clientProcResult = _processRunner.Run(clientSpec, clientCtx =>
+                {
+                    var clientCombined = (clientCtx.LatestOutputLine ?? "") + "\n" + clientCtx.LogFileSnapshot;
+                    if (ContainsClientAuthRequired(clientCombined))
+                    {
+                        authRequiredObserved = true;
+                        return SmokeSignal.TerminateClientWindow;
+                    }
+
+                    if (clientCombined.Contains("Received level finalize", StringComparison.OrdinalIgnoreCase))
+                    {
+                        clientFinalized = true;
+                    }
+
+                    if (!serverPlayerJoined && FileHasPlayerJoin(serverMainLogFile))
+                    {
+                        serverPlayerJoined = true;
+                    }
+
+                    if (clientFinalized && serverPlayerJoined)
+                    {
+                        return SmokeSignal.TerminateClientWindow;
+                    }
+
+                    return SmokeSignal.Continue;
+                });
+
+                return SmokeSignal.SendServerStop;
+            }
+
+            return SmokeSignal.Continue;
+        });
+
+        sw.Stop();
+
+        var serverLogReport = AnalyzeLogsIfPresent(serverLogPath, modId);
+        var clientLogReport = AnalyzeLogsIfPresent(clientLogPath, modId);
+
+        if (authRequiredObserved || clientLogReport?.Milestones.ClientLoginRequired == true)
+        {
+            return new SmokeTestReport(
+                IsSuccess: false,
+                Outcome: SmokeOutcome.ClientAuthRequired,
+                Mode: "multiplayer",
+                TargetVersion: profile.VersionId,
+                ModId: modId,
+                ModSide: modSide,
+                SandboxDataPath: clientDataPath,
+                SandboxLogPath: runDir,
+                LogsRetained: request.KeepLogs,
+                DurationSeconds: Math.Round(sw.Elapsed.TotalSeconds, 2),
+                ExitCode: clientProcResult?.ExitCode ?? serverProcResult.ExitCode,
+                SummaryMessage:
+                    $"Client sandbox profile at '{clientDataPath}' has no cached Vintage Story login session yet. " +
+                    $"Launch Vintagestory.exe once with --dataPath \"{clientDataPath}\" to sign in cleanly without touching your production Data folder, then re-run multiplayer smoke tests.",
+                LogReport: serverLogReport,
+                ClientLogReport: clientLogReport);
+        }
+
+        var serverReady = serverReadyObserved || serverLogReport?.Milestones.ServerRunning == true;
+        if (!serverReady)
+        {
+            var outcome = serverProcResult.TimedOut ? SmokeOutcome.TimedOut : SmokeOutcome.CrashedOrFailed;
+            var msg = BuildSummaryMessage(
+                isSuccess: false,
+                mode: "multiplayer (server)",
+                modId: modId,
+                milestoneReady: false,
+                modLoaded: IsModLoaded(serverLogReport, modId),
+                modDisabled: IsModUnexpectedlyDisabled(serverLogReport, "multiplayer", modId, modSide),
+                crashes: serverLogReport?.CrashCount ?? 0,
+                targetErrors: serverLogReport?.TargetModErrorCount ?? 0,
+                bgErrors: serverLogReport?.BackgroundErrorCount ?? 0,
+                logReport: serverLogReport,
+                procResult: serverProcResult);
+            return new SmokeTestReport(false, outcome, "multiplayer", profile.VersionId, modId, modSide, serverDataPath, runDir, request.KeepLogs, Math.Round(sw.Elapsed.TotalSeconds, 2), serverProcResult.ExitCode, msg, serverLogReport, clientLogReport);
+        }
+
+        var clientReady = clientFinalized || clientLogReport?.Milestones.ClientLevelFinalized == true;
+        var joinObserved = serverPlayerJoined || FileHasPlayerJoin(serverMainLogFile);
+        var milestoneReady = serverReady && clientReady && joinObserved;
+
+        if (clientProcResult?.TimedOut == true && !milestoneReady)
+        {
+            return new SmokeTestReport(
+                IsSuccess: false,
+                Outcome: SmokeOutcome.TimedOut,
+                Mode: "multiplayer",
+                TargetVersion: profile.VersionId,
+                ModId: modId,
+                ModSide: modSide,
+                SandboxDataPath: serverDataPath,
+                SandboxLogPath: runDir,
+                LogsRetained: request.KeepLogs,
+                DurationSeconds: Math.Round(sw.Elapsed.TotalSeconds, 2),
+                ExitCode: clientProcResult.ExitCode,
+                SummaryMessage: $"Vintage Story multiplayer smoke test timed out after {timeoutSec}s (clientFinalized={clientReady}, serverJoined={joinObserved}).",
+                LogReport: serverLogReport,
+                ClientLogReport: clientLogReport);
+        }
+
+        var serverModLoaded = string.Equals(modSide, "Client", StringComparison.OrdinalIgnoreCase) || IsModLoaded(serverLogReport, modId);
+        var clientModLoaded = string.Equals(modSide, "Server", StringComparison.OrdinalIgnoreCase) || IsModLoaded(clientLogReport, modId);
+        var modLoaded = serverModLoaded && clientModLoaded;
+        var modDisabled = IsModUnexpectedlyDisabled(serverLogReport, "multiplayer", modId, modSide)
+            || IsModUnexpectedlyDisabled(clientLogReport, "multiplayer", modId, modSide);
+        var crashes = (serverLogReport?.CrashCount ?? 0) + (clientLogReport?.CrashCount ?? 0);
+        var targetErrors = (serverLogReport?.TargetModErrorCount ?? 0) + (clientLogReport?.TargetModErrorCount ?? 0);
+        var bgErrors = (serverLogReport?.BackgroundErrorCount ?? 0) + (clientLogReport?.BackgroundErrorCount ?? 0);
+
+        var isSuccess = milestoneReady
+            && modLoaded
+            && !modDisabled
+            && crashes == 0
+            && targetErrors == 0
+            && (!request.FailOnBackgroundErrors || bgErrors == 0);
+
+        var summary = BuildSummaryMessage(
+            isSuccess,
+            "multiplayer",
+            modId,
+            milestoneReady,
+            modLoaded,
+            modDisabled,
+            crashes,
+            targetErrors,
+            bgErrors,
+            serverLogReport ?? clientLogReport,
+            clientProcResult ?? serverProcResult);
+
+        return new SmokeTestReport(
+            IsSuccess: isSuccess,
+            Outcome: isSuccess ? SmokeOutcome.Completed : SmokeOutcome.CrashedOrFailed,
+            Mode: "multiplayer",
+            TargetVersion: profile.VersionId,
+            ModId: modId,
+            ModSide: modSide,
+            SandboxDataPath: serverDataPath,
+            SandboxLogPath: runDir,
+            LogsRetained: request.KeepLogs,
+            DurationSeconds: Math.Round(sw.Elapsed.TotalSeconds, 2),
+            ExitCode: clientProcResult?.ExitCode ?? serverProcResult.ExitCode,
+            SummaryMessage: summary,
+            LogReport: serverLogReport,
+            ClientLogReport: clientLogReport);
+    }
+
+    private LogAnalysisReport? AnalyzeLogsIfPresent(string logDir, string? modId) =>
+        Directory.Exists(logDir) && Directory.EnumerateFiles(logDir, "*.log", SearchOption.TopDirectoryOnly).Any()
+            ? _logAnalyzer.AnalyzeLogs(logDir, targetModId: modId, includeWarnings: true)
+            : null;
+
+    private static bool IsModLoaded(LogAnalysisReport? report, string? modId) =>
+        !string.IsNullOrWhiteSpace(modId) &&
+        (report?.LoadedModIds.Any(m => m.Equals(modId, StringComparison.OrdinalIgnoreCase)) ?? false);
+
+    private static bool IsModUnexpectedlyDisabled(LogAnalysisReport? report, string mode, string? modId, string? modSide) =>
+        !string.IsNullOrWhiteSpace(modId) &&
+        (report?.DisabledMods.Any(d =>
+            d.ModId.Equals(modId, StringComparison.OrdinalIgnoreCase) &&
+            IsUnexpectedSideDisable(mode, modSide, d.Side)) ?? false);
+
+    private static bool FileHasPlayerJoin(string serverMainLogFile)
+    {
+        try
+        {
+            if (!File.Exists(serverMainLogFile)) return false;
+            using var fs = new FileStream(serverMainLogFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var sr = new StreamReader(fs);
+            return ContainsServerPlayerJoin(sr.ReadToEnd());
+        }
+        catch
+        {
+            return false;
         }
     }
 
@@ -658,39 +912,66 @@ public sealed class SandboxSmokeRunnerService
         string clientWorldName,
         List<string> modSearchDirs)
     {
+        if (mode == "server")
+        {
+            return BuildServerArguments(dataPath, logPath, AllocateEphemeralLoopbackPort(), modSearchDirs);
+        }
+
         var args = new List<string>
         {
             "--dataPath", dataPath,
-            "--logPath", logPath
+            "--logPath", logPath,
+            "--openWorld", clientWorldName,
+            "-p", "creativebuilding"
         };
+        AppendAddModPath(args, modSearchDirs);
+        return args;
+    }
 
-        if (mode == "server")
+    private static List<string> BuildServerArguments(
+        string dataPath,
+        string logPath,
+        int port,
+        List<string> modSearchDirs)
+    {
+        var args = new List<string>
         {
-            var port = AllocateEphemeralLoopbackPort();
-            args.AddRange([
-                "--ip", "127.0.0.1",
-                "--port", port.ToString(),
-                "--maxclients", "1",
-                "--reducedthreads",
-                "--archiveLogFileCount", "0"
-            ]);
-        }
-        else
-        {
-            args.AddRange([
-                "--openWorld", clientWorldName,
-                "-p", "creativebuilding"
-            ]);
-        }
+            "--dataPath", dataPath,
+            "--logPath", logPath,
+            "--ip", "127.0.0.1",
+            "--port", port.ToString(),
+            "--maxclients", "1",
+            "--reducedthreads",
+            "--archiveLogFileCount", "0"
+        };
+        AppendAddModPath(args, modSearchDirs);
+        return args;
+    }
 
+    private static List<string> BuildMultiplayerClientArguments(
+        string dataPath,
+        string logPath,
+        int port,
+        List<string> modSearchDirs)
+    {
+        var args = new List<string>
+        {
+            "--dataPath", dataPath,
+            "--logPath", logPath,
+            "--connect", $"127.0.0.1:{port}"
+        };
+        AppendAddModPath(args, modSearchDirs);
+        return args;
+    }
+
+    private static void AppendAddModPath(List<string> args, List<string> modSearchDirs)
+    {
         if (modSearchDirs.Count > 0)
         {
             // VS CommandLine.Parser rejects repeated --addModPath flags; pass once followed by all directories.
             args.Add("--addModPath");
             args.AddRange(modSearchDirs);
         }
-
-        return args;
     }
 
     private static int AllocateEphemeralLoopbackPort()
@@ -707,11 +988,27 @@ public sealed class SandboxSmokeRunnerService
         text.Contains("Singleplayer Server now running", StringComparison.OrdinalIgnoreCase) ||
         text.Contains("Threaded Server now running", StringComparison.OrdinalIgnoreCase);
 
+    private static bool ContainsClientAuthRequired(string text) =>
+        text.Contains("Cached session key is invalid, require login", StringComparison.OrdinalIgnoreCase) ||
+        text.Contains("Server validation response: Bad", StringComparison.OrdinalIgnoreCase);
+
+    private static bool ContainsServerPlayerJoin(string text) =>
+        text.Contains("joins.", StringComparison.OrdinalIgnoreCase) ||
+        text.Contains("joined the game", StringComparison.OrdinalIgnoreCase) ||
+        text.Contains("now playing", StringComparison.OrdinalIgnoreCase);
+
     private static bool IsUnexpectedSideDisable(string mode, string? declaredModSide, string disabledOnSide)
     {
-        if (mode == "client" &&
+        if ((mode is "client" or "multiplayer") &&
             string.Equals(declaredModSide, "Client", StringComparison.OrdinalIgnoreCase) &&
             string.Equals(disabledOnSide, "Server", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (mode == "multiplayer" &&
+            string.Equals(declaredModSide, "Server", StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(disabledOnSide, "Client", StringComparison.OrdinalIgnoreCase))
         {
             return false;
         }
@@ -789,6 +1086,10 @@ public sealed class SandboxSmokeRunnerService
         if (mode == "server")
         {
             TryDeleteDirectory(Path.Combine(runDir, "data"));
+        }
+        else if (mode == "multiplayer")
+        {
+            TryDeleteDirectory(Path.Combine(runDir, "server-data"));
         }
         TryDeleteDirectory(Path.Combine(runDir, "staged-mods"));
         TryDeleteDirectory(Path.Combine(runDir, "staged-extra-mods"));

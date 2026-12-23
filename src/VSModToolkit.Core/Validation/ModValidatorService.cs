@@ -30,7 +30,7 @@ public sealed partial class ModValidatorService
         "Universal", "Client", "Server"
     };
 
-    private static readonly HashSet<string> GameProvidedDlls = new(StringComparer.OrdinalIgnoreCase)
+    internal static readonly HashSet<string> GameProvidedDlls = new(StringComparer.OrdinalIgnoreCase)
     {
         "VintagestoryAPI.dll",
         "VintagestoryLib.dll",
@@ -96,7 +96,7 @@ public sealed partial class ModValidatorService
             }
 
             // 1. Validate modinfo.json
-            var (modId, modType, modSide) = ValidateModInfo(modInfoContent, diagnostics);
+            var (modId, modType, modSide, requiredOnClient, requiredOnServer) = ValidateModInfo(modInfoContent, diagnostics);
 
             // 2. Optional C# build when folder has .csproj (freshly built DLLs take precedence over stale disk DLLs)
             var builtDlls = new List<(string DisplayPath, string DiskPath, bool IsTemp)>();
@@ -196,6 +196,7 @@ public sealed partial class ModValidatorService
                 try
                 {
                     diagnostics.AddRange(CilSideIsolationScanner.ScanAssembly(diskPath, displayPath, modSide));
+                    diagnostics.AddRange(NetworkContractScanner.ScanAssembly(diskPath, displayPath, modSide, requiredOnClient, requiredOnServer));
                 }
                 catch (Exception ex)
                 {
@@ -378,7 +379,7 @@ public sealed partial class ModValidatorService
         }
     }
 
-    private static (string? ModId, string? ModType, string Side) ValidateModInfo(
+    private static (string? ModId, string? ModType, string Side, bool? RequiredOnClient, bool? RequiredOnServer) ValidateModInfo(
         string? modInfoContent,
         List<ValidationDiagnostic> diagnostics)
     {
@@ -391,7 +392,7 @@ public sealed partial class ModValidatorService
                 null,
                 "Missing required 'modinfo.json' at mod root.",
                 "Run vs_scaffold_mod or add a valid modinfo.json with type, modid, name, version, and side."));
-            return (null, null, "Universal");
+            return (null, null, "Universal", null, null);
         }
 
         var syntax = RelaxedJsonParser.ValidateSyntax(modInfoContent);
@@ -403,7 +404,7 @@ public sealed partial class ModValidatorService
                 "modinfo.json",
                 syntax.LineNumber,
                 $"Invalid JSON in modinfo.json at line {syntax.LineNumber}: {syntax.ErrorMessage}"));
-            return (null, null, "Universal");
+            return (null, null, "Universal", null, null);
         }
 
         if (RelaxedJsonParser.Parse(modInfoContent) is not JObject obj)
@@ -414,7 +415,7 @@ public sealed partial class ModValidatorService
                 "modinfo.json",
                 1,
                 "modinfo.json root must be a JSON object."));
-            return (null, null, "Universal");
+            return (null, null, "Universal", null, null);
         }
 
         string? GetProp(string name) =>
@@ -482,7 +483,37 @@ public sealed partial class ModValidatorService
             }
         }
 
-        return (modId, type, side);
+        bool? GetBoolProp(string propName)
+        {
+            var token = obj.Properties().FirstOrDefault(p => p.Name.Equals(propName, StringComparison.OrdinalIgnoreCase))?.Value;
+            return token?.Type == JTokenType.Boolean ? token.Value<bool>() : null;
+        }
+
+        var requiredOnClient = GetBoolProp("requiredOnClient");
+        var requiredOnServer = GetBoolProp("requiredOnServer");
+
+        if (string.Equals(side, "Server", StringComparison.OrdinalIgnoreCase) && requiredOnClient == true)
+        {
+            diagnostics.Add(new ValidationDiagnostic(
+                "MODINFO-REQUIRED-SIDE",
+                ValidationSeverity.Warning,
+                "modinfo.json",
+                null,
+                "Contradictory side flags: 'side' is 'Server' but 'requiredOnClient' is true.",
+                "Set 'requiredOnClient' to false for Server-only mods, or change 'side' to 'Universal'."));
+        }
+        else if (string.Equals(side, "Client", StringComparison.OrdinalIgnoreCase) && requiredOnServer == true)
+        {
+            diagnostics.Add(new ValidationDiagnostic(
+                "MODINFO-REQUIRED-SIDE",
+                ValidationSeverity.Warning,
+                "modinfo.json",
+                null,
+                "Contradictory side flags: 'side' is 'Client' but 'requiredOnServer' is true.",
+                "Set 'requiredOnServer' to false for Client-only mods, or change 'side' to 'Universal'."));
+        }
+
+        return (modId, type, side, requiredOnClient, requiredOnServer);
     }
 
     private static void CheckEntityMultiplyDomains(string relPath, JToken token, List<ValidationDiagnostic> diagnostics)
@@ -867,7 +898,7 @@ public sealed partial class ModValidatorService
         return found;
     }
 
-    private static void TryBuildCsproj(
+    internal static void TryBuildCsproj(
         string csprojPath,
         string gamePath,
         string buildOutDir,

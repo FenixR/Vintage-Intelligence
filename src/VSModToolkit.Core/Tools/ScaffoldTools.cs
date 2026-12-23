@@ -30,7 +30,8 @@ public sealed class ScaffoldTools
         [Description("Mod author name (default 'ModAuthor').")] string author = "ModAuthor",
         [Description("Short mod description.")] string description = "",
         [Description("Include 0Harmony reference and Dispose()-safe PatchAll/UnpatchAll boilerplate (code template only).")] bool includeHarmony = false,
-        [Description("Allow overwriting existing files in outputDirectory (default false).")] bool overwrite = false)
+        [Description("Allow overwriting existing files in outputDirectory (default false).")] bool overwrite = false,
+        [Description("Include protobuf-net reference, [ProtoContract] config DTO, shared channel registration, and server-authoritative PlayerNowPlaying config sync boilerplate (code template only).")] bool includeNetworking = false)
     {
         try
         {
@@ -44,7 +45,8 @@ public sealed class ScaffoldTools
                 author ?? "ModAuthor",
                 description ?? "",
                 includeHarmony,
-                overwrite));
+                overwrite,
+                includeNetworking));
 
             var sb = new StringBuilder();
             sb.AppendLine($"Scaffolded Vintage Story '{result.TemplateType}' mod '{result.ModId}' (side: {result.Side}) in '{result.OutputDirectory}':");

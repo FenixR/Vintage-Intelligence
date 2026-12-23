@@ -38,5 +38,6 @@ public sealed record SmokeTestReport(
     double DurationSeconds,
     int? ExitCode,
     string SummaryMessage,
-    LogAnalysisReport? LogReport
+    LogAnalysisReport? LogReport,
+    LogAnalysisReport? ClientLogReport = null
 );

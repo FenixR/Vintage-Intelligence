@@ -136,6 +136,7 @@ public sealed class AssetIndexService
             SqliteConnection.ClearAllPools();
             File.Move(tmpDbPath, dbPath, overwrite: true);
             _registry.UpdateIndexedTimestamp(profile.VersionId, DateTimeOffset.UtcNow);
+            new StorageHygieneService(_registry.Paths).PruneIfNeeded(protectedPaths: [dbPath]);
 
             sw.Stop();
             return new AssetIndexStats(profile.VersionId, totalAssets, jsonAssets, modZips, sw.ElapsedMilliseconds, dbPath);
@@ -154,95 +155,99 @@ public sealed class AssetIndexService
     {
         var dbPath = EnsureIndexExists(profile, includeModPathsIfBuilding);
         limit = Math.Clamp(limit, 1, 200);
-
         using var conn = OpenConnection(dbPath, readOnly: true);
 
+        var (whereSql, parameters, useFts) = BuildSearchFilters(query, domain, category, sourceModId, forceLike: false);
+        try
+        {
+            return ExecuteSearch(conn, profile.VersionId, query, domain, category, whereSql, parameters, limit, countOnly);
+        }
+        catch (SqliteException) when (useFts)
+        {
+            // Fallback to LIKE if FTS syntax cannot parse special tokens
+            var (likeWhere, likeParams, _) = BuildSearchFilters(query, domain, category, sourceModId, forceLike: true);
+            return ExecuteSearch(conn, profile.VersionId, query, domain, category, likeWhere, likeParams, limit, countOnly);
+        }
+    }
+
+    private static (string WhereSql, List<(string Name, object Value)> Parameters, bool UseFts) BuildSearchFilters(
+        string? query,
+        string? domain,
+        string? category,
+        string? sourceModId,
+        bool forceLike)
+    {
         var where = new List<string>();
         var parameters = new List<(string Name, object Value)>();
 
-        if (!string.IsNullOrWhiteSpace(domain))
+        AddFilterIfPresent(where, parameters, "a.domain = $domain", "$domain", domain);
+        AddFilterIfPresent(where, parameters, "a.category = $category", "$category", category);
+        AddFilterIfPresent(where, parameters, "a.source_mod_id = $sourceModId", "$sourceModId", sourceModId);
+
+        if (string.IsNullOrWhiteSpace(query))
         {
-            where.Add("a.domain = $domain");
-            parameters.Add(("$domain", domain.Trim().ToLowerInvariant()));
+            return (FormatWhere(where), parameters, false);
         }
 
-        if (!string.IsNullOrWhiteSpace(category))
+        var trimmed = query.Trim();
+        var useLike = forceLike || RequiresLikeQuery(trimmed);
+        if (useLike)
         {
-            where.Add("a.category = $category");
-            parameters.Add(("$category", category.Trim().ToLowerInvariant()));
+            var pattern = forceLike
+                ? "%" + EscapeLike(trimmed) + "%"
+                : "%" + string.Join("%", trimmed.Split('*').Select(EscapeLike)) + "%";
+            where.Add("(a.full_asset_path LIKE $likeQ ESCAPE '\\' OR a.snippet LIKE $likeQ ESCAPE '\\')");
+            parameters.Add(("$likeQ", pattern));
+            return (FormatWhere(where), parameters, false);
         }
 
-        if (!string.IsNullOrWhiteSpace(sourceModId))
-        {
-            where.Add("a.source_mod_id = $sourceModId");
-            parameters.Add(("$sourceModId", sourceModId.Trim().ToLowerInvariant()));
-        }
+        var tokens = trimmed.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        var escaped = string.Join(" AND ", tokens.Select(t => "\"" + t.Replace("\"", "\"\"") + "\"*"));
+        where.Add("a.id IN (SELECT rowid FROM assets_fts WHERE assets_fts MATCH $ftsQ)");
+        parameters.Add(("$ftsQ", escaped));
+        return (FormatWhere(where), parameters, true);
+    }
 
-        var useFts = false;
-        if (!string.IsNullOrWhiteSpace(query))
-        {
-            var trimmed = query.Trim();
-            if (trimmed.Contains('*') || trimmed.Contains('/') || trimmed.Contains(':') || trimmed.Contains('.') || trimmed.Contains('$'))
-            {
-                var likePattern = "%" + string.Join("%", trimmed.Split('*').Select(EscapeLike)) + "%";
-                where.Add("(a.full_asset_path LIKE $likeQ ESCAPE '\\' OR a.snippet LIKE $likeQ ESCAPE '\\')");
-                parameters.Add(("$likeQ", likePattern));
-            }
-            else
-            {
-                useFts = true;
-                var tokens = trimmed.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-                var escaped = string.Join(" AND ", tokens.Select(t => "\"" + t.Replace("\"", "\"\"") + "\"*"));
-                where.Add("a.id IN (SELECT rowid FROM assets_fts WHERE assets_fts MATCH $ftsQ)");
-                parameters.Add(("$ftsQ", escaped));
-            }
-        }
+    private static void AddFilterIfPresent(
+        List<string> where,
+        List<(string Name, object Value)> parameters,
+        string clause,
+        string paramName,
+        string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return;
+        where.Add(clause);
+        parameters.Add((paramName, value.Trim().ToLowerInvariant()));
+    }
 
-        var whereSql = where.Count == 0 ? "" : "WHERE " + string.Join(" AND ", where);
+    private static bool RequiresLikeQuery(string trimmed) =>
+        trimmed.IndexOfAny(['*', '/', ':', '.', '$']) >= 0;
 
+    private static string FormatWhere(List<string> where) =>
+        where.Count == 0 ? "" : "WHERE " + string.Join(" AND ", where);
+
+    private static AssetSearchResult ExecuteSearch(
+        SqliteConnection conn,
+        string versionId,
+        string? query,
+        string? domain,
+        string? category,
+        string whereSql,
+        List<(string Name, object Value)> parameters,
+        int limit,
+        bool countOnly)
+    {
         int total;
         using (var countCmd = conn.CreateCommand())
         {
             countCmd.CommandText = $"SELECT COUNT(*) FROM assets a {whereSql};";
             foreach (var (n, v) in parameters) countCmd.Parameters.AddWithValue(n, v);
-            try
-            {
-                total = Convert.ToInt32(countCmd.ExecuteScalar());
-            }
-            catch (SqliteException) when (useFts)
-            {
-                // Fallback to LIKE if FTS syntax cannot parse special tokens
-                return SearchAssetsWithLikeFallback(conn, profile.VersionId, query!, domain, category, sourceModId, limit, countOnly);
-            }
+            total = Convert.ToInt32(countCmd.ExecuteScalar());
         }
 
-        var items = new List<AssetSummary>();
-        if (!countOnly && total > 0)
-        {
-            using var selectCmd = conn.CreateCommand();
-            selectCmd.CommandText = $"""
-                SELECT a.domain, a.category, a.rel_path, a.full_asset_path, a.source_mod_id, a.origin_type, a.size_bytes
-                FROM assets a
-                {whereSql}
-                ORDER BY CASE WHEN a.source_mod_id = 'vanilla' THEN 0 ELSE 1 END, a.full_asset_path
-                LIMIT $limit;
-                """;
-            foreach (var (n, v) in parameters) selectCmd.Parameters.AddWithValue(n, v);
-            selectCmd.Parameters.AddWithValue("$limit", limit);
-
-            using var reader = selectCmd.ExecuteReader();
-            while (reader.Read())
-            {
-                items.Add(new AssetSummary(
-                    reader.GetString(0),
-                    reader.GetString(1),
-                    reader.GetString(2),
-                    reader.GetString(3),
-                    reader.GetString(4),
-                    reader.GetString(5),
-                    reader.GetInt64(6)));
-            }
-        }
+        var items = (!countOnly && total > 0)
+            ? ReadSearchItems(conn, whereSql, parameters, limit)
+            : new List<AssetSummary>();
 
         var domains = total == 0 ? ReadDistinctColumn(conn, "domain", 20) : Array.Empty<string>();
         var categories = total == 0 ? ReadDistinctColumn(conn, "category", 20) : Array.Empty<string>();
@@ -250,7 +255,69 @@ public sealed class AssetIndexService
             ? FindNearestAssetPaths(conn, query, domain, category)
             : Array.Empty<string>();
 
-        return new AssetSearchResult(profile.VersionId, total, items, domains, categories, suggestions);
+        return new AssetSearchResult(versionId, total, items, domains, categories, suggestions);
+    }
+
+    private static List<AssetSummary> ReadSearchItems(
+        SqliteConnection conn,
+        string whereSql,
+        List<(string Name, object Value)> parameters,
+        int limit)
+    {
+        var items = new List<AssetSummary>();
+        using var selectCmd = conn.CreateCommand();
+        selectCmd.CommandText = $"""
+            SELECT a.domain, a.category, a.rel_path, a.full_asset_path, a.source_mod_id, a.origin_type, a.size_bytes
+            FROM assets a
+            {whereSql}
+            ORDER BY CASE WHEN a.source_mod_id = 'vanilla' THEN 0 ELSE 1 END, a.full_asset_path
+            LIMIT $limit;
+            """;
+        foreach (var (n, v) in parameters) selectCmd.Parameters.AddWithValue(n, v);
+        selectCmd.Parameters.AddWithValue("$limit", limit);
+
+        using var reader = selectCmd.ExecuteReader();
+        while (reader.Read())
+        {
+            items.Add(new AssetSummary(
+                reader.GetString(0),
+                reader.GetString(1),
+                reader.GetString(2),
+                reader.GetString(3),
+                reader.GetString(4),
+                reader.GetString(5),
+                reader.GetInt64(6)));
+        }
+        return items;
+    }
+
+    private static readonly string[] GameDomainAliases = ["game", "survival", "creative"];
+
+    private static IReadOnlyList<string> ExpandDomainAliases(string domain)
+    {
+        var d = domain.Trim().ToLowerInvariant();
+        return d == "game" ? GameDomainAliases : [d];
+    }
+
+    private static IReadOnlyList<string> ExpandAssetPathAliases(string normalizedPath)
+    {
+        if (!normalizedPath.StartsWith("game:", StringComparison.OrdinalIgnoreCase))
+        {
+            return [normalizedPath];
+        }
+        var rel = normalizedPath["game:".Length..];
+        return [$"game:{rel}", $"survival:{rel}", $"creative:{rel}"];
+    }
+
+    private static string AddInParameters(SqliteCommand cmd, string prefix, IReadOnlyList<string> values)
+    {
+        var names = new string[values.Count];
+        for (int i = 0; i < values.Count; i++)
+        {
+            names[i] = $"{prefix}{i}";
+            cmd.Parameters.AddWithValue(names[i], values[i]);
+        }
+        return string.Join(", ", names);
     }
 
     public IReadOnlyList<string> ListJsonAssetPathsByPrefix(
@@ -263,28 +330,28 @@ public sealed class AssetIndexService
         using var conn = OpenConnection(dbPath, readOnly: true);
         using var cmd = conn.CreateCommand();
 
+        var domainIn = AddInParameters(cmd, "$d", ExpandDomainAliases(domain));
         var escapedPrefix = EscapeLike(relPathPrefix.TrimStart('/').Replace('\\', '/').ToLowerInvariant()) + "%";
         if (string.IsNullOrWhiteSpace(sourceModId))
         {
-            cmd.CommandText = """
+            cmd.CommandText = $"""
                 SELECT DISTINCT full_asset_path
                 FROM assets
-                WHERE domain = $domain AND extension = '.json' AND lower(rel_path) LIKE $prefix ESCAPE '\'
+                WHERE domain IN ({domainIn}) AND extension = '.json' AND lower(rel_path) LIKE $prefix ESCAPE '\'
                 ORDER BY full_asset_path;
                 """;
         }
         else
         {
-            cmd.CommandText = """
+            cmd.CommandText = $"""
                 SELECT DISTINCT full_asset_path
                 FROM assets
-                WHERE domain = $domain AND extension = '.json' AND lower(source_mod_id) = lower($mod) AND lower(rel_path) LIKE $prefix ESCAPE '\'
+                WHERE domain IN ({domainIn}) AND extension = '.json' AND lower(source_mod_id) = lower($mod) AND lower(rel_path) LIKE $prefix ESCAPE '\'
                 ORDER BY full_asset_path;
                 """;
             cmd.Parameters.AddWithValue("$mod", sourceModId.Trim());
         }
 
-        cmd.Parameters.AddWithValue("$domain", domain.Trim().ToLowerInvariant());
         cmd.Parameters.AddWithValue("$prefix", escapedPrefix);
 
         var results = new List<string>();
@@ -301,16 +368,17 @@ public sealed class AssetIndexService
         var dbPath = EnsureIndexExists(profile, includeModPaths: false);
         using var conn = OpenConnection(dbPath, readOnly: true);
         using var cmd = conn.CreateCommand();
+        var normalized = fullAssetPath.Trim().Replace('\\', '/');
+        var pathIn = AddInParameters(cmd, "$p", ExpandAssetPathAliases(normalized).Select(p => p.ToLowerInvariant()).ToArray());
         if (string.IsNullOrWhiteSpace(sourceModId))
         {
-            cmd.CommandText = "SELECT 1 FROM assets WHERE lower(full_asset_path) = lower($path) LIMIT 1;";
+            cmd.CommandText = $"SELECT 1 FROM assets WHERE lower(full_asset_path) IN ({pathIn}) LIMIT 1;";
         }
         else
         {
-            cmd.CommandText = "SELECT 1 FROM assets WHERE lower(full_asset_path) = lower($path) AND lower(source_mod_id) = lower($mod) LIMIT 1;";
+            cmd.CommandText = $"SELECT 1 FROM assets WHERE lower(full_asset_path) IN ({pathIn}) AND lower(source_mod_id) = lower($mod) LIMIT 1;";
             cmd.Parameters.AddWithValue("$mod", sourceModId.Trim());
         }
-        cmd.Parameters.AddWithValue("$path", fullAssetPath.Trim().Replace('\\', '/'));
         return cmd.ExecuteScalar() is not null;
     }
 
@@ -324,17 +392,17 @@ public sealed class AssetIndexService
         var dbPath = EnsureIndexExists(profile, includeModPaths: false);
         using var conn = OpenConnection(dbPath, readOnly: true);
         using var cmd = conn.CreateCommand();
+        var domainIn = AddInParameters(cmd, "$d", ExpandDomainAliases(domain));
         var escapedPrefix = EscapeLike(relPathPrefix.TrimStart('/').Replace('\\', '/').ToLowerInvariant()) + "%";
         if (string.IsNullOrWhiteSpace(sourceModId))
         {
-            cmd.CommandText = "SELECT 1 FROM assets WHERE domain = $domain AND extension = $ext AND lower(rel_path) LIKE $prefix ESCAPE '\\' LIMIT 1;";
+            cmd.CommandText = $"SELECT 1 FROM assets WHERE domain IN ({domainIn}) AND extension = $ext AND lower(rel_path) LIKE $prefix ESCAPE '\\' LIMIT 1;";
         }
         else
         {
-            cmd.CommandText = "SELECT 1 FROM assets WHERE domain = $domain AND extension = $ext AND lower(source_mod_id) = lower($mod) AND lower(rel_path) LIKE $prefix ESCAPE '\\' LIMIT 1;";
+            cmd.CommandText = $"SELECT 1 FROM assets WHERE domain IN ({domainIn}) AND extension = $ext AND lower(source_mod_id) = lower($mod) AND lower(rel_path) LIKE $prefix ESCAPE '\\' LIMIT 1;";
             cmd.Parameters.AddWithValue("$mod", sourceModId.Trim());
         }
-        cmd.Parameters.AddWithValue("$domain", domain.Trim().ToLowerInvariant());
         cmd.Parameters.AddWithValue("$ext", extension.Trim().ToLowerInvariant());
         cmd.Parameters.AddWithValue("$prefix", escapedPrefix);
         return cmd.ExecuteScalar() is not null;
@@ -396,136 +464,113 @@ public sealed class AssetIndexService
         int? endLine = null,
         bool normalizeJson = false)
     {
+        var normalized = NormalizeAssetPath(assetPath);
+        var dbPath = EnsureIndexExists(profile, includeModPaths: false);
+        using var conn = OpenConnection(dbPath, readOnly: true);
+
+        var row = LookupAssetRow(conn, normalized, sourceModId, profile.VersionId);
+        if (BinaryAssetExtensions.Contains(row.Extension))
+        {
+            throw new InvalidOperationException(
+                $"Asset '{row.FullAssetPath}' is a binary '{row.Extension}' asset ({row.SizeBytes} bytes, source: {row.SourceModId}, {row.OriginType}) and cannot be read as UTF-8 text by vs_read_asset.");
+        }
+
+        var rawContent = ReadRawAssetContent(row.OriginType, row.OriginPath, row.EntryPath);
+        if (normalizeJson && row.FullAssetPath.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+        {
+            rawContent = RelaxedJsonParser.NormalizeToStrictJson(rawContent, indented: true);
+        }
+
+        var (totalLines, start, end, sliced) = SliceLines(rawContent, startLine, endLine);
+        return new AssetReadResult(profile.VersionId, row.FullAssetPath, row.SourceModId, row.OriginType, row.OriginPath, totalLines, start, end, sliced);
+    }
+
+    private sealed record AssetLookupRow(
+        string FullAssetPath,
+        string SourceModId,
+        string OriginType,
+        string OriginPath,
+        string EntryPath,
+        string Extension,
+        long SizeBytes);
+
+    private static string NormalizeAssetPath(string assetPath)
+    {
         if (string.IsNullOrWhiteSpace(assetPath))
         {
             throw new InvalidOperationException("assetPath must not be empty (expected format like 'survival:patches/fallingblocks.json').");
         }
 
         var normalized = assetPath.Trim().Replace('\\', '/');
-        if (!normalized.Contains(':'))
-        {
-            normalized = "game:" + normalized.TrimStart('/');
-        }
+        return normalized.Contains(':') ? normalized : "game:" + normalized.TrimStart('/');
+    }
 
-        var dbPath = EnsureIndexExists(profile, includeModPaths: false);
-        using var conn = OpenConnection(dbPath, readOnly: true);
-
+    private static AssetLookupRow LookupAssetRow(SqliteConnection conn, string normalized, string? sourceModId, string versionId)
+    {
         using var cmd = conn.CreateCommand();
+        var pathIn = AddInParameters(cmd, "$p", ExpandAssetPathAliases(normalized).Select(p => p.ToLowerInvariant()).ToArray());
         if (!string.IsNullOrWhiteSpace(sourceModId))
         {
-            cmd.CommandText = """
+            cmd.CommandText = $"""
                 SELECT full_asset_path, source_mod_id, origin_type, origin_path, entry_path, extension, size_bytes
                 FROM assets
-                WHERE lower(full_asset_path) = lower($path) AND lower(source_mod_id) = lower($mod)
+                WHERE lower(full_asset_path) IN ({pathIn}) AND lower(source_mod_id) = lower($mod)
+                ORDER BY CASE WHEN domain = 'game' THEN 0 WHEN domain = 'survival' THEN 1 ELSE 2 END
                 LIMIT 1;
                 """;
             cmd.Parameters.AddWithValue("$mod", sourceModId.Trim());
         }
         else
         {
-            cmd.CommandText = """
+            cmd.CommandText = $"""
                 SELECT full_asset_path, source_mod_id, origin_type, origin_path, entry_path, extension, size_bytes
                 FROM assets
-                WHERE lower(full_asset_path) = lower($path)
-                ORDER BY CASE WHEN source_mod_id = 'vanilla' THEN 0 ELSE 1 END
+                WHERE lower(full_asset_path) IN ({pathIn})
+                ORDER BY CASE WHEN source_mod_id = 'vanilla' THEN 0 ELSE 1 END,
+                         CASE WHEN domain = 'game' THEN 0 WHEN domain = 'survival' THEN 1 ELSE 2 END
                 LIMIT 1;
                 """;
         }
-        cmd.Parameters.AddWithValue("$path", normalized);
 
         using var reader = cmd.ExecuteReader();
         if (!reader.Read())
         {
             throw new FileNotFoundException(
-                $"Asset '{normalized}' (sourceModId: {sourceModId ?? "any"}) not found in index for VS {profile.VersionId}. " +
+                $"Asset '{normalized}' (sourceModId: {sourceModId ?? "any"}) not found in index for VS {versionId}. " +
                 "Call vs_search_assets to find the exact domain:path.");
         }
 
-        var fullAssetPath = reader.GetString(0);
-        var foundModId = reader.GetString(1);
-        var originType = reader.GetString(2);
-        var originPath = reader.GetString(3);
-        var entryPath = reader.GetString(4);
-        var extension = reader.GetString(5);
-        var sizeBytes = reader.GetInt64(6);
+        return new AssetLookupRow(
+            reader.GetString(0),
+            reader.GetString(1),
+            reader.GetString(2),
+            reader.GetString(3),
+            reader.GetString(4),
+            reader.GetString(5),
+            reader.GetInt64(6));
+    }
 
-        if (BinaryAssetExtensions.Contains(extension))
+    private static string ReadRawAssetContent(string originType, string originPath, string entryPath)
+    {
+        if (originType != "zip")
         {
-            throw new InvalidOperationException(
-                $"Asset '{fullAssetPath}' is a binary '{extension}' asset ({sizeBytes} bytes, source: {foundModId}, {originType}) and cannot be read as UTF-8 text by vs_read_asset.");
+            return File.ReadAllText(originPath, Encoding.UTF8);
         }
 
-        string rawContent;
-        if (originType == "zip")
-        {
-            using var zip = ZipFile.OpenRead(originPath);
-            var entry = zip.GetEntry(entryPath)
-                ?? throw new FileNotFoundException($"Zip entry '{entryPath}' missing in '{originPath}'.");
-            using var sr = new StreamReader(entry.Open(), Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
-            rawContent = sr.ReadToEnd();
-        }
-        else
-        {
-            rawContent = File.ReadAllText(originPath, Encoding.UTF8);
-        }
+        using var zip = ZipFile.OpenRead(originPath);
+        var entry = zip.GetEntry(entryPath)
+            ?? throw new FileNotFoundException($"Zip entry '{entryPath}' missing in '{originPath}'.");
+        using var sr = new StreamReader(entry.Open(), Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+        return sr.ReadToEnd();
+    }
 
-        if (normalizeJson && fullAssetPath.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
-        {
-            rawContent = RelaxedJsonParser.NormalizeToStrictJson(rawContent, indented: true);
-        }
-
+    private static (int TotalLines, int Start, int End, string Content) SliceLines(string rawContent, int? startLine, int? endLine)
+    {
         var lines = rawContent.Replace("\r\n", "\n").Split('\n');
         var totalLines = lines.Length;
         var s = Math.Clamp(startLine ?? 1, 1, Math.Max(1, totalLines));
         var e = Math.Clamp(endLine ?? Math.Min(totalLines, s + 249), s, Math.Max(1, totalLines));
-        var sliced = string.Join('\n', lines.Skip(s - 1).Take(e - s + 1));
-
-        return new AssetReadResult(profile.VersionId, fullAssetPath, foundModId, originType, originPath, totalLines, s, e, sliced);
-    }
-
-    private AssetSearchResult SearchAssetsWithLikeFallback(
-        SqliteConnection conn,
-        string versionId,
-        string query,
-        string? domain,
-        string? category,
-        string? sourceModId,
-        int limit,
-        bool countOnly)
-    {
-        var where = new List<string> { "(a.full_asset_path LIKE $likeQ ESCAPE '\\' OR a.snippet LIKE $likeQ ESCAPE '\\')" };
-        var parameters = new List<(string Name, object Value)> { ("$likeQ", "%" + EscapeLike(query.Trim()) + "%") };
-        if (!string.IsNullOrWhiteSpace(domain)) { where.Add("a.domain = $d"); parameters.Add(("$d", domain.Trim().ToLowerInvariant())); }
-        if (!string.IsNullOrWhiteSpace(category)) { where.Add("a.category = $c"); parameters.Add(("$c", category.Trim().ToLowerInvariant())); }
-        if (!string.IsNullOrWhiteSpace(sourceModId)) { where.Add("a.source_mod_id = $m"); parameters.Add(("$m", sourceModId.Trim().ToLowerInvariant())); }
-        var whereSql = "WHERE " + string.Join(" AND ", where);
-
-        using var countCmd = conn.CreateCommand();
-        countCmd.CommandText = $"SELECT COUNT(*) FROM assets a {whereSql};";
-        foreach (var (n, v) in parameters) countCmd.Parameters.AddWithValue(n, v);
-        var total = Convert.ToInt32(countCmd.ExecuteScalar());
-
-        var items = new List<AssetSummary>();
-        if (!countOnly && total > 0)
-        {
-            using var selectCmd = conn.CreateCommand();
-            selectCmd.CommandText = $"SELECT a.domain, a.category, a.rel_path, a.full_asset_path, a.source_mod_id, a.origin_type, a.size_bytes FROM assets a {whereSql} LIMIT $limit;";
-            foreach (var (n, v) in parameters) selectCmd.Parameters.AddWithValue(n, v);
-            selectCmd.Parameters.AddWithValue("$limit", limit);
-            using var r = selectCmd.ExecuteReader();
-            while (r.Read())
-            {
-                items.Add(new AssetSummary(r.GetString(0), r.GetString(1), r.GetString(2), r.GetString(3), r.GetString(4), r.GetString(5), r.GetInt64(6)));
-            }
-        }
-
-        return new AssetSearchResult(
-            versionId,
-            total,
-            items,
-            total == 0 ? ReadDistinctColumn(conn, "domain", 20) : Array.Empty<string>(),
-            total == 0 ? ReadDistinctColumn(conn, "category", 20) : Array.Empty<string>(),
-            total == 0 ? FindNearestAssetPaths(conn, query, domain, category) : Array.Empty<string>());
+        return (totalLines, s, e, string.Join('\n', lines.Skip(s - 1).Take(e - s + 1)));
     }
 
     private static IReadOnlyList<string> FindNearestAssetPaths(SqliteConnection conn, string query, string? domain, string? category)

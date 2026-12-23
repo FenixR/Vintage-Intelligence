@@ -127,6 +127,33 @@ public sealed class ModScaffolderTests : IDisposable
     }
 
     [Fact]
+    public void Scaffold_IncludeNetworking_GeneratesConfigSyncAndProtobufRef()
+    {
+        var svc = new ModScaffolderService();
+        Assert.Throws<InvalidOperationException>(() =>
+            svc.Scaffold(new ScaffoldRequest(Path.Combine(_tempRoot, "cn"), "contentnet", "ContentNet", TemplateType: "content", IncludeNetworking: true)));
+
+        var netDir = Path.Combine(_tempRoot, "net_mod");
+        var res = svc.Scaffold(new ScaffoldRequest(netDir, "netmod", "Net Mod", TemplateType: "code", Side: "Universal", IncludeNetworking: true));
+
+        var csproj = File.ReadAllText(Path.Combine(netDir, "netmod.csproj"));
+        var cfg = File.ReadAllText(Path.Combine(netDir, "src", "NetmodConfig.cs"));
+        var cs = File.ReadAllText(Path.Combine(netDir, "src", "NetmodModSystem.cs"));
+
+        Assert.Contains("protobuf-net.dll", csproj);
+        Assert.Contains("<Private>false</Private>", csproj);
+        Assert.DoesNotContain("__NETWORKING_REFERENCE__", csproj);
+        Assert.Contains("[ProtoContract]", cfg);
+        Assert.Contains("[ProtoMember(1)]", cfg);
+        Assert.Contains("RegisterChannel(Mod.Info.ModID).RegisterMessageType<NetmodConfig>()", cs);
+        Assert.Contains("LoadModConfig<NetmodConfig>", cs);
+        Assert.Contains("PlayerNowPlaying", cs);
+        Assert.Contains("SetMessageHandler<NetmodConfig>", cs);
+        Assert.Contains(res.CreatedFiles, f => f.EndsWith("NetmodConfig.cs", StringComparison.OrdinalIgnoreCase));
+        AssertAllJsonValidAndClean(netDir);
+    }
+
+    [Fact]
     public void Scaffold_NullTemplateOrSideAndLiteralTokenText_HandledSafelySinglePass()
     {
         var svc = new ModScaffolderService();
@@ -160,10 +187,10 @@ public sealed class ModScaffolderTests : IDisposable
         }
 
         var svc = new ModScaffolderService();
-        foreach (var (id, side, harmony) in new[] { ("liveuni", "Universal", true), ("livesrv", "Server", false) })
+        foreach (var (id, side, harmony, net) in new[] { ("liveuni", "Universal", true, false), ("livesrv", "Server", false, false), ("livenet", "Universal", false, true) })
         {
             var dir = Path.Combine(_tempRoot, id);
-            svc.Scaffold(new ScaffoldRequest(dir, id, id, TemplateType: "code", Side: side, IncludeHarmony: harmony));
+            svc.Scaffold(new ScaffoldRequest(dir, id, id, TemplateType: "code", Side: side, IncludeHarmony: harmony, IncludeNetworking: net));
 
             var outDir = Path.Combine(dir, "out");
             var psi = new ProcessStartInfo("dotnet", $"build \"{Path.Combine(dir, id + ".csproj")}\" --nologo -c Release -o \"{outDir}\" -p:VintageStoryPath=\"{vsPath}\"")
