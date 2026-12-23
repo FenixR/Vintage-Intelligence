@@ -48,6 +48,7 @@ target/
 
 # Local Agent, Scratch & Obsidian Notes
 _notes/
+docs/
 .serena/
 .claude/
 .superpowers/
