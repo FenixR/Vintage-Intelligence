@@ -14,7 +14,7 @@ Last update-context: 26-12-23 19:07
   - `skills/` — 4 TDD-verified cross-harness skills (`modding-vintage-story`, `authoring-vs-json-assets`, `building-vs-code-mods`, `porting-and-debugging-vs-mods`).
   - `plugin.json`, `.claude-plugin/plugin.json`, `mcp_config.json`, `.mcp.json.example`, `assets/logo.svg`, `README.md` — Cross-harness plugin, MCP manifests & full documentation.
   - `Specs.MD` — Approved design specification.
-  - `moddb/` — Official Vintage Story ModDB (`External Tool`) front-page description (`ModDBDescription.md`) and submission metadata (`ModDBMeta.md`).
+  - `moddb/` — Official Vintage Story ModDB (`External Tool`) front-page description (`ModDBDescription.html`) and submission metadata (`ModDBMeta.html`).
 
 ## Implemented MCP / CLI Tools (Milestones 1–4)
 
@@ -45,7 +45,7 @@ Last update-context: 26-12-23 19:07
    - Decompilation (`ICSharpCode.Decompiler`) is local-only for modding per `anegostudios/vsapi` "read and learn" terms; never publish raw decompiled Anego code, game binaries, or vanilla/mod assets in git, docs, skills, releases, or ModDB listings.
    - Keep `assets/logo.svg` and any artwork 100% original (no VS textures/logos) and retain the *"Unofficial community tool — not affiliated with Anego Studios"* disclaimer in `LICENSE`, `README.md`, and `moddb/*`.
    - Publish on `mods.vintagestory.at` strictly under **External Tool** (never as a game mod), with an English description, public source link, zero obfuscated/malicious code, zero telemetry/credential upload, and transparent framing as a local developer validation & agent toolkit (not an AI content generator).
-   - Keep `moddb/ModDBDescription.md` and `moddb/ModDBMeta.md` synced whenever tool count, supported VS versions, license terms, or capabilities change.
+   - Keep `moddb/ModDBDescription.html` and `moddb/ModDBMeta.html` synced whenever tool count, supported VS versions, license terms, or capabilities change.
 
 ## Serena Project Memories
 - `project/architecture_overview` — 3-project reflection parity, caching, and design rules (`BR-01`–`BR-10`).

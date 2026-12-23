@@ -1,0 +1,122 @@
+<h2>VSModToolkit &mdash; Vintage Story Modding &amp; Validation Toolkit (1.21.x, 1.22.7 &amp; 1.23.0)</h2>
+
+<p>
+  <strong>VSModToolkit</strong> is a free, open-source <code>.NET 10</code> developer CLI (<code>vsmod</code>), stdio MCP server, mod scaffolder, static/CIL validator, <code>JsonPatch</code> simulator, isolated server/client smoke runner, and <code>1.22.7 &lt;-&gt; 1.23.0</code> porting auditor for <strong>Vintage Story</strong> modders (<code>1.21.x</code>, <code>1.22.7</code>, and <code>1.23.0-pre</code>).
+</p>
+
+<blockquote>
+  <p><strong>Important &mdash; External Developer Tool (Not an In-Game Mod):</strong></p>
+  <p>Do <strong>NOT</strong> drop this archive into your Vintage Story <code>Mods/</code> folder. <code>VSModToolkit</code> is an <strong>External Tool</strong> that runs locally via <code>.NET 10</code> CLI or MCP alongside your own legally owned Vintage Story installation.</p>
+</blockquote>
+
+<hr>
+
+<h3>Transparency: What This Tool Is (and Is Not)</h3>
+<ul>
+  <li><strong>Built to prevent broken mods, not generate spam:</strong> <code>VSModToolkit</code> does <strong>not</strong> generate AI art/textures or mass-upload mods. It is a deterministic verification and inspection toolkit (usable directly from the command line by human modders, CI pipelines, or coding agents via MCP + 4 optional workflow skills).</li>
+  <li><strong>Real engine checks over guesswork:</strong> Every validator, patch simulator, and diff check runs offline against your own local game install's assemblies and JSON assets, followed by optional isolated server/client launch verification and per-<code>modid</code> log attribution.</li>
+</ul>
+
+<hr>
+
+<h3>Capabilities Overview (14 Tools)</h3>
+<table>
+  <thead>
+    <tr>
+      <th>Category</th>
+      <th>Tools</th>
+      <th>What They Do</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>Multi-Version Registry</strong></td>
+      <td><code>vs_list_installs</code>, <code>vs_register_install</code></td>
+      <td>Register multiple local Vintage Story installs (<code>1.21.x</code>, <code>1.22.7</code>, <code>1.23.0-pre</code>) with aliases, TFM detection, and modpack paths.</td>
+    </tr>
+    <tr>
+      <td><strong>Asset &amp; C# API Inspection</strong></td>
+      <td><code>vs_search_assets</code>, <code>vs_read_asset</code>, <code>vs_search_api</code>, <code>vs_decompile_type</code></td>
+      <td>SQLite FTS5 search across vanilla + <code>.zip</code> mod assets (relaxed JSON normalized), <code>PEReader</code> C# API + XML doc search, and local-only <code>ICSharpCode.Decompiler</code> inspection.</td>
+    </tr>
+    <tr>
+      <td><strong>Scaffolding &amp; Validation</strong></td>
+      <td><code>vs_scaffold_mod</code>, <code>vs_validate_mod</code></td>
+      <td>Scaffold Tier 1&ndash;6 mods (<code>theme</code>, <code>content</code>, <code>.NET 10</code> <code>code</code>, optional <code>0Harmony</code>); offline relaxed JSON, <code>*byType</code> reachability, variant explosion, 1.23 <code>$type</code>/<code>multiply</code>, and 1.23 CIL side-isolation checks.</td>
+    </tr>
+    <tr>
+      <td><strong>Modpack Patch Simulation</strong></td>
+      <td><code>vs_simulate_patches</code></td>
+      <td>Dry-run VS-extended <code>JsonPatch</code> (<code>add</code>, <code>addmerge</code>, <code>addeach</code>, <code>dependsOn</code>, <code>condition</code>, <code>compatibility/</code>) across a full modpack in load order with collision diffs.</td>
+    </tr>
+    <tr>
+      <td><strong>Isolated Smoke &amp; Log Triage</strong></td>
+      <td><code>vs_run_smoke_test</code>, <code>vs_analyze_logs</code></td>
+      <td>Zero-copy <code>--addModPath</code> headless <code>VintagestoryServer.exe</code> &amp; client <code>Vintagestory.exe</code> smoke runs (<code>BR-08</code> side-mismatch guard) + 6-source <code>modid</code> error attribution.</td>
+    </tr>
+    <tr>
+      <td><strong>Porting &amp; Version Diff</strong></td>
+      <td><code>vs_diff_versions</code></td>
+      <td>Binary C# API signature/<code>[Obsolete]</code> diff, vanilla JSON schema diff, built-in <code>1.22.7 &lt;-&gt; 1.23.0</code> migration rules, and mod folder/<code>.zip</code> porting audit.</td>
+    </tr>
+    <tr>
+      <td><strong>Merged Asset Export &amp; Diff</strong></td>
+      <td><code>vs_export_merged_assets</code></td>
+      <td>Export post-load merged assets &amp; C# <code>AssetsLoaded</code>/<code>AssetsFinalize</code>/<code>StartServerSide</code> registry snapshots (rewritten per world, excluded from 500 MB <code>cache/</code>+<code>sandbox/</code> cap) across <code>1.21.x</code>, <code>1.22.7</code>, and <code>1.23.0-pre</code>, plus <code>mode='diff'</code> server-vs-client drift comparison.</td>
+    </tr>
+    <tr>
+      <td><strong>Release Packaging</strong></td>
+      <td><code>vs_package_mod</code></td>
+      <td>Optional validate-first &amp; Release <code>.csproj</code> build, dev-file and game-DLL exclusion, root <code>modinfo.json</code> check, and atomic <code>&lt;modId&gt;-&lt;version&gt;.zip</code> output with SHA-256 summary.</td>
+    </tr>
+  </tbody>
+</table>
+
+<p>
+  Includes <strong>4 optional agent skills</strong> (<code>skills/</code>): <code>modding-vintage-story</code>, <code>authoring-vs-json-assets</code>, <code>building-vs-code-mods</code>, and <code>porting-and-debugging-vs-mods</code>.
+</p>
+
+<hr>
+
+<h3>Requirements &amp; Quick Start</h3>
+<ul>
+  <li><a href="https://dotnet.microsoft.com/download/dotnet/10.0"><strong>.NET 10.0 SDK</strong></a></li>
+  <li>One or more legally obtained local <strong>Vintage Story</strong> installations containing <code>VintagestoryAPI.dll</code>.</li>
+</ul>
+
+<pre><code># 1. Register your local Vintage Story install
+dotnet .\publish\cli\vsmod.dll vs_register_install --gamePath "C:\Games\Vintagestory" --alias stable122
+
+# 2. Validate a mod offline (JSON, *byType reachability, 1.23 CIL side-isolation, dotnet build)
+dotnet .\publish\cli\vsmod.dll vs_validate_mod --modPath "C:\Mods\MyMod" --version stable122 --buildCode true
+
+# 3. Dry-run patches against your modpack in load order
+dotnet .\publish\cli\vsmod.dll vs_simulate_patches --modPath "C:\Mods\MyMod" --version stable122 --includeInstalledModpack true
+
+# 4. Run an isolated headless server smoke test &amp; inspect attributed logs
+dotnet .\publish\cli\vsmod.dll vs_run_smoke_test --modPath "C:\Mods\MyMod" --version stable122 --mode server</code></pre>
+
+<p>For full MCP setup (Antigravity, Claude Code, stdio JSON-RPC), CLI parameters, and workflow examples, see the <strong>GitHub <code>README.md</code></strong>.</p>
+
+<hr>
+
+<h3>Privacy, Security &amp; Anego Studios Compliance</h3>
+<ul>
+  <li><strong>100% local &amp; open-source:</strong> Zero telemetry, zero remote servers, zero obfuscated binaries.</li>
+  <li><strong>Zero redistributed game files:</strong> Ships no <code>Vintagestory*.dll</code>, vanilla assets, or third-party mods. Local decompilation (<code>ICSharpCode.Decompiler</code>) operates strictly read-only on your own local game copy for modding study, per Anego Studios' <code>vsapi</code> terms.</li>
+  <li><strong>Credential safety:</strong> Local sandbox client data (<code>%LOCALAPPDATA%\VSModToolkit\sandbox\client-data\clientsettings.json</code>) stays strictly on your machine and is never read, printed, or uploaded by the toolkit.</li>
+</ul>
+
+<hr>
+
+<h3>License &amp; Disclaimer</h3>
+<p>Dual-licensed for free, non-commercial use:</p>
+<ul>
+  <li><strong>Code, MCP Server, CLI, Tests &amp; Scripts:</strong> <strong>PolyForm Noncommercial License 1.0.0</strong></li>
+  <li><strong>Docs, Skills, Templates, Assets &amp; Manifests:</strong> <strong>Creative Commons Attribution-NonCommercial-ShareAlike 4.0 (CC BY-NC-SA 4.0)</strong></li>
+  <li><strong>ModDB Hosting Permission:</strong> <code>LICENSE</code> explicitly grants Anego Studios SIA permission to host and distribute this project free of charge via <code>mods.vintagestory.at</code> under the Vintage Story ModDB Terms of Use.</li>
+</ul>
+
+<p>
+  Vintage Story is a trademark and copyrighted work of Anego Studios. <strong>This is an unofficial community project and is not affiliated with, endorsed by, or sponsored by Anego Studios.</strong>
+</p>
