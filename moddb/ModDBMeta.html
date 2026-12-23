@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>VSModToolkit &mdash; ModDB Submission Metadata</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; line-height: 1.5; max-width: 960px; margin: 2rem auto; padding: 0 1rem; color: #1f2328; }
+    table { border-collapse: collapse; width: 100%; margin: 1rem 0; }
+    th, td { border: 1px solid #d0d7de; padding: 0.5rem 0.75rem; text-align: left; vertical-align: top; }
+    th { background: #f6f8fa; }
+    blockquote { border-left: 4px solid #d0d7de; margin: 0.75rem 0; padding: 0.25rem 1rem; color: #444; }
+    code { background: #f6f8fa; padding: 0.1rem 0.3rem; border-radius: 3px; font-size: 0.92em; }
+    hr { border: none; border-top: 1px solid #d0d7de; margin: 1.5rem 0; }
+    ul.checklist { list-style: none; padding-left: 0; }
+    ul.checklist li { margin: 0.35rem 0; }
+  </style>
+</head>
+<body>
+  <h1>ModDB Submission Metadata (<code>mods.vintagestory.at</code>)</h1>
+  <p>
+    Reference sheet for publishing and maintaining <code>VSModToolkit</code> on the official <strong>Vintage Story Mod Database</strong> (<code>mods.vintagestory.at</code>). Use <a href="ModDBDescription.html">ModDBDescription.html</a> for the front-page <strong>Description</strong> tab, while <a href="../README.md">README.md</a> remains the canonical GitHub documentation.
+  </p>
+
+  <hr>
+
+  <h2>1. ModDB Form Fields</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Field</th>
+        <th>Value / Setting</th>
+        <th>Notes</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><strong>Asset / Submission Type</strong></td>
+        <td><code>External Tool</code></td>
+        <td><strong>Required.</strong> Never submit as a normal Game Mod; <code>VSModToolkit</code> is a standalone <code>.NET 10</code> CLI/MCP tool, not a <code>Mods/</code> zip.</td>
+      </tr>
+      <tr>
+        <td><strong>Title</strong></td>
+        <td><code>VSModToolkit - Modding, Validator &amp; Porting Toolkit</code></td>
+        <td>Clear, searchable, English title.</td>
+      </tr>
+      <tr>
+        <td><strong>Short Summary (<code>&lt; 200</code> chars)</strong></td>
+        <td><code>Offline .NET 10 CLI &amp; MCP toolkit for VS 1.22.7/1.23.0: relaxed-JSON/CIL validator, JsonPatch simulator, isolated server/client smoke runner, and version diff.</code></td>
+        <td><code>160</code> chars; fits browse cards cleanly.</td>
+      </tr>
+      <tr>
+        <td><strong>Side</strong></td>
+        <td><code>Universal</code> / <code>N/A</code> (if optional on External Tool)</td>
+        <td>Runs externally alongside client/server installs; does not load inside VS.</td>
+      </tr>
+      <tr>
+        <td><strong>Primary Tags / Categories</strong></td>
+        <td><code>External Tool</code>, <code>Utility</code> (+ <code>Server</code> / <code>Modding</code> if offered by live form)</td>
+        <td>Select only tool/utility tags; avoid gameplay, survival, or worldgen tags.</td>
+      </tr>
+      <tr>
+        <td><strong>Supported Game Versions</strong></td>
+        <td><code>1.21.x</code>, <code>1.22.7</code>, <code>1.23.0-pre</code></td>
+        <td>Update whenever a new VS stable/preview/legacy release is verified.</td>
+      </tr>
+      <tr>
+        <td><strong>Source Code URL</strong></td>
+        <td><code>&lt;GITHUB_REPO_URL&gt;</code></td>
+        <td><strong>Strongly recommended:</strong> public source link avoids closed-binary suspicion on ModDB.</td>
+      </tr>
+      <tr>
+        <td><strong>Issue Tracker URL</strong></td>
+        <td><code>&lt;GITHUB_REPO_URL&gt;/issues</code></td>
+        <td>Standard GitHub Issues URL.</td>
+      </tr>
+      <tr>
+        <td><strong>Homepage / Docs URL</strong></td>
+        <td><code>&lt;GITHUB_REPO_URL&gt;#readme</code></td>
+        <td>Points to GitHub <code>README.md</code> for full MCP/CLI reference.</td>
+      </tr>
+      <tr>
+        <td><strong>Logo / Thumbnail</strong></td>
+        <td><code>assets/logo.svg</code> (or PNG export if ModDB rejects SVG)</td>
+        <td>100% original vector anvil + code brackets; zero Anego/VS textures or logos.</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <hr>
+
+  <h2>2. Release Archive &amp; Upload Rules</h2>
+  <ul>
+    <li><strong>Preferred release flow:</strong> Host tagged source + <code>scripts/publish.ps1</code> standalone bundles on GitHub Releases, or upload a clean <code>publish/plugin/vsmodtoolkit/</code> archive (without a fake <code>modinfo.json</code> root).</li>
+    <li><strong>Pre-upload hygiene check (MANDATORY):</strong> Confirm the uploaded archive contains <strong>zero</strong> <code>Vintagestory*.dll</code> files, <strong>zero</strong> vanilla/mod <code>.json</code>/<code>.png</code>/<code>.ogg</code> assets, <strong>zero</strong> <code>*.db</code> FTS5 caches, <strong>zero</strong> <code>installs.json</code>, and <strong>zero</strong> <code>clientsettings.json</code> or credential files.</li>
+    <li><strong>License file included:</strong> <code>publish.ps1</code> copies root <code>LICENSE</code> (which includes Section 4 ModDB Hosting Permission for Anego Studios SIA) into <code>publish/plugin/vsmodtoolkit/LICENSE</code>.</li>
+  </ul>
+
+  <hr>
+
+  <h2>3. Additional Disclaimers (Copy-Paste Ready)</h2>
+
+  <h3>Unofficial Affiliation Disclaimer</h3>
+  <blockquote>
+    <p>Vintage Story is a trademark and copyrighted work of Anego Studios. VSModToolkit is an unofficial community tool and is not affiliated with, endorsed by, or sponsored by Anego Studios.</p>
+  </blockquote>
+
+  <h3>AI / LLM Transparency Note (ModDB Filter &amp; Community Alignment)</h3>
+  <blockquote>
+    <p>VSModToolkit is a deterministic <code>.NET 10</code> validation, patch-simulation, isolated smoke-testing, and version-diffing toolkit. It does not generate AI art or auto-publish mods. Its optional MCP server and agent skills exist to enforce real Vintage Story engine rules (<code>modinfo.json</code>, relaxed JSON, <code>*byType</code> order, 1.23 CIL side isolation, and <code>JsonPatch</code> compatibility) so fewer broken mods ever reach players.</p>
+  </blockquote>
+
+  <h3>Local Decompilation &amp; Third-Party Mod Copyright Notice</h3>
+  <blockquote>
+    <p>Built-in C# inspection (<code>vs_decompile_type</code>) and modpack checks (<code>vs_search_assets</code>, <code>vs_simulate_patches</code>) run strictly locally and read-only against assemblies and mods already on your machine. Respect third-party mod licenses and Anego Studios' <code>vsapi</code> terms: never redistribute unmodified game files or reupload another author's mod without permission.</p>
+  </blockquote>
+
+  <hr>
+
+  <h2>4. Pre-Publish Checklist</h2>
+  <ul class="checklist">
+    <li><label><input type="checkbox" disabled> <code>LICENSE</code> includes Section 4 (<code>Vintage Story ModDB Hosting Permission</code> for Anego Studios SIA).</label></li>
+    <li><label><input type="checkbox" disabled> <code>ModDBDescription.html</code> is pure English, accurate to current tool count (<code>14</code> tools, <code>4</code> skills), and free of local drive paths.</label></li>
+    <li><label><input type="checkbox" disabled> <code>scripts/test.ps1</code> passes (<code>140/140</code>, <code>0</code> failed) and <code>agy plugin validate "publish/plugin/vsmodtoolkit" --strict --json</code> exits <code>0</code>.</label></li>
+    <li><label><input type="checkbox" disabled> Release archive contains zero game binaries, zero vanilla/mod assets, and zero personal paths/credentials.</label></li>
+    <li><label><input type="checkbox" disabled> Source Code URL (<code>&lt;GITHUB_REPO_URL&gt;</code>) is public before publishing on <code>mods.vintagestory.at</code>.</label></li>
+  </ul>
+</body>
+</html>
