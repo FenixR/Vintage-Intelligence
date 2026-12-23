@@ -1,5 +1,7 @@
 # VintageStoryModding (`VSModToolkit`) — Agent Instructions
 
+Last update-context: 26-12-23 19:07
+
 ## Stack & Layout
 - **Runtime:** `.NET 10.0` (`net10.0`, C#).
 - **Solution:** `VSModToolkit.slnx`
@@ -37,7 +39,7 @@
 1. **Relaxed JSON only for Vintage Story assets:** Vanilla VS `.json` files contain unquoted property names, `//` comments, and trailing commas. Always parse VS JSON via `VSModToolkit.Core.Assets.RelaxedJsonParser` (`Newtonsoft.Json`), never `System.Text.Json`.
 2. **Zero redistributed game files & zero hardcoded local paths:** Never commit `VintagestoryAPI.dll`, vanilla assets, `.db` caches, or user drive paths (`L:\`, `S:\`) in `src/`, `tests/`, or `scripts/`. Game installs live in `%LOCALAPPDATA%\VSModToolkit\installs.json` (overridable via `VSMODTOOLKIT_HOME` for tests).
 3. **Dual Non-Commercial License:** Code/tests/scripts (`src/`, `tests/`, `scripts/`) = PolyForm Noncommercial 1.0.0; Docs/skills/templates/assets/manifests (`moddb/`, `Specs.MD`, `skills/`, `templates/`, `assets/`, `plugin.json`, `.claude-plugin/plugin.json`, `mcp_config.json`, `.mcp.json.example`, `AGENTS.md`, `README.md`) = CC BY-NC-SA 4.0, plus an explicit **Anego Studios SIA / ModDB Hosting Permission** clause in `LICENSE` for `mods.vintagestory.at/terms` compatibility.
-4. **Gitflow:** `master` (releases) + `dev` (integration) + `feature/*` branches. Never commit directly to `master` or `dev`, and never merge/push without explicit user permission.
+4. **Gitflow:** `master` (releases, `v0.1.0` at `92bb11d`) + `dev` (integration) + `feature/*`/`chore/*` branches; remote `origin` = `https://github.com/FenixR/Vintage-Intelligence` (private, local author `FNXR <17206779+FenixR@users.noreply.github.com>`). Never commit directly to `master` or `dev`, and never merge/push without explicit user permission.
 5. **CLI Parameter Binding:** `vsmod` binds JSON `--args` and `--flag` arguments to exact C# `camelCase` parameter names (case-insensitive, not `snake_case`), preserves value-type defaults on JSON `null`, and exits `1` on `"ERROR:"` responses.
 6. **Anego Studios ToS & ModDB Compliance (`External Tool`):**
    - Decompilation (`ICSharpCode.Decompiler`) is local-only for modding per `anegostudios/vsapi` "read and learn" terms; never publish raw decompiled Anego code, game binaries, or vanilla/mod assets in git, docs, skills, releases, or ModDB listings.
@@ -48,7 +50,7 @@
 ## Serena Project Memories
 - `project/architecture_overview` — 3-project reflection parity, caching, and design rules (`BR-01`–`BR-10`).
 - `project/vs_engine_facts_123` — Live-verified Vintage Story 1.22.7 / 1.23.0 engine, JSON, CLI, and Harmony mechanics.
-- `project/milestone_roadmap` — Completed M1–M5 (`#1`–`#17`), `#16` polish, ModDB compliance docs, Point 4 dogfooding (`e6ad812` + `4b476d1`), `vs_export_merged_assets` + 500 MB `StorageHygieneService` (`5beb316` + `59a6f4d`), and Stages 1–4 (`#18`–`#20`, `031a435`, `1623e1c`, `2f3c89a`, `d2a62f0`, `6383b48`..`a803071`; `140/140` tests, live `pre123` multiplayer smoke + `vs_package_mod` + `grid-recipes` diff `PASS`, 14 tools).
+- `project/milestone_roadmap` — Completed M1–M5 (`#1`–`#17`), `#16` polish, ModDB compliance docs, Point 4 dogfooding, `vs_export_merged_assets` + 500 MB hygiene, Stages 1–4 (`#18`–`#20`), history rewrite (`FNXR` + noreply email, root `moddb/`/`Specs.MD`, gitignored `docs/`), **`v0.1.0` release (`92bb11d`)**, and private GitHub repo `FenixR/Vintage-Intelligence`.
 - `project/AssetIndexService/game-domain-alias-and-full-read` — `game:` → `survival:`/`creative:` alias expansion, full-asset read in patch simulator, and 1.23 `pan.json` move.
 - `project/SandboxSmokeRunnerService/vs-cli-stdin-and-modcontainer-staging` — M3 CLI `--addModPath`, `ServerConsole` stdin `/stop`, `ModContainer` staging, and `main`/`debug` log dedup rules.
 - `project/Porting/pereader-signatures-obsolete-and-sqlite-diff` — M4 PEReader signature/obsolete accessor rules, duplicate-key/JArray JSON diffing, and SQLite snippet fast path.
