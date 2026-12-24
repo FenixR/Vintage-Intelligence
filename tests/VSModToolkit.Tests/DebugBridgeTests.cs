@@ -315,4 +315,126 @@ public sealed class DebugBridgeTests : IDisposable
         Assert.False(nonJson.Ok);
         Assert.Equal("JsonException", nonJson.ExceptionType);
     }
+
+    [Fact]
+    public async Task DebugBridgeTools_ExecutesAllActionBranches_AndFormatsOutput()
+    {
+        var profile = _registry.ResolveInstall("test123");
+        PreSeedBridgeCache(profile);
+
+        var http = new FakeBridgeHttpClient();
+        var launcher = new FakeProcessLauncher();
+        var service = new DebugBridgeSessionService(_registry, _logAnalyzer, _hygiene, http, launcher, _paths);
+        var tools = new DebugBridgeTools(service);
+
+        var startOut = await tools.DebugSession("start", version: "test123", mode: "server", extraModPathsCsv: "", timeoutSeconds: 20);
+        Assert.Contains("# Debug Session (start): OK", startOut);
+        var sessionId = Directory.GetFiles(_paths.SandboxDebugSessionsDirectory, "*.json")
+            .Select(f => Path.GetFileNameWithoutExtension(f))
+            .Single();
+
+        Assert.Contains("# Debug Session (status): OK", await tools.DebugSession("status", sessionId: sessionId));
+        Assert.Contains("# Debug Session (exec): OK", await tools.DebugSession("exec", sessionId: sessionId, command: "/time set day", payloadJson: """{"waitMs":5}"""));
+        Assert.Contains("# Debug Session (exec): OK", await tools.DebugSession("exec", sessionId: sessionId, command: "/stats"));
+        Assert.Contains("# Debug Session (inspect): OK", await tools.DebugSession("inspect", sessionId: sessionId, target: "world"));
+        Assert.Contains("# Debug Session (probe_tooltip): OK", await tools.DebugSession("probe_tooltip", sessionId: sessionId, payloadJson: """{"itemCode":"game:pickaxe-copper"}"""));
+        Assert.Contains("# Debug Session (interact): OK", await tools.DebugSession("interact", sessionId: sessionId, target: "spawn_item", payloadJson: """{"itemCode":"game:pickaxe-copper"}"""));
+        Assert.Contains("# Debug Session (wait_ticks): OK", await tools.DebugSession("wait_ticks", sessionId: sessionId, payloadJson: """{"ticks":3}"""));
+        Assert.Contains("# Debug Session (logs): OK", await tools.DebugSession("logs", sessionId: sessionId));
+
+        var stopOut = await tools.DebugSession("stop", sessionId: sessionId);
+        Assert.Contains("# Debug Session (stop): OK", stopOut);
+        Assert.Contains(http.Calls, c => c.Path == "/exec" && c.Body?.Value<int>("waitMs") == 5);
+        Assert.Contains(http.Calls, c => c.Path == "/exec" && c.Body?.Value<int>("waitMs") == 0);
+        Assert.Contains(http.Calls, c => c.Path == "/wait_ticks" && c.Body?.Value<int>("ticks") == 3);
+    }
+
+    [Fact]
+    public void SystemDebugProcessLauncher_QuotesArgs_AndChecksPidLiveness()
+    {
+        var psi = new ProcessStartInfo("C:\\Program Files\\VS\\VintagestoryServer.exe");
+        psi.ArgumentList.Add("--dataPath");
+        psi.ArgumentList.Add("C:\\My Path\\data\\");
+        psi.ArgumentList.Add("a\"b");
+        var cmd = SystemDebugProcessLauncher.BuildCommandLine(psi);
+        Assert.Contains("\"C:\\Program Files\\VS\\VintagestoryServer.exe\"", cmd);
+        Assert.Contains("\"C:\\My Path\\data\\\\\"", cmd);
+        Assert.Contains("\"a\\\"b\"", cmd);
+
+        Assert.False(SystemDebugProcessLauncher.IsProcessAliveById(0));
+        Assert.False(SystemDebugProcessLauncher.IsProcessAliveById(-5));
+        Assert.True(SystemDebugProcessLauncher.IsProcessAliveById(Environment.ProcessId));
+
+        var launcher = new SystemDebugProcessLauncher();
+        Assert.True(launcher.TryCloseAndKill(0, false, 0));
+        Assert.True(launcher.TryCloseAndKill(999_999_999, false, 0));
+    }
+
+    [Fact]
+    public void StorageHygiene_IgnoresDeadCorruptAndProtectsCompanionPid()
+    {
+        var deadRunDir = Path.Combine(_paths.SandboxRunsDirectory, "dbg_dead");
+        Directory.CreateDirectory(deadRunDir);
+        File.WriteAllBytes(Path.Combine(deadRunDir, "old.bin"), new byte[1024]);
+        Directory.SetLastWriteTimeUtc(deadRunDir, DateTime.UtcNow.AddDays(-5));
+
+        var companionRunDir = Path.Combine(_paths.SandboxRunsDirectory, "dbg_comp");
+        Directory.CreateDirectory(companionRunDir);
+        File.WriteAllBytes(Path.Combine(companionRunDir, "keep.bin"), new byte[1024]);
+
+        Directory.CreateDirectory(_paths.SandboxDebugSessionsDirectory);
+        File.WriteAllText(Path.Combine(_paths.SandboxDebugSessionsDirectory, "dbg_dead.json"),
+            JsonConvert.SerializeObject(new { sessionId = "dbg_dead", pid = 999_999_998, companionPid = 0, runDir = deadRunDir }));
+        File.WriteAllText(Path.Combine(_paths.SandboxDebugSessionsDirectory, "dbg_comp.json"),
+            JsonConvert.SerializeObject(new { sessionId = "dbg_comp", pid = 0, companionPid = Environment.ProcessId, runDir = companionRunDir }));
+        File.WriteAllText(Path.Combine(_paths.SandboxDebugSessionsDirectory, "dbg_bad.json"), "{not json");
+
+        _hygiene.PruneIfNeeded(maxBytesOverride: 512);
+        Assert.False(Directory.Exists(deadRunDir));
+        Assert.True(Directory.Exists(companionRunDir));
+    }
+
+    [Fact]
+    public async Task StartSession_MultiplayerAndFailureRollback_WorkCleanly()
+    {
+        var profile = _registry.ResolveInstall("test123");
+        PreSeedBridgeCache(profile);
+
+        // Create fake client session marker inside isolated test temp dir only.
+        Directory.CreateDirectory(_paths.SandboxClientDataDirectory);
+        File.WriteAllText(Path.Combine(_paths.SandboxClientDataDirectory, "clientsettings.json"), "{}");
+
+        var http = new FakeBridgeHttpClient();
+        var launcher = new FakeProcessLauncher();
+        var service = new DebugBridgeSessionService(_registry, _logAnalyzer, _hygiene, http, launcher, _paths);
+
+        var mp = await service.StartSessionAsync(new DebugSessionStartRequest(Mode: "multiplayer", Version: "test123", TimeoutSeconds: 20));
+        Assert.True(mp.IsSuccess, mp.Summary);
+        Assert.Equal(2, launcher.Started.Count);
+        Assert.True((await service.GetStatusAsync(mp.SessionId!, "client")).IsSuccess);
+        Assert.True((await service.StopSessionAsync(mp.SessionId!)).IsSuccess);
+        Assert.Equal(2, launcher.Stopped.Count);
+
+        // Missing version / missing modPath / stop non-existent session
+        Assert.False((await service.StartSessionAsync(new DebugSessionStartRequest(Version: "does_not_exist"))).IsSuccess);
+        Assert.False((await service.StartSessionAsync(new DebugSessionStartRequest(ModPath: Path.Combine(_tempRoot, "missing")))).IsSuccess);
+        Assert.False((await service.StopSessionAsync("dbg_missing")).IsSuccess);
+        Assert.False(service.GetLogs("").IsSuccess);
+
+        // Startup rollback when process dies immediately
+        var failingLauncher = new FakeProcessLauncher();
+        var failHttp = new FakeBridgeHttpClient
+        {
+            Handler = (_, _, path, _) =>
+            {
+                if (path == "/health") failingLauncher.AlivePids.Clear();
+                return new DebugBridgeResponse(false, "server", null, "down", null, null);
+            }
+        };
+        var failService = new DebugBridgeSessionService(_registry, _logAnalyzer, _hygiene, failHttp, failingLauncher, _paths);
+        var failedStart = await failService.StartSessionAsync(new DebugSessionStartRequest(Mode: "server", Version: "test123", TimeoutSeconds: 15));
+        Assert.False(failedStart.IsSuccess);
+        Assert.Contains("exited before debug bridge became ready", failedStart.Summary);
+        Assert.Single(failingLauncher.Stopped);
+    }
 }
