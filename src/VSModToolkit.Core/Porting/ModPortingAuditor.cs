@@ -863,18 +863,17 @@ public sealed partial class ModPortingAuditor
                     }
                     else
                     {
-                        string? refFieldType = null;
+                        string refFieldType;
                         try
                         {
                             refFieldType = mref.DecodeFieldSignature(sigProvider, genericContext: null);
                         }
                         catch
                         {
+                            continue;
                         }
 
-                        if (!string.IsNullOrEmpty(refFieldType) &&
-                            !string.IsNullOrEmpty(resolvedField.ReturnOrFieldType) &&
-                            !refFieldType.Contains('!') &&
+                        if (!refFieldType.Contains('!') &&
                             !resolvedField.ReturnOrFieldType.Contains('!') &&
                             !string.Equals(refFieldType, resolvedField.ReturnOrFieldType, StringComparison.Ordinal))
                         {

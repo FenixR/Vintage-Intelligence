@@ -496,6 +496,14 @@ public sealed class ModPortingAuditorTests : IDisposable
                 {
                     public string Code { get; set; } = "";
                 }
+                public class BadCtor
+                {
+                    public BadCtor() { }
+                }
+                public class GenericBox<T>
+                {
+                    public T Value = default!;
+                }
             }
             """);
 
@@ -512,6 +520,15 @@ public sealed class ModPortingAuditorTests : IDisposable
                 public class JsonItemStack
                 {
                     public required string Code { get; set; }
+                }
+                public class BadCtor
+                {
+                    [System.Obsolete(null, true)]
+                    public BadCtor() { }
+                }
+                public class GenericBox<T>
+                {
+                    public T Value = default!;
                 }
             }
             """);
@@ -540,7 +557,11 @@ public sealed class ModPortingAuditorTests : IDisposable
                         var tp = new TransitionableProperties();
                         tp.FreshHours = new NatFloat();
                         var stack = new JsonItemStack { Code = "game:arrow" };
+                        var bad = new BadCtor();
+                        var boxVal = new GenericBox<int>().Value;
                         _ = stack;
+                        _ = bad;
+                        _ = boxVal;
                     }
                 }
             }
@@ -558,6 +579,13 @@ public sealed class ModPortingAuditorTests : IDisposable
         Assert.DoesNotContain(report.PortingFindings, f =>
             f.RuleId == "PORT-API-OBSOLETE" &&
             f.Message.Contains("JsonItemStack..ctor", StringComparison.Ordinal));
+        Assert.Contains(report.PortingFindings, f =>
+            f.RuleId == "PORT-API-OBSOLETE" &&
+            f.Severity == PortingSeverity.Error &&
+            f.Message.Contains("BadCtor..ctor", StringComparison.Ordinal));
+        Assert.DoesNotContain(report.PortingFindings, f =>
+            f.RuleId == "PORT-API-MISSING-MEMBER" &&
+            f.Message.Contains("GenericBox", StringComparison.Ordinal));
     }
 
     private static string CompileAssembly(string dir, string assemblyName, string sourceCode, string? referenceDll = null)
