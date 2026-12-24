@@ -772,7 +772,7 @@ public sealed class SandboxSmokeRunnerService
         }
     }
 
-    private static (string? ModId, string? Side, string? Error) ReadModIdentity(string fullModPath, bool isZip)
+    internal static (string? ModId, string? Side, string? Error) ReadModIdentity(string fullModPath, bool isZip)
     {
         string? content = null;
         if (isZip)
@@ -821,7 +821,7 @@ public sealed class SandboxSmokeRunnerService
         }
     }
 
-    private static string ResolveExecutablePath(string gamePath, string mode)
+    internal static string ResolveExecutablePath(string gamePath, string mode)
     {
         var primaryName = mode == "client" ? "Vintagestory.exe" : "VintagestoryServer.exe";
         var primary = Path.Combine(gamePath, primaryName);
@@ -840,7 +840,7 @@ public sealed class SandboxSmokeRunnerService
         throw new InvalidOperationException($"Could not find '{primaryName}' (or '{unixName}') inside '{gamePath}'.");
     }
 
-    private static string? StageTargetMod(
+    internal static string? StageTargetMod(
         string fullModPath,
         bool isZip,
         string? modId,
@@ -944,7 +944,7 @@ public sealed class SandboxSmokeRunnerService
         return null;
     }
 
-    private static string? BuildCsprojToDirectory(string csprojPath, string gamePath, string buildOutDir)
+    internal static string? BuildCsprojToDirectory(string csprojPath, string gamePath, string buildOutDir)
     {
         var psi = new ProcessStartInfo("dotnet")
         {
@@ -994,7 +994,7 @@ public sealed class SandboxSmokeRunnerService
         return null;
     }
 
-    private static List<string> BuildModSearchPaths(
+    internal static List<string> BuildModSearchPaths(
         VsInstallProfile profile,
         bool includeInstalledModpack,
         IReadOnlyList<string>? extraModPaths,
@@ -1067,7 +1067,7 @@ public sealed class SandboxSmokeRunnerService
         return dirs;
     }
 
-    private static List<string> BuildProcessArguments(
+    internal static List<string> BuildProcessArguments(
         string mode,
         string dataPath,
         string logPath,
@@ -1090,7 +1090,7 @@ public sealed class SandboxSmokeRunnerService
         return args;
     }
 
-    private static List<string> BuildServerArguments(
+    internal static List<string> BuildServerArguments(
         string dataPath,
         string logPath,
         int port,
@@ -1110,7 +1110,7 @@ public sealed class SandboxSmokeRunnerService
         return args;
     }
 
-    private static List<string> BuildMultiplayerClientArguments(
+    internal static List<string> BuildMultiplayerClientArguments(
         string dataPath,
         string logPath,
         int port,
@@ -1136,7 +1136,7 @@ public sealed class SandboxSmokeRunnerService
         }
     }
 
-    private static int AllocateEphemeralLoopbackPort()
+    internal static int AllocateEphemeralLoopbackPort()
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
@@ -1150,7 +1150,7 @@ public sealed class SandboxSmokeRunnerService
         text.Contains("Singleplayer Server now running", StringComparison.OrdinalIgnoreCase) ||
         text.Contains("Threaded Server now running", StringComparison.OrdinalIgnoreCase);
 
-    private static bool ContainsClientAuthRequired(string text) =>
+    internal static bool ContainsClientAuthRequired(string text) =>
         text.Contains("Cached session key is invalid, require login", StringComparison.OrdinalIgnoreCase) ||
         text.Contains("Server validation response: Bad", StringComparison.OrdinalIgnoreCase);
 
@@ -1226,7 +1226,7 @@ public sealed class SandboxSmokeRunnerService
         return detail;
     }
 
-    private static void CleanupRunArtifacts(string mode, string runDir, string dataPath, string clientWorldName, bool keepLogs)
+    internal static void CleanupRunArtifacts(string mode, string runDir, string dataPath, string clientWorldName, bool keepLogs)
     {
         if (mode == "client")
         {
