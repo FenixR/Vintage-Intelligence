@@ -52,7 +52,7 @@
     <tr>
       <td><strong>Isolated Smoke, Debug Bridge &amp; Log Triage</strong></td>
       <td><code>vs_run_smoke_test</code>, <code>vs_debug_session</code>, <code>vs_analyze_logs</code></td>
-      <td>Zero-copy <code>--addModPath</code> headless <code>VintagestoryServer.exe</code> &amp; client <code>Vintagestory.exe</code> smoke runs (<code>BR-08</code> side-mismatch guard), on-demand loopback debug bridge sessions (<code>127.0.0.1</code> + ephemeral bearer token), and 6-source <code>modid</code> error attribution.</td>
+      <td>Zero-copy <code>--addModPath</code> headless <code>VintagestoryServer.exe</code>, client <code>Vintagestory.exe</code> &amp; <code>multiplayer</code> smoke runs (<code>BR-08</code> guard, <code>serverCommands</code>, bounded <code>keepOpen</code>), on-demand loopback debug bridge sessions (<code>127.0.0.1</code> + ephemeral token, client <code>screenshot</code> PNG path capture), and 6-source <code>modid</code> error attribution.</td>
     </tr>
     <tr>
       <td><strong>Porting &amp; Version Diff</strong></td>
