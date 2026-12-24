@@ -892,10 +892,265 @@ public static class DebugBridgeModTemplate
                                 _api.World.BlockAccessor.SetBlock(block.Id, pos);
                                 return new { placedCode = block.Code?.ToString(), pos = new { x = pos.X, y = pos.Y, z = pos.Z } };
                             }
+                            case "list_guis":
+                                return ListGuisOnClient(RequireClientApi("list_guis"));
+                            case "close_guis":
+                                return CloseGuisOnClient(RequireClientApi("close_guis"), body.Value<string>("dialogName"));
+                            case "confirm_character":
+                                return ConfirmCharacterOnClient(RequireClientApi("confirm_character"));
+                            case "open_gui":
+                                return OpenGuiOnClient(
+                                    RequireClientApi("open_gui"),
+                                    body.Value<string>("gui") ?? body.Value<string>("dialogName"),
+                                    body.Value<string>("pageCode"),
+                                    body.Value<bool?>("toggle") ?? false);
+                            case "trigger_hotkey":
+                                return TriggerHotkeyOnClient(
+                                    RequireClientApi("trigger_hotkey"),
+                                    body.Value<string>("hotkey") ?? body.Value<string>("code"));
                             default:
                                 throw new ArgumentException($"Unsupported interact kind '{kind}'.");
                         }
                     });
+                }
+
+                private object RequireClientApi(string kind)
+                {
+                    if (_capiObj == null)
+                    {
+                        throw new InvalidOperationException($"Interact kind '{kind}' requires a client bridge (mode='client' or 'multiplayer' with side='client').");
+                    }
+                    return _capiObj;
+                }
+
+                [MethodImpl(MethodImplOptions.NoInlining)]
+                private static object ListGuisOnClient(object capiObj)
+                {
+                    var capi = (ICoreClientAPI)capiObj;
+                    var opened = new List<object>();
+                    var loaded = new List<object>();
+                    foreach (var gui in capi.Gui.OpenedGuis)
+                    {
+                        if (gui == null) continue;
+                        opened.Add(DescribeGui(gui));
+                    }
+                    foreach (var gui in capi.Gui.LoadedGuis)
+                    {
+                        if (gui == null) continue;
+                        loaded.Add(DescribeGui(gui));
+                    }
+                    return new { openedCount = opened.Count, opened, loadedCount = loaded.Count, loaded };
+                }
+
+                private static object DescribeGui(GuiDialog gui) => new
+                {
+                    type = gui.GetType().Name,
+                    fullType = gui.GetType().FullName,
+                    toggleKey = gui.ToggleKeyCombinationCode,
+                    dialogType = gui.DialogType.ToString(),
+                    isOpened = gui.IsOpened()
+                };
+
+                [MethodImpl(MethodImplOptions.NoInlining)]
+                private static object CloseGuisOnClient(object capiObj, string filter)
+                {
+                    var capi = (ICoreClientAPI)capiObj;
+                    var closed = new List<string>();
+                    var snapshot = capi.Gui.OpenedGuis.Where(g => g != null).ToList();
+                    foreach (var gui in snapshot)
+                    {
+                        bool match = !string.IsNullOrWhiteSpace(filter)
+                            ? gui.GetType().Name.IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                              (!string.IsNullOrWhiteSpace(gui.ToggleKeyCombinationCode) &&
+                               gui.ToggleKeyCombinationCode.IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0)
+                            : gui.DialogType == EnumDialogType.Dialog;
+
+                        if (!match) continue;
+                        if (gui.TryClose())
+                        {
+                            closed.Add(gui.GetType().Name);
+                        }
+                    }
+                    return new { closedCount = closed.Count, closed };
+                }
+
+                [MethodImpl(MethodImplOptions.NoInlining)]
+                private static object ConfirmCharacterOnClient(object capiObj)
+                {
+                    var capi = (ICoreClientAPI)capiObj;
+                    var dlg = capi.Gui.OpenedGuis.FirstOrDefault(g =>
+                        g != null && string.Equals(g.GetType().Name, "GuiDialogCreateCharacter", StringComparison.OrdinalIgnoreCase));
+                    if (dlg == null)
+                    {
+                        return new { found = false, confirmed = false };
+                    }
+
+                    const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+                    var onNext = dlg.GetType().GetMethod("OnNext", flags);
+                    if (onNext != null)
+                    {
+                        onNext.Invoke(dlg, null);
+                    }
+
+                    if (dlg.IsOpened())
+                    {
+                        var onConfirm = dlg.GetType().GetMethod("OnConfirm", flags);
+                        if (onConfirm != null)
+                        {
+                            onConfirm.Invoke(dlg, null);
+                        }
+                        else
+                        {
+                            dlg.TryClose();
+                        }
+                    }
+
+                    return new
+                    {
+                        found = true,
+                        confirmed = !dlg.IsOpened(),
+                        stillOpened = dlg.IsOpened()
+                    };
+                }
+
+                [MethodImpl(MethodImplOptions.NoInlining)]
+                private static object OpenGuiOnClient(object capiObj, string guiName, string pageCode, bool toggle)
+                {
+                    if (string.IsNullOrWhiteSpace(guiName))
+                    {
+                        throw new ArgumentException("Missing 'gui' (e.g. inventory, character, handbook, or dialog/hotkey name) for open_gui.");
+                    }
+
+                    var capi = (ICoreClientAPI)capiObj;
+                    var key = guiName.Trim().ToLowerInvariant();
+                    string[] candidates = key switch
+                    {
+                        "inventory" => new[] { "inventorydialog", "GuiDialogInventory" },
+                        "character" => new[] { "characterdialog", "GuiDialogCharacter" },
+                        "handbook" => new[] { "handbook", "GuiDialogSurvivalHandbook", "GuiDialogHandbook" },
+                        "creative" => new[] { "creativeslot", "inventorydialog", "GuiDialogInventory" },
+                        _ => new[] { guiName.Trim() }
+                    };
+
+                    GuiDialog target = null;
+                    foreach (var c in candidates)
+                    {
+                        target = capi.Gui.LoadedGuis.FirstOrDefault(g =>
+                            g != null && (
+                                string.Equals(g.ToggleKeyCombinationCode, c, StringComparison.OrdinalIgnoreCase) ||
+                                string.Equals(g.GetType().Name, c, StringComparison.OrdinalIgnoreCase)));
+                        if (target != null) break;
+                    }
+
+                    if (target == null)
+                    {
+                        foreach (var c in candidates)
+                        {
+                            target = capi.Gui.LoadedGuis.FirstOrDefault(g =>
+                                g != null && g.GetType().Name.IndexOf(c, StringComparison.OrdinalIgnoreCase) >= 0);
+                            if (target != null) break;
+                        }
+                    }
+
+                    if (target == null)
+                    {
+                        foreach (var c in candidates)
+                        {
+                            var hk = capi.Input.GetHotKeyByCode(c);
+                            if (hk?.Handler == null) continue;
+                            bool handled = hk.Handler(hk.CurrentMapping);
+                            if (!string.IsNullOrWhiteSpace(pageCode) && key == "handbook")
+                            {
+                                target = capi.Gui.OpenedGuis.FirstOrDefault(g =>
+                                             g != null && g.GetType().Name.IndexOf("Handbook", StringComparison.OrdinalIgnoreCase) >= 0)
+                                         ?? capi.Gui.LoadedGuis.FirstOrDefault(g =>
+                                             g != null && g.GetType().Name.IndexOf("Handbook", StringComparison.OrdinalIgnoreCase) >= 0);
+                                if (target != null)
+                                {
+                                    break;
+                                }
+                            }
+                            return new { opened = handled, hotkey = hk.Code, method = "hotkey" };
+                        }
+                    }
+
+                    if (target != null)
+                    {
+                        if (!string.IsNullOrWhiteSpace(pageCode) && key == "handbook")
+                        {
+                            if (!target.IsOpened()) target.TryOpen();
+                            var openPageMi = target.GetType().GetMethod("OpenDetailPageFor", BindingFlags.Instance | BindingFlags.Public, null, new[] { typeof(string) }, null);
+                            if (openPageMi == null)
+                            {
+                                return new { opened = target.IsOpened(), gui = target.GetType().Name, method = "dialog", pageCode, pageFound = false, note = "OpenDetailPageFor not found." };
+                            }
+
+                            var pageCandidates = pageCode.StartsWith("item-", StringComparison.OrdinalIgnoreCase) ||
+                                                 pageCode.StartsWith("block-", StringComparison.OrdinalIgnoreCase)
+                                ? new[] { pageCode }
+                                : new[] { pageCode, "item-" + pageCode, "block-" + pageCode };
+
+                            string resolvedPage = null;
+                            bool pageFound = false;
+                            foreach (var pc in pageCandidates)
+                            {
+                                var res = openPageMi.Invoke(target, new object[] { pc });
+                                if (res is bool b && b)
+                                {
+                                    resolvedPage = pc;
+                                    pageFound = true;
+                                    break;
+                                }
+                            }
+
+                            return new
+                            {
+                                opened = target.IsOpened(),
+                                gui = target.GetType().Name,
+                                method = "OpenDetailPageFor",
+                                pageCode = resolvedPage ?? pageCode,
+                                pageFound
+                            };
+                        }
+
+                        if (toggle)
+                        {
+                            target.Toggle();
+                        }
+                        else if (!target.IsOpened())
+                        {
+                            target.TryOpen();
+                        }
+                        return new
+                        {
+                            opened = target.IsOpened(),
+                            result = target.IsOpened(),
+                            gui = target.GetType().Name,
+                            toggleKey = target.ToggleKeyCombinationCode,
+                            method = "dialog"
+                        };
+                    }
+
+                    throw new InvalidOperationException($"GUI or hotkey '{guiName}' not found among loaded client GUIs/hotkeys.");
+                }
+
+                [MethodImpl(MethodImplOptions.NoInlining)]
+                private static object TriggerHotkeyOnClient(object capiObj, string hotkeyCode)
+                {
+                    if (string.IsNullOrWhiteSpace(hotkeyCode))
+                    {
+                        throw new ArgumentException("Missing 'hotkey' for trigger_hotkey.");
+                    }
+
+                    var capi = (ICoreClientAPI)capiObj;
+                    var hk = capi.Input.GetHotKeyByCode(hotkeyCode.Trim());
+                    if (hk == null)
+                    {
+                        throw new InvalidOperationException($"Hotkey '{hotkeyCode}' is not registered on this client.");
+                    }
+
+                    bool handled = hk.Handler != null && hk.Handler(hk.CurrentMapping);
+                    return new { hotkey = hk.Code, handled };
                 }
 
                 private async Task<object> HandleWaitTicksAsync(JObject body)
