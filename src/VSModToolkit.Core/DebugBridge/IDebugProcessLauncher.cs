@@ -16,6 +16,8 @@ public sealed class SystemDebugProcessLauncher : IDebugProcessLauncher
     private const uint CreateUnicodeEnvironment = 0x00000400;
     private const uint CreateNewProcessGroup = 0x00000200;
     private const uint CreateNoWindow = 0x08000000;
+    private const int StartfUseShowWindow = 0x00000001;
+    private const short SwShowNoActivate = 4;
 
     public int StartDetached(ProcessStartInfo psi)
     {
@@ -59,8 +61,24 @@ public sealed class SystemDebugProcessLauncher : IDebugProcessLauncher
         var envBlock = BuildUnicodeEnvironmentBlock(psi);
         var startupInfo = new STARTUPINFO
         {
-            cb = Marshal.SizeOf<STARTUPINFO>()
+            cb = Marshal.SizeOf<STARTUPINFO>(),
+            dwFlags = StartfUseShowWindow,
+            wShowWindow = SwShowNoActivate
         };
+
+        IntPtr hiddenDesktop = IntPtr.Zero;
+        if (!string.Equals(Environment.GetEnvironmentVariable("VSMOD_HIDDEN_DESKTOP"), "0", StringComparison.Ordinal) &&
+            psi.Environment.TryGetValue("VSMOD_BRIDGE_SIDE", out var side) &&
+            string.Equals(side, "client", StringComparison.OrdinalIgnoreCase))
+        {
+            var deskName = $"VSModToolkitHidden_{Guid.NewGuid():N}";
+            hiddenDesktop = CreateDesktopW(deskName, null, IntPtr.Zero, 0, 0x10000000u, IntPtr.Zero);
+            if (hiddenDesktop != IntPtr.Zero)
+            {
+                startupInfo.lpDesktop = deskName;
+            }
+        }
+
         var flags = CreateUnicodeEnvironment | CreateNewProcessGroup | CreateNoWindow;
         var workDir = string.IsNullOrWhiteSpace(psi.WorkingDirectory) ? null : psi.WorkingDirectory;
 
@@ -80,6 +98,7 @@ public sealed class SystemDebugProcessLauncher : IDebugProcessLauncher
         if (!ok)
         {
             var err = Marshal.GetLastWin32Error();
+            if (hiddenDesktop != IntPtr.Zero) CloseDesktop(hiddenDesktop);
             throw new InvalidOperationException($"CreateProcessW failed for '{psi.FileName}' (Win32 error {err}).");
         }
 
@@ -194,6 +213,12 @@ public sealed class SystemDebugProcessLauncher : IDebugProcessLauncher
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool CloseHandle(IntPtr hObject);
+
+    [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern IntPtr CreateDesktopW(string lpszDesktop, string? lpszDevice, IntPtr pDevmode, int dwFlags, uint dwDesiredAccess, IntPtr lpsa);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool CloseDesktop(IntPtr hDesktop);
 
     public bool TryCloseAndKill(int pid, bool isClientWindow, int gracefulWaitMs)
     {

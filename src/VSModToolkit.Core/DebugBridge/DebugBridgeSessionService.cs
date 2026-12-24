@@ -503,7 +503,9 @@ public sealed class DebugBridgeSessionService
             return desc.ServerPort;
         }
 
-        bool preferClient = actionHint is "probe_tooltip" or "inspect:player" or "inspect:inventory" or "interact:held_interact";
+        bool preferClient = actionHint is "probe_tooltip" or "inspect:player" or "inspect:inventory"
+            or "interact:held_interact" or "interact:list_guis" or "interact:close_guis"
+            or "interact:confirm_character" or "interact:open_gui" or "interact:trigger_hotkey";
         resolvedSide = preferClient ? "client" : "server";
         error = null;
         return preferClient ? desc.ClientPort : desc.ServerPort;
@@ -567,6 +569,7 @@ public sealed class DebugBridgeSessionService
         CancellationToken cancellationToken)
     {
         var deadline = DateTime.UtcNow.AddSeconds(timeoutSeconds);
+        var previousForeground = checkClientAuth ? WindowsClientSilencer.CaptureForegroundWindow() : IntPtr.Zero;
         while (DateTime.UtcNow < deadline && !cancellationToken.IsCancellationRequested)
         {
             if (!_launcher.IsProcessAlive(pid))
@@ -574,18 +577,26 @@ public sealed class DebugBridgeSessionService
                 throw new InvalidOperationException($"Vintage Story process (PID {pid}) exited before debug bridge became ready.");
             }
 
-            if (checkClientAuth && LogDirContainsClientAuthRequired(logDir))
+            if (checkClientAuth)
             {
-                throw new InvalidOperationException("Client sandbox session expired or requires sign-in.");
+                WindowsClientSilencer.SuppressWindowAndAudio(pid, previousForeground);
+                if (LogDirContainsClientAuthRequired(logDir))
+                {
+                    throw new InvalidOperationException("Client sandbox session expired or requires sign-in.");
+                }
             }
 
             var resp = await _httpClient.SendAsync(port, token, "GET", "/health", null, TimeSpan.FromSeconds(2), cancellationToken).ConfigureAwait(false);
             if (resp.Ok && resp.Data?.Value<bool>("ready") == true)
             {
+                if (checkClientAuth)
+                {
+                    WindowsClientSilencer.SuppressWindowAndAudio(pid, previousForeground);
+                }
                 return true;
             }
 
-            await Task.Delay(500, cancellationToken).ConfigureAwait(false);
+            await Task.Delay(150, cancellationToken).ConfigureAwait(false);
         }
 
         return false;
