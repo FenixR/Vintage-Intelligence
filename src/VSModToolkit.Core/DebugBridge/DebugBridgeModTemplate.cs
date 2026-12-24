@@ -973,7 +973,7 @@ public static class DebugBridgeModTemplate
                     {
                         try
                         {
-                            capi.Event.RegisterRenderer(renderer, EnumRenderStage.AfterFinalComposition, "vsmodbridge-screenshot");
+                            capi.Event.RegisterRenderer(renderer, EnumRenderStage.Done, "vsmodbridge-screenshot");
                         }
                         catch (Exception ex)
                         {
@@ -987,7 +987,7 @@ public static class DebugBridgeModTemplate
                         try
                         {
                             capi.Event.EnqueueMainThreadTask(() =>
-                                capi.Event.UnregisterRenderer(renderer, EnumRenderStage.AfterFinalComposition),
+                                capi.Event.UnregisterRenderer(renderer, EnumRenderStage.Done),
                                 "vsmodbridge-screenshot-cleanup");
                         }
                         catch { }
@@ -1069,7 +1069,7 @@ public static class DebugBridgeModTemplate
                         }
                         finally
                         {
-                            try { _capi.Event.UnregisterRenderer(this, EnumRenderStage.AfterFinalComposition); } catch { }
+                            try { _capi.Event.UnregisterRenderer(this, EnumRenderStage.Done); } catch { }
                         }
                     }
 
