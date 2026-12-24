@@ -1,8 +1,34 @@
 # Test Results — VSModToolkit
 
-Last updated: `2026-12-23` (`feature/in-game-phase3-screenshots` `1033afa`, `#24` on top of `dev` `3d18cfc`)
+Last updated: `2026-12-24` (`chore/task-25-mutator-pass`, `#25` on top of `dev` `4007659`)
 
 | Suite / Check | Result | Notes |
+| :--- | :--- | :--- |
+| `scripts/build.ps1 -Configuration Debug` (`#25`) | Succeeded (`0` warnings, `0` errors) | Full solution build (`15` tools). |
+| `scripts/test.ps1 -Configuration Debug` (offline, `#25`) | **`180/180` passed** (`0` failed, `0` skipped, `22s`) | `+5` targeted boundary/behavior tests across `StorageHygieneTests.cs` (`+3`) and `DebugBridgeTests.cs` (`+2`). |
+| `mutator --max-workers 2 --mutate-all` (`#25`, Run 1) | `72/142` killed (`50.7%`, `31` uncovered, `35m30s`) | No `--no-restore` override. `DebugBridgeModTemplate.cs`: `2/2` (`100%`). `IDebugProcessLauncher.cs`: `15` killed, `2` Windows-equivalent. `DebugBridgeTools.cs`: `2` killed, `8` equivalent `ConfigureAwait(false)`. |
+| `mutator --max-workers 2 --since-last-run` (`#25`, Run 2) | **`80/113` killed (`70.8%`, `17` uncovered, `14m43s`)** | `DebugBridgeSessionService.cs` + `StorageHygieneService.cs`. `PruneDirectories`/`PruneFiles`/`GetDirectorySizeSafe`/`BuildProtectedSet`/`IsProtected`/`WaitTicksAsync`/`GetLogs`/`LoadLiveDescriptor`/`NormalizeDir`/`ResolveTargetPort`/`ToActionResult` all **`100%`**. |
+| `mutator --max-workers 2 --lines 257,449,583,624` (`#25`, Run 3) | **`6/6` killed (`100.0%`, `0` survived, `6m21s`)** | Killed all 4 remaining testable survivors in `DebugBridgeSessionService.cs` (`257` mp rollback `ClientLogReport`, `449` companion `isClientWindow: true`, `583` `Ok && ready`, `624` `dll && modinfo`). `.metrics/` and `target/` removed. |
+
+### Unfixable / Equivalent Mutator Survivors (`#25` Proof Ledger — 39 Total)
+
+| File | Line(s) | Mutation | Proof Why Unkillable / Equivalent |
+| :--- | :--- | :--- | :--- |
+| `DebugBridgeTools.cs` | `93, 97, 110, 114, 122, 127, 132, 140` (`8`) | `ConfigureAwait(false)` → `true` | xUnit/CLI/MCP run with `SynchronizationContext.Current == null`; both produce identical scheduling and return values. |
+| `DebugBridgeSessionService.cs` | `193×2, 204×2, 212, 277, 350, 439, 533, 582, 588` (`11`) | `ConfigureAwait(false)` → `true` | Same: no `SynchronizationContext` in unit tests or headless stdio MCP host; mutation has zero observable effect. |
+| `DebugBridgeSessionService.cs` | `59` (`1`) | `bool isZip = false` → `true` | Unconditionally overwritten inside `if (!string.IsNullOrWhiteSpace(request.ModPath))` before any read; dead initial value. |
+| `DebugBridgeSessionService.cs` | `120` (`1`) | `bridgeError is not null \|\| bridgeDir is null` → `&&` | `EnsureBridgeModBuilt` always sets both `error != null` and returns `null` on failure, and both `error == null` and non-null path on success. |
+| `DebugBridgeSessionService.cs` | `251` (`1`) | `if (mainPid > 0)` → `> 1` | `mainPid` is either `0` (not yet started) or a real OS / fake PID (`>= 1000`); `mainPid == 1` is unreachable in tests and invalid for VS on Windows. |
+| `DebugBridgeSessionService.cs` | `394, 396` (`2`) | `Length: > 0` → `> 1` | Valid `GamePath` and `%APPDATA%` roots are always multi-character absolute paths (e.g. `C:\...`); length `1` cannot occur. |
+| `DebugBridgeSessionService.cs` | `452×2` (`2`) | `if (desc.Pid > 0)` (`> -> >=`, `0 -> 1`) | Calling `TryCloseAndKill(0, ...)` is a safe no-op returning `true`, and `desc.Pid` is never `1` in tests or real Windows VS processes. |
+| `DebugBridgeSessionService.cs` | `570×2` (`2`) | `UtcNow < deadline && !IsCancellationRequested` | Wait loop polls every `500ms` via `DateTime.UtcNow` clock; hitting exact tick equality (`<` vs `<=`) or relying on cancellation when `deadline` passes is non-deterministic in unit tests. |
+| `DebugBridgeSessionService.cs` | `661, 662` (`2`) | `UseShellExecute = false` / `CreateNoWindow = true` | Passed to `FakeProcessLauncher` (never spawned on OS in unit tests) and ignored by Windows `CreateProcessW` P/Invoke (which sets `CREATE_NO_WINDOW` directly). |
+| `DebugBridgeSessionService.cs` | `720` (`1`) | `File.Move(tmp, path, overwrite: true)` → `false` | `sessionId` embeds `yyyyMMdd_HHmmss` + 6-hex GUID suffix, so descriptor filenames are unique on creation; `overwrite: true` is defensive for retries. |
+| `DebugBridgeSessionService.cs` | `759` (`1`) | `includeWarnings: true` → `false` | `AnalyzeLogsSafe` only feeds `DebugBridgeTools.FormatResult`, which prints crashes/errors/loaded mods and does not render warnings. |
+| `StorageHygieneService.cs` | `31, 41, 55` (`3`) | `<= maxBytes` → `<` | Redundant outer early-returns: `PruneDirectories` / `PruneFiles` immediately re-check `if (currentBytes <= maxBytes) break;` before deleting anything, so observable result is identical. |
+| `StorageHygieneService.cs` | `168, 169` (`2`) | `pid ?? 0` / `companionPid ?? 0` → `1` | On Windows, PID `1` does not exist so `IsProcessAliveById(1)` returns `false` (same as `0`). Kept `0` for Linux safety (`PID 1` = `init`). |
+| `IDebugProcessLauncher.cs` | `40` (`1`) | `if (pid <= 0)` → `<` | On Windows, `Process.GetProcessById(0)` opens System Idle Process whose `.HasExited` throws and is caught → returns `false` (same as early return). |
+| `IDebugProcessLauncher.cs` | `200` (`1`) | `if (pid <= 0)` (`0 -> 1`) | On Windows, PID `1` does not exist so `Process.GetProcessById(1)` throws `ArgumentException` → returns `true` (same as early return). |
 | :--- | :--- | :--- |
 | `scripts/build.ps1 -Configuration Debug` | Succeeded (`0` warnings, `0` errors) | Full solution build (`15` tools). |
 | `scripts/test.ps1 -Configuration Debug` (offline, `#24`) | **`175/175` passed** (`0` failed, `0` skipped, `0` warnings) | Includes `+4` screenshot unit tests in `DebugBridgeTests` (total `17` tests), `McpAndCliParityTests` (`15` tools), and `SkillAndPluginPackagingTests`. |
