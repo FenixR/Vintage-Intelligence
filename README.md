@@ -247,11 +247,14 @@ Launches a real Vintage Story server (`VintagestoryServer.exe`) or client (`Vint
 >
 > **Shared dev `--dataPath` workflow across VS installs:** Because Vintage Story rotates a single active session token per account, signing in separately across multiple game installs/sandboxes triggers repeated re-logins. Reuse `%LOCALAPPDATA%\VSModToolkit\sandbox\client-data` as your single dev `--dataPath` when testing manually across `1.21.x`, `1.22.7`, and `1.23.0-pre` (`& "<vs-install>\Vintagestory.exe" --dataPath "$env:LOCALAPPDATA\VSModToolkit\sandbox\client-data" --addModPath "<mod-dir>"`). Credentials stay strictly local and gitignored.
 
-- **Parameters:** `modPath` (required), `version?`, `mode?` (`server|client|multiplayer`, default `server`), `includeInstalledModpack?`, `extraModPathsCsv?`, `timeoutSeconds?` (`120`), `buildCode?` (`true`), `keepLogs?` (`true`), `failOnBackgroundErrors?` (`false`).
+- **Parameters:** `modPath` (required), `version?`, `mode?` (`server|client|multiplayer`, default `server`), `includeInstalledModpack?`, `extraModPathsCsv?`, `timeoutSeconds?` (`120`), `buildCode?` (`true`), `keepLogs?` (`true`), `failOnBackgroundErrors?` (`false`), `serverCommands?` (`;`- or newline-separated slash commands for headless `ServerConsole` stdin), `commandWaitSeconds?` (`0-30`, default `2`), `keepOpen?` (`false`, keeps sandbox open after readiness until closed or `timeoutSeconds` up to `600s`).
 
 ```powershell
 # Headless server smoke test (Universal or Server mod)
 dotnet .\publish\cli\vsmod.dll vs_run_smoke_test --modPath "C:\Mods\MyMod" --version stable122 --mode server --timeoutSeconds 90
+
+# Headless server smoke test with ServerConsole commands and bounded keepOpen
+dotnet .\publish\cli\vsmod.dll vs_run_smoke_test --modPath "C:\Mods\MyMod" --version pre123 --mode server --serverCommands "/time set day; /weather setpattern rain" --commandWaitSeconds 3 --keepOpen true --timeoutSeconds 120
 
 # GUI client smoke test (Client-only mod)
 dotnet .\publish\cli\vsmod.dll vs_run_smoke_test --modPath "C:\Mods\MyClientMod" --version pre123 --mode client --timeoutSeconds 120 --keepLogs false

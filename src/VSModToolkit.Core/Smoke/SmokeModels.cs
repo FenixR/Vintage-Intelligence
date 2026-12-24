@@ -22,7 +22,10 @@ public sealed record SmokeRunRequest(
     int TimeoutSeconds = 90,
     bool BuildCode = true,
     bool KeepLogs = false,
-    bool FailOnBackgroundErrors = false
+    bool FailOnBackgroundErrors = false,
+    IReadOnlyList<string>? ServerCommands = null,
+    int CommandWaitSeconds = 2,
+    bool KeepOpen = false
 );
 
 public sealed record SmokeTestReport(
@@ -39,5 +42,7 @@ public sealed record SmokeTestReport(
     int? ExitCode,
     string SummaryMessage,
     LogAnalysisReport? LogReport,
-    LogAnalysisReport? ClientLogReport = null
+    LogAnalysisReport? ClientLogReport = null,
+    IReadOnlyList<string>? ExecutedCommands = null,
+    string? CommandOutputExcerpt = null
 );

@@ -28,13 +28,18 @@ public sealed class SmokeTools
         [Description("Maximum seconds to wait for startup readiness before terminating (15-600, default 90).")] int timeoutSeconds = 90,
         [Description("Compile any top-level .csproj into the staged mod folder before launching (default true).")] bool buildCode = true,
         [Description("Retain the compact sandbox/runs/<id>/logs folder after completion (default false; heavy world data is always deleted).")] bool keepLogs = false,
-        [Description("If true, fail even when errors are attributed to background modpack mods rather than the target mod (default false).")] bool failOnBackgroundErrors = false)
+        [Description("If true, fail even when errors are attributed to background modpack mods rather than the target mod (default false).")] bool failOnBackgroundErrors = false,
+        [Description("Semicolon- or newline-separated slash commands sent to headless ServerConsole stdin after readiness (e.g. '/time set day; /weather setpattern rain'). Supported in server and multiplayer modes.")] string? serverCommands = null,
+        [Description("Seconds to dwell after sending serverCommands so output and errors flush before shutdown (0-30, default 2).")] int commandWaitSeconds = 2,
+        [Description("Keep the sandbox server/client open after readiness for manual inspection until closed or timeoutSeconds (max 600s) elapses.")] bool keepOpen = false)
     {
         try
         {
             var extraPaths = string.IsNullOrWhiteSpace(extraModPathsCsv)
                 ? null
                 : extraModPathsCsv.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+            var parsedCommands = SandboxSmokeRunnerService.ParseServerCommands(serverCommands);
 
             var report = _runner.RunSmokeTest(new SmokeRunRequest(
                 ModPath: modPath,
@@ -45,7 +50,10 @@ public sealed class SmokeTools
                 TimeoutSeconds: timeoutSeconds,
                 BuildCode: buildCode,
                 KeepLogs: keepLogs,
-                FailOnBackgroundErrors: failOnBackgroundErrors));
+                FailOnBackgroundErrors: failOnBackgroundErrors,
+                ServerCommands: parsedCommands,
+                CommandWaitSeconds: commandWaitSeconds,
+                KeepOpen: keepOpen));
 
             var sb = new StringBuilder();
             var status = report.Outcome switch
@@ -63,6 +71,23 @@ public sealed class SmokeTools
             if (report.LogsRetained && !string.IsNullOrWhiteSpace(report.SandboxLogPath))
             {
                 sb.AppendLine($"Retained logs: `{report.SandboxLogPath}`");
+            }
+
+            if (report.ExecutedCommands is { Count: > 0 })
+            {
+                sb.AppendLine();
+                sb.AppendLine("## Server Commands");
+                foreach (var cmd in report.ExecutedCommands)
+                {
+                    sb.AppendLine($"- `{cmd}`");
+                }
+                if (!string.IsNullOrWhiteSpace(report.CommandOutputExcerpt))
+                {
+                    sb.AppendLine();
+                    sb.AppendLine("```text");
+                    sb.AppendLine(report.CommandOutputExcerpt);
+                    sb.AppendLine("```");
+                }
             }
 
             if (report.LogReport is not null)
