@@ -89,6 +89,47 @@ public sealed class MergedAssetExportTests : IDisposable
     }
 
     [Fact]
+    public void ExportRuntime_ClientMode_FailsFastWithoutBuilding_WhenClientSettingsMissing()
+    {
+        File.WriteAllText(Path.Combine(_fakeGameDir, "Vintagestory.exe"), "stub");
+        var outDir = Path.Combine(_tempRoot, "out-client");
+
+        var report = _exporter.ExportMergedAssets(new MergedAssetExportRequest(
+            Version: "1.22.7",
+            Mode: "client",
+            WorldKey: "world1",
+            OutputDir: outDir));
+
+        Assert.False(report.IsSuccess);
+        Assert.Equal("client", report.Mode);
+        Assert.Equal(0, report.EntitiesCount);
+        Assert.Equal(0, report.RecipesCount);
+        Assert.True(report.IncludesRuntimeCSharpMutations);
+        Assert.Contains("--dataPath", report.SummaryMessage);
+        Assert.Contains("client export", report.SummaryMessage);
+        Assert.False(Directory.Exists(_registry.Paths.SandboxRunsDirectory));
+    }
+
+    [Fact]
+    public void ExportRuntime_ClientMode_ProceedsPastSessionCheck_WhenClientSettingsExists()
+    {
+        File.WriteAllText(Path.Combine(_fakeGameDir, "Vintagestory.exe"), "stub");
+        Directory.CreateDirectory(_registry.Paths.SandboxClientDataDirectory);
+        File.WriteAllText(Path.Combine(_registry.Paths.SandboxClientDataDirectory, "clientsettings.json"), "{}");
+        var outDir = Path.Combine(_tempRoot, "out-client-present");
+
+        // With dummy VintagestoryAPI.dll, proceeding past session check throws during dumper build.
+        var ex = Assert.Throws<InvalidOperationException>(() =>
+            _exporter.ExportMergedAssets(new MergedAssetExportRequest(
+                Version: "1.22.7",
+                Mode: "client",
+                WorldKey: "world1",
+                OutputDir: outDir)));
+
+        Assert.DoesNotContain("no cached Vintage Story login session", ex.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public void ResolveAndValidateOutputDirectory_RefusesNonEmptyDirectoryWithoutManifest()
     {
         var nonEmpty = Path.Combine(_tempRoot, "repo");
