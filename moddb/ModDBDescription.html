@@ -1,13 +1,22 @@
-<h2>VSModToolkit &mdash; Vintage Story Modding &amp; Validation Toolkit (1.21.x, 1.22.7 &amp; 1.23.0)</h2>
+<h2>VSModToolkit v0.2.0 &mdash; Vintage Story Modding &amp; Validation Toolkit (1.21.x, 1.22.7 &amp; 1.23.0)</h2>
 
 <p>
-  <strong>VSModToolkit</strong> is a free, open-source <code>.NET 10</code> developer CLI (<code>vsmod</code>), stdio MCP server, mod scaffolder, static/CIL validator, <code>JsonPatch</code> simulator, isolated server/client smoke runner, and <code>1.22.7 &lt;-&gt; 1.23.0</code> porting auditor for <strong>Vintage Story</strong> modders (<code>1.21.x</code>, <code>1.22.7</code>, and <code>1.23.0-pre</code>).
+  <strong>VSModToolkit</strong> is a free, open-source <code>.NET 10</code> developer CLI (<code>vsmod</code>), stdio MCP server, mod scaffolder, static/CIL validator, <code>JsonPatch</code> simulator, silent isolated server/client smoke runner, loopback debug bridge, and <code>1.22.7 &lt;-&gt; 1.23.0</code> porting auditor for <strong>Vintage Story</strong> modders (<code>1.21.x</code>, <code>1.22.7</code>, and <code>1.23.0-pre</code>).
 </p>
 
 <blockquote>
   <p><strong>Important &mdash; External Developer Tool (Not an In-Game Mod):</strong></p>
   <p>Do <strong>NOT</strong> drop this archive into your Vintage Story <code>Mods/</code> folder. <code>VSModToolkit</code> is an <strong>External Tool</strong> that runs locally via <code>.NET 10</code> CLI or MCP alongside your own legally owned Vintage Story installation.</p>
 </blockquote>
+
+<hr>
+
+<h3>New in v0.2.0</h3>
+<ul>
+  <li><strong>Zero-Interruption Hidden Desktop &amp; Audio Mute (Windows):</strong> Client <code>vs_debug_session</code> launches run on an isolated <code>CreateDesktopW</code> hidden desktop by default (opt-out with <code>VSMOD_HIDDEN_DESKTOP=0</code>) with CoreAudio per-PID <code>ISimpleAudioVolume</code> mute and in-mod OpenAL <code>MasterSoundLevel = 0f</code> mute/restore &mdash; no window stealing focus, no startup audio blast.</li>
+  <li><strong>Full GUI &amp; HUD Screenshots (<code>EnumRenderStage.Done</code>):</strong> Capture crisp <code>1920x1080</code> screenshots including hotbar, chat, tooltips, dialogs, and handbook pages (returned as file path, dimensions, and byte size).</li>
+  <li><strong>In-Game Client GUI Interaction:</strong> <code>vs_debug_session --action interact</code> now drives <code>list_guis</code>, <code>close_guis</code>, <code>confirm_character</code>, <code>open_gui</code> (with lazy handbook loading, <code>game:</code> prefix normalization, and async page wait), and <code>trigger_hotkey</code>.</li>
+</ul>
 
 <hr>
 
@@ -42,7 +51,7 @@
     <tr>
       <td><strong>Scaffolding &amp; Validation</strong></td>
       <td><code>vs_scaffold_mod</code>, <code>vs_validate_mod</code></td>
-      <td>Scaffold Tier 1&ndash;6 mods (<code>theme</code>, <code>content</code>, <code>.NET 10</code> <code>code</code>, optional <code>0Harmony</code>); offline relaxed JSON, <code>*byType</code> reachability, variant explosion, 1.23 <code>$type</code>/<code>multiply</code>, and 1.23 CIL side-isolation checks.</td>
+      <td>Scaffold Tier 1&ndash;6 mods (<code>theme</code>, <code>content</code>, <code>.NET 10</code> <code>code</code>, optional <code>0Harmony</code> &amp; networking); offline relaxed JSON, <code>*byType</code> reachability, variant explosion, 1.23 <code>$type</code>/<code>multiply</code>, network contracts, and 1.23 CIL side-isolation checks.</td>
     </tr>
     <tr>
       <td><strong>Modpack Patch Simulation</strong></td>
@@ -50,9 +59,9 @@
       <td>Dry-run VS-extended <code>JsonPatch</code> (<code>add</code>, <code>addmerge</code>, <code>addeach</code>, <code>dependsOn</code>, <code>condition</code>, <code>compatibility/</code>) across a full modpack in load order with collision diffs.</td>
     </tr>
     <tr>
-      <td><strong>Isolated Smoke, Debug Bridge &amp; Log Triage</strong></td>
+      <td><strong>Isolated Smoke, Silent Debug Bridge &amp; Log Triage</strong></td>
       <td><code>vs_run_smoke_test</code>, <code>vs_debug_session</code>, <code>vs_analyze_logs</code></td>
-      <td>Zero-copy <code>--addModPath</code> headless <code>VintagestoryServer.exe</code>, client <code>Vintagestory.exe</code> &amp; <code>multiplayer</code> smoke runs (<code>BR-08</code> guard, <code>serverCommands</code>, bounded <code>keepOpen</code>), on-demand loopback debug bridge sessions (<code>127.0.0.1</code> + ephemeral token, client <code>screenshot</code> PNG path capture), and 6-source <code>modid</code> error attribution.</td>
+      <td>Zero-copy <code>--addModPath</code> headless server, client &amp; <code>multiplayer</code> smoke runs (<code>BR-08</code> guard, <code>serverCommands</code>, bounded <code>keepOpen</code>); persistent loopback debug bridge (<code>127.0.0.1</code> + CSPRNG token) with hidden Win32 desktop + per-PID audio mute, client GUI <code>interact</code> actions, full HUD/GUI <code>screenshot</code> capture (<code>EnumRenderStage.Done</code>); and 6-source <code>modid</code> error attribution.</td>
     </tr>
     <tr>
       <td><strong>Porting &amp; Version Diff</strong></td>
@@ -94,7 +103,13 @@ dotnet .\publish\cli\vsmod.dll vs_validate_mod --modPath "C:\Mods\MyMod" --versi
 dotnet .\publish\cli\vsmod.dll vs_simulate_patches --modPath "C:\Mods\MyMod" --version stable122 --includeInstalledModpack true
 
 # 4. Run an isolated headless server smoke test &amp; inspect attributed logs
-dotnet .\publish\cli\vsmod.dll vs_run_smoke_test --modPath "C:\Mods\MyMod" --version stable122 --mode server</code></pre>
+dotnet .\publish\cli\vsmod.dll vs_run_smoke_test --modPath "C:\Mods\MyMod" --version stable122 --mode server
+
+# 5. Start a silent hidden-desktop client debug session, open a handbook page &amp; capture HUD PNG
+dotnet .\publish\cli\vsmod.dll vs_debug_session --action start --version pre123 --mode client
+dotnet .\publish\cli\vsmod.dll vs_debug_session --action interact --sessionId dbg_xxx --payloadJson '{"kind":"open_gui","gui":"handbook","page":"game:pickaxe-copper"}'
+dotnet .\publish\cli\vsmod.dll vs_debug_session --action screenshot --sessionId dbg_xxx
+dotnet .\publish\cli\vsmod.dll vs_debug_session --action stop --sessionId dbg_xxx</code></pre>
 
 <p>For full MCP setup (Antigravity, Claude Code, stdio JSON-RPC), CLI parameters, and workflow examples, see the <strong>GitHub <code>README.md</code></strong>.</p>
 

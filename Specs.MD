@@ -1,6 +1,6 @@
 # Vintage Story Modding Toolkit (`VSModToolkit`) — Design Specification
 
-**Date:** 2026-12-09 (updated 2026-12-23, `15` tools, post-`#24`)  
+**Date:** 2026-12-09 (updated 2026-12-24, `15` tools, `v0.2.0` / post-`#26`)  
 **Status:** Approved by User (Dual Non-Commercial License, Approach A `.NET 10`, Option 2 Live Multi-Mod Verification, Native Inline Execution)
 
 ---
@@ -94,6 +94,11 @@ Build a **portable, free non-commercial toolkit** (`.NET 10` `Core` + `MCP` + `C
 - **BR-11:** WHEN running `vs_debug_session`, the bridge SHALL bind strictly to `127.0.0.1` with a CSPRNG bearer token, watchdog auto-stop, and detached `bInheritHandles=false` launch on Windows; `action: "screenshot"` SHALL refuse `mode: "server"`, validate `.png` + protected paths, route strictly to `ClientPort`, and return path/dimensions/bytes only (never base64-inline PNG bytes).
 - **BR-12:** WHEN packaging with `vs_package_mod`, output SHALL exclude dev files and game DLLs, verify root `modinfo.json`, write atomically, and refuse protected VS/OS directories.
 - **BR-13:** WHEN exporting with `vs_export_merged_assets`, output SHALL live outside the 500 MB `cache/`+`sandbox/` cap (default `<cwd>/merged-assets/<worldKey>/`), require `_manifest.json` before wiping non-empty directories, and support `mode: "diff"`.
+- **BR-14 (`v0.2.0` / `#26`):** WHEN launching a Windows Vintage Story client via `vs_debug_session`, the launcher SHALL isolate the window on a `CreateDesktopW` hidden desktop by default (opt-out via `VSMOD_HIDDEN_DESKTOP=0`), mute spawned-PID audio via CoreAudio `ISimpleAudioVolume` plus in-mod OpenAL `MasterSoundLevel = 0f` (restored on `Dispose()`), and avoid `HWND_BOTTOM` occlusion during screenshot capture.
+
+### `BR-11` Amendments (`v0.2.0` / `#26`)
+- `action: "screenshot"` SHALL hook `EnumRenderStage.Done` (not `AfterFinalComposition`) so captured PNGs include full GUI/HUD overlays, chat, hotbar, tooltips, and dialogs.
+- Client `action: "interact"` SHALL support `list_guis`, `close_guis`, `confirm_character`, `open_gui` (triggering lazy handbook registration, stripping `game:` prefixes to match `PageCodeForStack`, and awaiting async page loading), and `trigger_hotkey`.
 
 ---
 
@@ -103,4 +108,4 @@ Build a **portable, free non-commercial toolkit** (`.NET 10` `Core` + `MCP` + `C
 3. **M3 — Sandbox Smoke Runner & Multi-Mod Log Analyzer (`#9`–`#10`):** `vs_run_smoke_test` (Headless `VintagestoryServer.exe` + Client `Vintagestory.exe` with `--addModPath` layering) + `vs_analyze_logs`.
 4. **M4 — Cross-Version Diff & Porting Engine (`#11`–`#12`):** `vs_diff_versions` (binary C# + JSON schema diff + built-in `1.22.7 <-> 1.23.0` migration rules).
 5. **M5 — TDD Skill Suite & Plugin Packaging (`#13`–`#15`):** RED→GREEN→REFACTOR skills + `plugin.json` / `.mcp.json` cross-harness packaging.
-6. **Post-M5 (`#16`–`#24`):** `StorageHygieneService` (500 MB cap), `vs_export_merged_assets` (`server`/`client`/`static`/`diff`), `NetworkContractScanner` + `includeNetworking`, `mode: "multiplayer"`, `vs_package_mod`, `v0.1.0` release, ModDB HTML compliance, `PORT-123-TRANSITION-INATFLOAT`, `#21` existence-only login pre-check, `#22` `serverCommands` + bounded `keepOpen`, `#23` `vs_debug_session` loopback bridge, and `#24` client `screenshot` capture (on `feature/in-game-phase3-screenshots`). Pending: `#25` full `mutator --max-workers 2` pass in a fresh session.
+6. **Post-M5 (`#16`–`#26`):** `StorageHygieneService` (500 MB cap), `vs_export_merged_assets` (`server`/`client`/`static`/`diff`), `NetworkContractScanner` + `includeNetworking`, `mode: "multiplayer"`, `vs_package_mod`, `v0.1.0` release, ModDB HTML compliance, `PORT-123-TRANSITION-INATFLOAT`, `#21` existence-only login pre-check, `#22` `serverCommands` + bounded `keepOpen`, `#23` `vs_debug_session` loopback bridge, `#24` client `screenshot` capture, `#25` full `mutator --max-workers 2` pass (`39` proven equivalent survivors documented in `TestResults.MD`), and `#26` client GUI `interact` + `EnumRenderStage.Done` full HUD screenshots + `CreateDesktopW` hidden desktop & CoreAudio/OpenAL mute (`v0.2.0` released at `e800f7f`).
