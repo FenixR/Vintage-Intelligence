@@ -243,7 +243,9 @@ Launches a real Vintage Story server (`VintagestoryServer.exe`) or client (`Vint
 - Sends `/stop` on stdin for clean headless server shutdown, or opens an isolated creative superflat test world (`--openWorld`) for `mode: "client"` and deletes the throwaway save afterwards.
 - Runs `vs_analyze_logs` automatically on all captured logs and reports `PASS` / `FAIL`.
 
-> **One-time GUI client login (`mode: "client"` only):** `Vintagestory.exe` requires a cached Vintage Story account session inside `%LOCALAPPDATA%\VSModToolkit\sandbox\client-data`. If unauthenticated or expired, `vs_run_smoke_test` returns `ClientAuthRequired` immediately with the exact `--dataPath` command to sign in once. Credentials stay strictly local and gitignored.
+> **One-time GUI client login (`mode: "client"` / `"multiplayer"`):** `Vintagestory.exe` requires a cached Vintage Story account session inside `%LOCALAPPDATA%\VSModToolkit\sandbox\client-data` (`BR-07` strict isolation; never touches your live `VintagestoryData`). Before spawning `Vintagestory.exe`, `vs_run_smoke_test` checks only whether `clientsettings.json` *exists* (never reads, prints, or copies its contents) and fails fast with `ClientAuthRequired` without flashing a window if missing.
+>
+> **Shared dev `--dataPath` workflow across VS installs:** Because Vintage Story rotates a single active session token per account, signing in separately across multiple game installs/sandboxes triggers repeated re-logins. Reuse `%LOCALAPPDATA%\VSModToolkit\sandbox\client-data` as your single dev `--dataPath` when testing manually across `1.21.x`, `1.22.7`, and `1.23.0-pre` (`& "<vs-install>\Vintagestory.exe" --dataPath "$env:LOCALAPPDATA\VSModToolkit\sandbox\client-data" --addModPath "<mod-dir>"`). Credentials stay strictly local and gitignored.
 
 - **Parameters:** `modPath` (required), `version?`, `mode?` (`server|client`, default `server`), `includeInstalledModpack?`, `extraModPathsCsv?`, `timeoutSeconds?` (`120`), `buildCode?` (`true`), `keepLogs?` (`true`), `failOnBackgroundErrors?` (`false`).
 
