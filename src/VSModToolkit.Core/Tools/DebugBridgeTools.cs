@@ -20,7 +20,7 @@ public sealed class DebugBridgeTools
     [McpServerTool(Name = "vs_debug_session", Title = "Interactive Vintage Story Sandbox Debug Session")]
     [Description("Start, inspect, interact with, probe tooltips, read live logs from, and stop an isolated loopback Vintage Story debug session (server default, client, or multiplayer).")]
     public async Task<string> DebugSession(
-        [Description("Action to perform: start, status, exec, inspect, probe_tooltip, interact, wait_ticks, logs, or stop.")]
+        [Description("Action to perform: start, status, exec, inspect, probe_tooltip, interact, wait_ticks, screenshot, logs, or stop.")]
         string action,
         [Description("Active session ID returned by action='start' (required for all actions except start).")]
         string? sessionId = null,
@@ -54,9 +54,9 @@ public sealed class DebugBridgeTools
         CancellationToken cancellationToken = default)
     {
         var act = (action ?? "").Trim().ToLowerInvariant();
-        if (act is not ("start" or "status" or "exec" or "inspect" or "probe_tooltip" or "interact" or "wait_ticks" or "logs" or "stop"))
+        if (act is not ("start" or "status" or "exec" or "inspect" or "probe_tooltip" or "interact" or "wait_ticks" or "screenshot" or "logs" or "stop"))
         {
-            return $"ERROR: Unsupported action '{action}'. Use start, status, exec, inspect, probe_tooltip, interact, wait_ticks, logs, or stop.";
+            return $"ERROR: Unsupported action '{action}'. Use start, status, exec, inspect, probe_tooltip, interact, wait_ticks, screenshot, logs, or stop.";
         }
 
         JObject? payload = null;
@@ -125,6 +125,11 @@ public sealed class DebugBridgeTools
             case "wait_ticks":
                 var ticks = payload?.Value<int?>("ticks") ?? 10;
                 result = await _service.WaitTicksAsync(sessionId ?? "", ticks, side, cancellationToken).ConfigureAwait(false);
+                break;
+
+            case "screenshot":
+                var outputPath = payload?.Value<string>("outputPath");
+                result = await _service.CaptureScreenshotAsync(sessionId ?? "", outputPath, payload, cancellationToken).ConfigureAwait(false);
                 break;
 
             case "logs":
