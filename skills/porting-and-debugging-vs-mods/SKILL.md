@@ -25,7 +25,7 @@ Never raw-grep large modpack logs, edit live `VintagestoryData/Mods` (`BR-07`), 
 | **`PORT-123-TRANSITION-INATFLOAT`** | `TransitionableProperties.FreshHours`/`TransitionHours`: `NatFloat` → `INatFloat` (`MissingFieldException` on `1.23` from `1.22.7` DLL). For single universal DLL, assign via cached `FieldInfo.SetValue`. Ignore `JsonItemStack..ctor()` `PORT-API-OBSOLETE` on .NET 10 (`required` member initializer). |
 
 3. **Simulate Patches (`vs_simulate_patches`):** Use `includeInstalledModpack: true` (or `extraModPathsCsv`) to catch modpack load-order collisions and shifted indices.
-4. **Smoke Test (`vs_run_smoke_test`):** Layer modpacks via `extraModPathsCsv` in `sandbox/runs/` (`BR-07`). `mode: "server"` for server/universal; `mode: "client"` for `"side": "Client"` (`BR-08`).
+4. **Smoke Test (`vs_run_smoke_test`):** Layer modpacks via `extraModPathsCsv` in `sandbox/runs/` (`BR-07`). `mode: "server"` for server/universal; `mode: "client"` for `"side": "Client"` (`BR-08`). For live desktop playtests, use isolated `--dataPath="<temp>/clean_data"` with only the `.zip` in `Mods/` so `%appdata%\VintagestoryData\Mods` won't pollute logs.
 5. **Interactive Debug (`vs_debug_session`):** Loopback session (`127.0.0.1` + ephemeral token). Client launches on a muted hidden Win32 desktop (`VSMOD_HIDDEN_DESKTOP=0` opt-out); `interact` covers `list_guis`/`close_guis`/`confirm_character`/`open_gui`/`trigger_hotkey`; `screenshot` captures full HUD/GUI (`EnumRenderStage.Done`). Always `stop`.
 6. **Analyze Logs (`vs_analyze_logs`):** Pass `targetModId` across server/client logs to isolate mod errors from modpack noise.
 

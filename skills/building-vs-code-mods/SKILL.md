@@ -9,23 +9,21 @@ Scaffold new C# mods via `vs_scaffold_mod` (`template: "code"`). Always inspect 
 
 ## `.csproj` Rules
 
-- Target `<TargetFramework>net10.0</TargetFramework>`.
-- Every game/Lib `<Reference>` (`VintagestoryAPI`, `VSSurvivalMod`, `VSEssentials`, `0Harmony`, `protobuf-net`, `cairo-sharp`) MUST set `<Private>false</Private>` so game DLLs are never bundled into the mod output.
+- Target `<TargetFramework>net10.0</TargetFramework>`; set `<Private>false</Private>` on every game/Lib `<Reference>` (`VintagestoryAPI`, `VSSurvivalMod`, `VSEssentials`, `0Harmony`, `protobuf-net`, `cairo-sharp`).
+- Add explicit `using System;` and package Release builds as `<ModName>.zip` (`<ZipDirectory>`) for distribution/`vs_run_smoke_test(buildCode: false)` — Roslyn source loader lacks `0Harmony.dll` and `<ImplicitUsings>`.
 
 ## `ModSystem` Lifecycle Contract
 
 | Hook | Required Responsibility |
 | :--- | :--- |
-| **`Start(ICoreAPI)`** | Register shared `Block`, `Item`, `BlockEntity`, `*Behavior`, and `INetworkAPI.RegisterChannel` (`[ProtoContract]` packets). Never register shared classes only on one side. |
-| **`AssetsLoaded(ICoreAPI)`** | Register custom tags on `CollectibleTagRegistry` / `EntityTagRegistry` HERE. **NEVER mutate tag registries in `AssetsFinalize`** — 1.23 locks tag registries immediately after recipe loading and throws at runtime. |
-| **`StartServerSide` / `StartClientSide`** | Side-specific events, commands, hotkeys, and UI hooks. |
-| **`Dispose()`** | Call `harmony?.UnpatchAll(Mod.Info.ModID)` (NEVER parameterless `UnpatchAll()`, which wipes other mods' patches) and clear static caches/event handlers so singleplayer reloads never double-patch or leak state. |
+| **`Start(ICoreAPI)`** | Register shared `Block`, `Item`, `BlockEntity`, `*Behavior`, and `INetworkAPI.RegisterChannel` (`[ProtoContract]` packets). |
+| **`AssetsLoaded(ICoreAPI)`** | Register `CollectibleTagRegistry` / `EntityTagRegistry` tags HERE. **NEVER in `AssetsFinalize`** — 1.23 locks them and throws. |
+| **`StartServerSide` / `StartClientSide`** | Side-specific events, commands, hotkeys, UI hooks. |
+| **`Dispose()`** | Call `harmony?.UnpatchAll(Mod.Info.ModID)` (never parameterless `UnpatchAll()`) and clear static caches/handlers. |
 
 ## 1.23 Strict Server Side Isolation (`BR-05`)
 
-Dedicated servers enforce strict side isolation. A `Universal` or `Server` class MUST NOT declare fields, parameters, or server-reachable CIL referencing `Vintagestory.API.Client`, `Cairo`, or `OpenTK` — even if "only instantiated in `StartClientSide`".
-
-**Fix:** Split client GUI, rendering, hotkeys, and client Harmony patches into a dedicated client-only `ModSystem`:
+`Universal`/`Server` classes MUST NOT declare fields, parameters, or server-reachable CIL referencing `Vintagestory.API.Client`, `Cairo`, or `OpenTK`. Split client GUI, rendering, hotkeys, and client Harmony patches into a client-only `ModSystem` (or `[MethodImpl(MethodImplOptions.NoInlining)]` helper):
 
 ```csharp
 public sealed class QuickHudClientModSystem : ModSystem
@@ -35,25 +33,36 @@ public sealed class QuickHudClientModSystem : ModSystem
 }
 ```
 
-Or isolate client calls behind `[MethodImpl(MethodImplOptions.NoInlining)]` helper methods in a separate client-only class never referenced by fields/signatures on the universal class.
+For server-side logic without singleplayer `SIDE-DISABLED` warnings, set `"side": "Universal"` in `modinfo.json` and isolate server/client `ModSystem`s via `ShouldLoad`.
 
 ## 1.23 Breaking Binary IO (`CS0619`)
 
-`FromBytes(BinaryReader, ...)` on `Entity`, `ItemStack`, and `TreeAttribute` is `[Obsolete(..., true)]` (hard compile error in 1.23). Override or call `FromBytes(ref BinarySpanReader reader, ...)` (`Vintagestory.API.Datastructures`).
+`FromBytes(BinaryReader, ...)` on `Entity`/`ItemStack`/`TreeAttribute` is `[Obsolete(..., true)]`. Use `FromBytes(ref BinarySpanReader reader, ...)` (`Vintagestory.API.Datastructures`).
 
 ## Client-Server Config Sync & Networking
 
 | Area | Contract |
 | :--- | :--- |
-| **Config Split** | `LoadModConfig<T>`/`StoreModConfig<T>` for mod settings; `api.World.Config` for engine-synced world settings. |
-| **Authoritative Sync** | Load/validate on `StartServerSide`; push DTO on `PlayerNowPlaying` via `IServerNetworkChannel.SendPacket`. Client keeps read-only copy. |
-| **Channel Symmetry** | Call `RegisterChannel` + `RegisterMessageType<T>()` in shared `Start(ICoreAPI)` in identical order on both sides. |
-| **Protobuf DTOs** | `[ProtoContract]`, stable `[ProtoMember(n)]` tags, parameterless ctor, zero `Client`/`Cairo`/`OpenTK` fields. |
-| **State vs Packets** | `WatchedAttributes`/`TreeAttribute` for persistent state; Protobuf packets for one-shot actions/config pushes. |
-| **Side Flags** | Match `modinfo.json` `requiredOnClient`/`requiredOnServer` to channels (`Universal`+channels = both `true`). |
+| **Config Split** | `LoadModConfig<T>`/`StoreModConfig<T>` (mod); `api.World.Config` (synced world). |
+| **Authoritative Sync** | Load on `StartServerSide`; push DTO on `PlayerNowPlaying` via `IServerNetworkChannel.SendPacket`. |
+| **Channel Symmetry** | `RegisterChannel` + `RegisterMessageType<T>()` in shared `Start(ICoreAPI)`, same order both sides. |
+| **Protobuf DTOs** | `[ProtoContract]`, stable `[ProtoMember(n)]`, parameterless ctor, zero `Client`/`Cairo`/`OpenTK` fields. |
+| **State vs Packets** | `WatchedAttributes`/`TreeAttribute` (persistent); Protobuf (one-shot/config). |
+| **Side Flags** | Match `requiredOnClient`/`requiredOnServer` to channels (`Universal`+channels = both `true`). |
+
+## Cross-Version (`1.22.7` ↔ `1.23.0`) & Engine Gotchas
+
+- **Map zoom:** Use `mapElem.ZoomLevel` (`ScaledZoomLevel` is `1.23`-only; `CS1061` on `1.22.7`).
+- **Map texture RGBA:** `LoadOrUpdateTextureFromRgba` expects `ColorUtil.ColorFromRgba(r,g,b,a)` (not `ToRgba(a,r,g,b)`, swaps R↔B).
+- **Worldgen order:** `GenBlockLayers` (`Terrain`) runs before `GenDeposits` (`TerrainFeatures`), which replaces soil under grass (e.g. compost). Sync on `EnumWorldGenPass.Vegetation`, `ExecuteOrder = 0.3` (before `GenVegetationAndPatches` at `0.5`).
+
+## Offline Testing & Coverage
+
+- Classic `.sln` (`dotnet new sln --format sln`), `<ProjectReference>` to mod `.csproj` (not linked `.cs`), `coverlet.collector` `6.0.4`.
+- Offline restore: `dotnet restore --source "$env:USERPROFILE\.nuget\packages"`.
 
 ## Mandatory Verification Gate
 
-1. Decompile every Harmony/override target first (`vs_decompile_type`).
-2. Run `vs_validate_mod` (verifies `dotnet build` and `1.23-SIDE-VIOLATION` CIL isolation).
-3. Run `vs_run_smoke_test` (`mode: "client"` for `"side": "Client"` mods per `BR-08`).
+1. Decompile Harmony/override targets (`vs_decompile_type`).
+2. Run `vs_validate_mod` (`dotnet build` + `1.23-SIDE-VIOLATION`).
+3. Run `vs_run_smoke_test` (`mode: "client"` for `"side": "Client"`, `BR-08`).
