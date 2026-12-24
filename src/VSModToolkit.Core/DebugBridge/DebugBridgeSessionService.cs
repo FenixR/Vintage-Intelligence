@@ -1,0 +1,787 @@
+using System.Diagnostics;
+using System.Security.Cryptography;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
+using VSModToolkit.Core.InstallRegistry;
+using VSModToolkit.Core.Logging;
+using VSModToolkit.Core.Smoke;
+
+namespace VSModToolkit.Core.DebugBridge;
+
+public sealed class DebugBridgeSessionService
+{
+    private readonly InstallRegistryService _registry;
+    private readonly LogAnalyzerService _logAnalyzer;
+    private readonly StorageHygieneService _hygiene;
+    private readonly IDebugBridgeHttpClient _httpClient;
+    private readonly IDebugProcessLauncher _launcher;
+    private readonly ToolkitPaths _paths;
+
+    public DebugBridgeSessionService(
+        InstallRegistryService registry,
+        LogAnalyzerService logAnalyzer,
+        StorageHygieneService hygiene,
+        IDebugBridgeHttpClient httpClient,
+        IDebugProcessLauncher launcher,
+        ToolkitPaths paths)
+    {
+        _registry = registry;
+        _logAnalyzer = logAnalyzer;
+        _hygiene = hygiene;
+        _httpClient = httpClient;
+        _launcher = launcher;
+        _paths = paths;
+    }
+
+    public async Task<DebugSessionActionResult> StartSessionAsync(
+        DebugSessionStartRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var mode = (request.Mode ?? "server").Trim().ToLowerInvariant();
+        if (mode is not ("server" or "client" or "multiplayer"))
+        {
+            return new DebugSessionActionResult(false, "start", null, $"Unsupported mode '{request.Mode}'. Use 'server', 'client', or 'multiplayer'.");
+        }
+
+        VsInstallProfile profile;
+        try
+        {
+            profile = _registry.ResolveInstall(request.Version);
+        }
+        catch (Exception ex)
+        {
+            return new DebugSessionActionResult(false, "start", null, ex.Message);
+        }
+
+        string? modId = null;
+        string? modSide = null;
+        string? fullModPath = null;
+        bool isZip = false;
+        if (!string.IsNullOrWhiteSpace(request.ModPath))
+        {
+            fullModPath = Path.GetFullPath(request.ModPath);
+            isZip = File.Exists(fullModPath) && fullModPath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
+            if (!isZip && !Directory.Exists(fullModPath))
+            {
+                return new DebugSessionActionResult(false, "start", null, $"Mod path '{fullModPath}' does not exist.");
+            }
+
+            var identity = SandboxSmokeRunnerService.ReadModIdentity(fullModPath, isZip);
+            if (identity.Error is not null)
+            {
+                return new DebugSessionActionResult(false, "start", null, identity.Error);
+            }
+
+            modId = identity.ModId;
+            modSide = identity.Side;
+            if (mode == "server" && string.Equals(modSide, "Client", StringComparison.OrdinalIgnoreCase))
+            {
+                return new DebugSessionActionResult(
+                    false,
+                    "start",
+                    null,
+                    $"BR-08: Mod '{modId}' declares side 'Client' and cannot start in headless 'server' mode. Use mode='client' or mode='multiplayer'.");
+            }
+        }
+
+        var sessionId = $"dbg_{DateTime.UtcNow:yyyyMMdd_HHmmss}_{Guid.NewGuid().ToString("N")[..6]}";
+        var runDir = Path.Combine(_paths.SandboxRunsDirectory, sessionId);
+        var serverDataPath = Path.Combine(runDir, mode == "multiplayer" ? "server-data" : "data");
+        var clientDataPath = _paths.SandboxClientDataDirectory;
+        var serverLogPath = Path.Combine(runDir, mode == "multiplayer" ? "server-logs" : "logs");
+        var clientLogPath = Path.Combine(runDir, "client-logs");
+        var dataPath = mode == "client" ? clientDataPath : serverDataPath;
+        var logPath = mode == "client" ? clientLogPath : serverLogPath;
+
+        var smokeValidator = new SandboxSmokeRunnerService(_registry, _logAnalyzer, new SystemSmokeProcessRunner());
+        try
+        {
+            smokeValidator.ValidateIsolatedSandboxPaths(dataPath, logPath, profile);
+            if (mode == "multiplayer")
+            {
+                smokeValidator.ValidateIsolatedSandboxPaths(clientDataPath, clientLogPath, profile);
+            }
+        }
+        catch (Exception ex)
+        {
+            return new DebugSessionActionResult(false, "start", null, ex.Message);
+        }
+
+        if (mode is "client" or "multiplayer" && !SandboxSmokeRunnerService.HasClientSessionFile(clientDataPath))
+        {
+            return new DebugSessionActionResult(
+                false,
+                "start",
+                null,
+                SandboxSmokeRunnerService.BuildClientAuthRequiredMessage(clientDataPath, mode));
+        }
+
+        var bridgeDir = EnsureBridgeModBuilt(profile, out var bridgeError);
+        if (bridgeError is not null || bridgeDir is null)
+        {
+            return new DebugSessionActionResult(false, "start", null, bridgeError ?? "Failed to build debug bridge mod.");
+        }
+
+        var stagedModsDir = Path.Combine(runDir, "staged-mods");
+        var stagedExtraModsDir = Path.Combine(runDir, "staged-extra-mods");
+        var buildOutDir = Path.Combine(runDir, "build-out");
+        Directory.CreateDirectory(runDir);
+        Directory.CreateDirectory(logPath);
+        if (mode == "multiplayer")
+        {
+            Directory.CreateDirectory(clientLogPath);
+        }
+
+        if (fullModPath is not null)
+        {
+            var stageErr = SandboxSmokeRunnerService.StageTargetMod(
+                fullModPath,
+                isZip,
+                modId,
+                profile.GamePath,
+                request.BuildCode,
+                stagedModsDir,
+                buildOutDir);
+            if (stageErr is not null)
+            {
+                SandboxSmokeRunnerService.CleanupRunArtifacts(mode, runDir, dataPath, $"vsmoddbg_{sessionId}", request.KeepLogs);
+                return new DebugSessionActionResult(false, "start", null, stageErr);
+            }
+        }
+
+        var modSearchDirs = SandboxSmokeRunnerService.BuildModSearchPaths(
+            profile,
+            request.IncludeInstalledModpack,
+            request.ExtraModPaths,
+            stagedExtraModsDir,
+            stagedModsDir);
+        modSearchDirs.Add(bridgeDir);
+
+        var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
+        var maxLifetimeSec = Math.Clamp(request.MaxLifetimeSeconds, 30, 1800);
+        var timeoutSec = Math.Clamp(request.TimeoutSeconds, 15, 600);
+        var clientWorldName = $"vsmoddbg_{sessionId}";
+        int? serverPort = mode is "server" or "multiplayer" ? SandboxSmokeRunnerService.AllocateEphemeralLoopbackPort() : null;
+        int? clientPort = mode is "client" or "multiplayer" ? SandboxSmokeRunnerService.AllocateEphemeralLoopbackPort() : null;
+        int? mpGamePort = mode == "multiplayer" ? SandboxSmokeRunnerService.AllocateEphemeralLoopbackPort() : null;
+
+        int mainPid = 0;
+        int? companionPid = null;
+        try
+        {
+            if (mode == "server")
+            {
+                var exe = SandboxSmokeRunnerService.ResolveExecutablePath(profile.GamePath, "server");
+                var args = SandboxSmokeRunnerService.BuildServerArguments(
+                    serverDataPath,
+                    serverLogPath,
+                    SandboxSmokeRunnerService.AllocateEphemeralLoopbackPort(),
+                    modSearchDirs);
+                mainPid = _launcher.StartDetached(CreateProcessInfo(exe, profile.GamePath, args, "server", serverPort!.Value, null, token, maxLifetimeSec));
+            }
+            else if (mode == "client")
+            {
+                var exe = SandboxSmokeRunnerService.ResolveExecutablePath(profile.GamePath, "client");
+                var args = SandboxSmokeRunnerService.BuildProcessArguments("client", clientDataPath, clientLogPath, clientWorldName, modSearchDirs);
+                mainPid = _launcher.StartDetached(CreateProcessInfo(exe, profile.GamePath, args, "client", null, clientPort!.Value, token, maxLifetimeSec));
+            }
+            else
+            {
+                var serverExe = SandboxSmokeRunnerService.ResolveExecutablePath(profile.GamePath, "server");
+                var serverArgs = SandboxSmokeRunnerService.BuildServerArguments(serverDataPath, serverLogPath, mpGamePort!.Value, modSearchDirs);
+                mainPid = _launcher.StartDetached(CreateProcessInfo(serverExe, profile.GamePath, serverArgs, "server", serverPort!.Value, null, token, maxLifetimeSec));
+                if (!await WaitForBridgeReadyAsync(serverPort.Value, token, mainPid, serverLogPath, false, timeoutSec, cancellationToken).ConfigureAwait(false))
+                {
+                    throw new InvalidOperationException("Server debug bridge failed to become ready within timeout.");
+                }
+
+                var clientExe = SandboxSmokeRunnerService.ResolveExecutablePath(profile.GamePath, "client");
+                var clientArgs = SandboxSmokeRunnerService.BuildMultiplayerClientArguments(clientDataPath, clientLogPath, mpGamePort.Value, modSearchDirs);
+                companionPid = _launcher.StartDetached(CreateProcessInfo(clientExe, profile.GamePath, clientArgs, "client", null, clientPort!.Value, token, maxLifetimeSec));
+            }
+
+            if (mode == "server" &&
+                !await WaitForBridgeReadyAsync(serverPort!.Value, token, mainPid, serverLogPath, false, timeoutSec, cancellationToken).ConfigureAwait(false))
+            {
+                throw new InvalidOperationException("Server debug bridge failed to become ready within timeout.");
+            }
+
+            if (mode is "client" or "multiplayer")
+            {
+                var watchPid = mode == "client" ? mainPid : companionPid!.Value;
+                if (!await WaitForBridgeReadyAsync(clientPort!.Value, token, watchPid, clientLogPath, true, timeoutSec, cancellationToken).ConfigureAwait(false))
+                {
+                    throw new InvalidOperationException("Client debug bridge failed to become ready within timeout.");
+                }
+            }
+
+            var createdUtc = DateTime.UtcNow;
+            var descriptor = new DebugSessionDescriptor(
+                sessionId,
+                mainPid,
+                companionPid,
+                mode,
+                profile.VersionId,
+                modId,
+                modSide,
+                serverPort,
+                clientPort,
+                token,
+                runDir,
+                dataPath,
+                logPath,
+                mode == "multiplayer" ? clientLogPath : null,
+                mode == "client" ? clientWorldName : null,
+                createdUtc,
+                createdUtc.AddSeconds(maxLifetimeSec),
+                request.KeepLogs);
+
+            SaveDescriptor(descriptor);
+            var safeSummary = $"Started {mode} debug session '{sessionId}' on {profile.VersionId}" +
+                              (modId is not null ? $" (mod '{modId}')" : "") +
+                              $". Expires {descriptor.ExpiresAtUtc:HH:mm:ss} UTC.";
+            return new DebugSessionActionResult(true, "start", sessionId, safeSummary, SanitizeDescriptorForOutput(descriptor));
+        }
+        catch (Exception ex)
+        {
+            if (companionPid.HasValue)
+            {
+                _launcher.TryCloseAndKill(companionPid.Value, isClientWindow: true, gracefulWaitMs: 2_000);
+            }
+            if (mainPid > 0)
+            {
+                _launcher.TryCloseAndKill(mainPid, isClientWindow: mode == "client", gracefulWaitMs: 2_000);
+            }
+
+            var logReport = AnalyzeLogsSafe(logPath, modId);
+            var clientReport = mode == "multiplayer" ? AnalyzeLogsSafe(clientLogPath, modId) : null;
+            SandboxSmokeRunnerService.CleanupRunArtifacts(mode, runDir, dataPath, clientWorldName, request.KeepLogs);
+            return new DebugSessionActionResult(false, "start", sessionId, $"Debug session failed to start: {ex.Message}", null, logReport, clientReport);
+        }
+    }
+
+    public async Task<DebugSessionActionResult> GetStatusAsync(string sessionId, string side = "auto", CancellationToken cancellationToken = default)
+    {
+        var (desc, err) = LoadLiveDescriptor(sessionId);
+        if (desc is null)
+        {
+            return new DebugSessionActionResult(false, "status", sessionId, err!);
+        }
+
+        var port = ResolveTargetPort(desc, "status", side, out var resolvedSide, out var portErr);
+        if (port is null)
+        {
+            return new DebugSessionActionResult(false, "status", sessionId, portErr!);
+        }
+
+        var resp = await _httpClient.SendAsync(port.Value, desc.Token, "GET", "/health", null, TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
+        return ToActionResult("status", sessionId, resolvedSide, resp);
+    }
+
+    public Task<DebugSessionActionResult> ExecuteCommandAsync(string sessionId, string command, string side = "auto", int waitMs = 0, CancellationToken cancellationToken = default) =>
+        DispatchBridgePostAsync(sessionId, "exec", "/exec", side, new JObject { ["command"] = command, ["waitMs"] = waitMs }, cancellationToken);
+
+    public Task<DebugSessionActionResult> InspectAsync(string sessionId, string target, JObject? payload = null, string side = "auto", CancellationToken cancellationToken = default)
+    {
+        var body = payload is null ? new JObject() : (JObject)payload.DeepClone();
+        body["target"] = target;
+        var actionHint = $"inspect:{target.Trim().ToLowerInvariant()}";
+        return DispatchBridgePostAsync(sessionId, "inspect", "/inspect", side, body, cancellationToken, actionHint);
+    }
+
+    public Task<DebugSessionActionResult> ProbeTooltipAsync(string sessionId, JObject? payload = null, string side = "auto", CancellationToken cancellationToken = default) =>
+        DispatchBridgePostAsync(sessionId, "probe_tooltip", "/probe_tooltip", side, payload ?? new JObject(), cancellationToken);
+
+    public Task<DebugSessionActionResult> InteractAsync(string sessionId, string kind, JObject? payload = null, string side = "auto", CancellationToken cancellationToken = default)
+    {
+        var body = payload is null ? new JObject() : (JObject)payload.DeepClone();
+        body["kind"] = kind;
+        var actionHint = $"interact:{kind.Trim().ToLowerInvariant()}";
+        return DispatchBridgePostAsync(sessionId, "interact", "/interact", side, body, cancellationToken, actionHint);
+    }
+
+    public Task<DebugSessionActionResult> WaitTicksAsync(string sessionId, int ticks = 10, string side = "auto", CancellationToken cancellationToken = default) =>
+        DispatchBridgePostAsync(sessionId, "wait_ticks", "/wait_ticks", side, new JObject { ["ticks"] = Math.Clamp(ticks, 1, 200) }, cancellationToken);
+
+    public async Task<DebugSessionActionResult> CaptureScreenshotAsync(
+        string sessionId,
+        string? outputPath = null,
+        JObject? options = null,
+        CancellationToken cancellationToken = default)
+    {
+        var (desc, err) = LoadLiveDescriptor(sessionId);
+        if (desc is null)
+        {
+            return new DebugSessionActionResult(false, "screenshot", sessionId, err!);
+        }
+
+        if (string.Equals(desc.Mode, "server", StringComparison.OrdinalIgnoreCase) || !desc.ClientPort.HasValue)
+        {
+            return new DebugSessionActionResult(
+                false,
+                "screenshot",
+                sessionId,
+                "screenshot requires a client bridge (mode='client' or 'multiplayer').");
+        }
+
+        VsInstallProfile? profile = null;
+        try
+        {
+            profile = _registry.ResolveInstall(desc.TargetVersion);
+        }
+        catch
+        {
+            // Fall back to OS-level protected-path checks when install profile is no longer registered.
+        }
+
+        string targetPath;
+        try
+        {
+            targetPath = ResolveAndValidateScreenshotPath(sessionId, outputPath, profile);
+        }
+        catch (Exception ex)
+        {
+            return new DebugSessionActionResult(false, "screenshot", sessionId, ex.Message);
+        }
+
+        var body = options is null ? new JObject() : (JObject)options.DeepClone();
+        body["outputPath"] = targetPath;
+
+        var resp = await _httpClient.SendAsync(desc.ClientPort.Value, desc.Token, "POST", "/screenshot", body, TimeSpan.FromSeconds(20), cancellationToken).ConfigureAwait(false);
+        return ToActionResult("screenshot", sessionId, "client", resp);
+    }
+
+    internal static string ResolveAndValidateScreenshotPath(string sessionId, string? outputPath, VsInstallProfile? profile)
+    {
+        var target = string.IsNullOrWhiteSpace(outputPath)
+            ? Path.Combine(
+                Directory.GetCurrentDirectory(),
+                "temp",
+                "vs-screenshots",
+                $"{ToolkitPaths.SanitizeVersionId(sessionId)}_{DateTime.UtcNow:yyyyMMdd_HHmmss}.png")
+            : Path.GetFullPath(outputPath.Trim());
+
+        if (!target.EndsWith(".png", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException($"Screenshot outputPath '{target}' must end with '.png'.");
+        }
+
+        var targetDir = Path.GetDirectoryName(target) ?? target;
+        var normDir = NormalizeDir(targetDir);
+        var driveRoot = Path.GetPathRoot(normDir);
+        if (string.Equals(normDir, driveRoot, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException($"Refusing to write screenshot directly to drive root '{target}'.");
+        }
+
+        var exactForbiddenParents = new[]
+        {
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)
+        };
+        foreach (var f in exactForbiddenParents)
+        {
+            if (!string.IsNullOrWhiteSpace(f) && string.Equals(normDir, NormalizeDir(f), StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException($"Refusing to write screenshot directly into protected directory '{f}'.");
+            }
+        }
+
+        var forbiddenRoots = new List<string?>
+        {
+            profile?.GamePath,
+            profile?.GamePath is { Length: > 0 } gp ? Path.Combine(gp, "Data") : null,
+            profile?.DefaultDataPath,
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData) is { Length: > 0 } appData
+                ? Path.Combine(appData, "VintagestoryData")
+                : null
+        };
+        foreach (var root in forbiddenRoots)
+        {
+            if (!string.IsNullOrWhiteSpace(root) && normDir.StartsWith(NormalizeDir(root), StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException($"Refusing to write screenshot '{target}' inside protected Vintage Story directory '{root}'.");
+            }
+        }
+
+        return target;
+    }
+
+    private static string NormalizeDir(string path) =>
+        Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+
+    public DebugSessionActionResult GetLogs(string sessionId)
+    {
+        var (desc, err) = LoadLiveDescriptor(sessionId);
+        if (desc is null)
+        {
+            return new DebugSessionActionResult(false, "logs", sessionId, err!);
+        }
+
+        var logReport = AnalyzeLogsSafe(desc.LogPath, desc.ModId);
+        var clientReport = desc.ClientLogPath is not null ? AnalyzeLogsSafe(desc.ClientLogPath, desc.ModId) : null;
+        return new DebugSessionActionResult(true, "logs", sessionId, $"Collected live logs for session '{sessionId}'.", null, logReport, clientReport);
+    }
+
+    public async Task<DebugSessionActionResult> StopSessionAsync(string sessionId, CancellationToken cancellationToken = default)
+    {
+        var desc = LoadDescriptorRaw(sessionId);
+        if (desc is null)
+        {
+            return new DebugSessionActionResult(false, "stop", sessionId, $"Debug session '{sessionId}' not found.");
+        }
+
+        if (desc.ServerPort.HasValue && _launcher.IsProcessAlive(desc.Pid))
+        {
+            try
+            {
+                await _httpClient.SendAsync(desc.ServerPort.Value, desc.Token, "POST", "/shutdown", new JObject(), TimeSpan.FromSeconds(5), cancellationToken).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Fall through to process termination.
+            }
+        }
+
+        if (desc.CompanionPid.HasValue)
+        {
+            _launcher.TryCloseAndKill(desc.CompanionPid.Value, isClientWindow: true, gracefulWaitMs: 5_000);
+        }
+
+        if (desc.Pid > 0)
+        {
+            _launcher.TryCloseAndKill(desc.Pid, isClientWindow: desc.Mode == "client", gracefulWaitMs: 5_000);
+        }
+
+        var logReport = AnalyzeLogsSafe(desc.LogPath, desc.ModId);
+        var clientReport = desc.ClientLogPath is not null ? AnalyzeLogsSafe(desc.ClientLogPath, desc.ModId) : null;
+
+        SandboxSmokeRunnerService.CleanupRunArtifacts(desc.Mode, desc.RunDir, desc.DataPath, desc.ClientWorldName ?? "", desc.KeepLogs);
+        DeleteDescriptor(sessionId);
+        _hygiene.PruneIfNeeded();
+
+        return new DebugSessionActionResult(true, "stop", sessionId, $"Stopped debug session '{sessionId}' and cleaned up artifacts.", null, logReport, clientReport);
+    }
+
+    internal static int? ResolveTargetPort(DebugSessionDescriptor desc, string actionHint, string side, out string resolvedSide, out string? error)
+    {
+        var reqSide = (side ?? "auto").Trim().ToLowerInvariant();
+        if (reqSide is not ("auto" or "server" or "client"))
+        {
+            resolvedSide = "";
+            error = $"Invalid side '{side}'. Use 'auto', 'server', or 'client'.";
+            return null;
+        }
+
+        if (reqSide == "server")
+        {
+            resolvedSide = "server";
+            error = desc.ServerPort.HasValue ? null : $"Session '{desc.SessionId}' has no server bridge.";
+            return desc.ServerPort;
+        }
+
+        if (reqSide == "client")
+        {
+            resolvedSide = "client";
+            error = desc.ClientPort.HasValue ? null : $"Session '{desc.SessionId}' has no client bridge.";
+            return desc.ClientPort;
+        }
+
+        // Auto routing: single-side sessions always use their only port; multiplayer picks side by action.
+        if (desc.ClientPort.HasValue && !desc.ServerPort.HasValue)
+        {
+            resolvedSide = "client";
+            error = null;
+            return desc.ClientPort;
+        }
+
+        if (desc.ServerPort.HasValue && !desc.ClientPort.HasValue)
+        {
+            resolvedSide = "server";
+            error = null;
+            return desc.ServerPort;
+        }
+
+        bool preferClient = actionHint is "probe_tooltip" or "inspect:player" or "inspect:inventory"
+            or "interact:held_interact" or "interact:list_guis" or "interact:close_guis"
+            or "interact:confirm_character" or "interact:open_gui" or "interact:trigger_hotkey";
+        resolvedSide = preferClient ? "client" : "server";
+        error = null;
+        return preferClient ? desc.ClientPort : desc.ServerPort;
+    }
+
+    private async Task<DebugSessionActionResult> DispatchBridgePostAsync(
+        string sessionId,
+        string action,
+        string route,
+        string side,
+        JObject body,
+        CancellationToken cancellationToken,
+        string? actionHint = null)
+    {
+        var (desc, err) = LoadLiveDescriptor(sessionId);
+        if (desc is null)
+        {
+            return new DebugSessionActionResult(false, action, sessionId, err!);
+        }
+
+        var port = ResolveTargetPort(desc, actionHint ?? action, side, out var resolvedSide, out var portErr);
+        if (port is null)
+        {
+            return new DebugSessionActionResult(false, action, sessionId, portErr!);
+        }
+
+        var resp = await _httpClient.SendAsync(port.Value, desc.Token, "POST", route, body, TimeSpan.FromSeconds(20), cancellationToken).ConfigureAwait(false);
+        return ToActionResult(action, sessionId, resolvedSide, resp);
+    }
+
+    private static DebugSessionActionResult ToActionResult(string action, string sessionId, string side, DebugBridgeResponse resp)
+    {
+        if (resp.Ok)
+        {
+            return new DebugSessionActionResult(true, action, sessionId, $"{action} succeeded on {resp.Side ?? side}.", resp.Data);
+        }
+
+        var detail = string.IsNullOrWhiteSpace(resp.ExceptionType)
+            ? resp.Error ?? "Unknown bridge error."
+            : $"{resp.ExceptionType}: {resp.Error}";
+        JObject? errData = null;
+        if (!string.IsNullOrWhiteSpace(resp.StackTrace))
+        {
+            errData = new JObject
+            {
+                ["exceptionType"] = resp.ExceptionType,
+                ["error"] = resp.Error,
+                ["stackTrace"] = resp.StackTrace
+            };
+        }
+        return new DebugSessionActionResult(false, action, sessionId, detail, errData);
+    }
+
+    private async Task<bool> WaitForBridgeReadyAsync(
+        int port,
+        string token,
+        int pid,
+        string logDir,
+        bool checkClientAuth,
+        int timeoutSeconds,
+        CancellationToken cancellationToken)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(timeoutSeconds);
+        var previousForeground = checkClientAuth ? WindowsClientSilencer.CaptureForegroundWindow() : IntPtr.Zero;
+        while (DateTime.UtcNow < deadline && !cancellationToken.IsCancellationRequested)
+        {
+            if (!_launcher.IsProcessAlive(pid))
+            {
+                throw new InvalidOperationException($"Vintage Story process (PID {pid}) exited before debug bridge became ready.");
+            }
+
+            if (checkClientAuth)
+            {
+                WindowsClientSilencer.SuppressWindowAndAudio(pid, previousForeground);
+                if (LogDirContainsClientAuthRequired(logDir))
+                {
+                    throw new InvalidOperationException("Client sandbox session expired or requires sign-in.");
+                }
+            }
+
+            var resp = await _httpClient.SendAsync(port, token, "GET", "/health", null, TimeSpan.FromSeconds(2), cancellationToken).ConfigureAwait(false);
+            if (resp.Ok && resp.Data?.Value<bool>("ready") == true)
+            {
+                if (checkClientAuth)
+                {
+                    WindowsClientSilencer.SuppressWindowAndAudio(pid, previousForeground);
+                }
+                return true;
+            }
+
+            await Task.Delay(150, cancellationToken).ConfigureAwait(false);
+        }
+
+        return false;
+    }
+
+    private static bool LogDirContainsClientAuthRequired(string logDir)
+    {
+        var mainLog = Path.Combine(logDir, "client-main.log");
+        if (!File.Exists(mainLog))
+        {
+            return false;
+        }
+
+        try
+        {
+            using var fs = new FileStream(mainLog, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var sr = new StreamReader(fs);
+            return SandboxSmokeRunnerService.ContainsClientAuthRequired(sr.ReadToEnd());
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private string? EnsureBridgeModBuilt(VsInstallProfile profile, out string? error)
+    {
+        error = null;
+        var tfm = string.IsNullOrWhiteSpace(profile.Tfm) ? "net8.0" : profile.Tfm.Trim();
+        var cacheKey = $"{ToolkitPaths.SanitizeVersionId(profile.VersionId)}_{ToolkitPaths.SanitizeVersionId(tfm)}_{DebugBridgeModTemplate.ComputeTemplateHash()}";
+        var cacheRoot = Path.Combine(_paths.SandboxDebugBridgeCacheDirectory, cacheKey);
+        var modOutDir = Path.Combine(cacheRoot, "mods", DebugBridgeModTemplate.ModId);
+        var dllPath = Path.Combine(modOutDir, $"{DebugBridgeModTemplate.AssemblyName}.dll");
+        var modInfoPath = Path.Combine(modOutDir, "modinfo.json");
+
+        if (File.Exists(dllPath) && File.Exists(modInfoPath))
+        {
+            return Path.Combine(cacheRoot, "mods");
+        }
+
+        var srcDir = Path.Combine(cacheRoot, "src");
+        Directory.CreateDirectory(srcDir);
+        Directory.CreateDirectory(modOutDir);
+
+        var csprojPath = Path.Combine(srcDir, $"{DebugBridgeModTemplate.AssemblyName}.csproj");
+        File.WriteAllText(csprojPath, DebugBridgeModTemplate.BuildCsproj(profile));
+        File.WriteAllText(Path.Combine(srcDir, "DebugBridgeModSystem.cs"), DebugBridgeModTemplate.BuildSourceCode());
+        File.WriteAllText(modInfoPath, DebugBridgeModTemplate.BuildModInfoJson());
+
+        var buildErr = SandboxSmokeRunnerService.BuildCsprojToDirectory(csprojPath, profile.GamePath, modOutDir);
+        if (buildErr is not null)
+        {
+            error = buildErr;
+            return null;
+        }
+
+        return Path.Combine(cacheRoot, "mods");
+    }
+
+    private static ProcessStartInfo CreateProcessInfo(
+        string exe,
+        string gamePath,
+        List<string> args,
+        string side,
+        int? serverPort,
+        int? clientPort,
+        string token,
+        int maxLifetimeSec)
+    {
+        var psi = new ProcessStartInfo(exe)
+        {
+            WorkingDirectory = gamePath,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+        foreach (var arg in args)
+        {
+            psi.ArgumentList.Add(arg);
+        }
+
+        psi.Environment["VSMOD_BRIDGE_SIDE"] = side;
+        psi.Environment["VSMOD_BRIDGE_TOKEN"] = token;
+        psi.Environment["VSMOD_BRIDGE_MAX_LIFETIME_SEC"] = maxLifetimeSec.ToString();
+        if (serverPort.HasValue)
+        {
+            psi.Environment["VSMOD_BRIDGE_PORT"] = serverPort.Value.ToString();
+            psi.Environment["VSMOD_BRIDGE_SERVER_PORT"] = serverPort.Value.ToString();
+        }
+        if (clientPort.HasValue)
+        {
+            psi.Environment["VSMOD_BRIDGE_PORT"] = clientPort.Value.ToString();
+            psi.Environment["VSMOD_BRIDGE_CLIENT_PORT"] = clientPort.Value.ToString();
+        }
+
+        return psi;
+    }
+
+    private (DebugSessionDescriptor? Descriptor, string? Error) LoadLiveDescriptor(string sessionId)
+    {
+        if (string.IsNullOrWhiteSpace(sessionId))
+        {
+            return (null, "Missing required 'sessionId'.");
+        }
+
+        var desc = LoadDescriptorRaw(sessionId);
+        if (desc is null)
+        {
+            return (null, $"Debug session '{sessionId}' not found.");
+        }
+
+        bool mainAlive = _launcher.IsProcessAlive(desc.Pid);
+        bool companionAlive = desc.CompanionPid.HasValue && _launcher.IsProcessAlive(desc.CompanionPid.Value);
+        if (!mainAlive && !companionAlive)
+        {
+            DeleteDescriptor(sessionId);
+            SandboxSmokeRunnerService.CleanupRunArtifacts(desc.Mode, desc.RunDir, desc.DataPath, desc.ClientWorldName ?? "", desc.KeepLogs);
+            return (null, $"Debug session '{sessionId}' is no longer running (stale descriptor cleaned up).");
+        }
+
+        return (desc, null);
+    }
+
+    private string GetDescriptorPath(string sessionId) =>
+        Path.Combine(_paths.SandboxDebugSessionsDirectory, $"{ToolkitPaths.SanitizeVersionId(sessionId)}.json");
+
+    private void SaveDescriptor(DebugSessionDescriptor descriptor)
+    {
+        Directory.CreateDirectory(_paths.SandboxDebugSessionsDirectory);
+        var path = GetDescriptorPath(descriptor.SessionId);
+        var tmp = path + ".tmp";
+        File.WriteAllText(tmp, JsonConvert.SerializeObject(descriptor, Formatting.Indented));
+        File.Move(tmp, path, overwrite: true);
+    }
+
+    private DebugSessionDescriptor? LoadDescriptorRaw(string sessionId)
+    {
+        var path = GetDescriptorPath(sessionId);
+        if (!File.Exists(path))
+        {
+            return null;
+        }
+
+        try
+        {
+            return JsonConvert.DeserializeObject<DebugSessionDescriptor>(File.ReadAllText(path));
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private void DeleteDescriptor(string sessionId)
+    {
+        var path = GetDescriptorPath(sessionId);
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch
+        {
+            // Best-effort cleanup.
+        }
+    }
+
+    private LogAnalysisReport? AnalyzeLogsSafe(string logDir, string? modId) =>
+        Directory.Exists(logDir) && Directory.EnumerateFiles(logDir, "*.log", SearchOption.TopDirectoryOnly).Any()
+            ? _logAnalyzer.AnalyzeLogs(logDir, targetModId: modId, includeWarnings: true)
+            : null;
+
+    private static JObject SanitizeDescriptorForOutput(DebugSessionDescriptor d) => new()
+    {
+        ["sessionId"] = d.SessionId,
+        ["mode"] = d.Mode,
+        ["targetVersion"] = d.TargetVersion,
+        ["modId"] = d.ModId,
+        ["modSide"] = d.ModSide,
+        ["pid"] = d.Pid,
+        ["companionPid"] = d.CompanionPid,
+        ["serverPort"] = d.ServerPort,
+        ["clientPort"] = d.ClientPort,
+        ["createdUtc"] = d.CreatedUtc.ToString("O"),
+        ["expiresAtUtc"] = d.ExpiresAtUtc.ToString("O")
+    };
+}

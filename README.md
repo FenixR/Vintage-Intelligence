@@ -1,4 +1,4 @@
-# VSModToolkit -- Vintage Story Modding Toolkit (`1.22.7` & `1.23.0`)
+# VSModToolkit -- Vintage Story Modding Toolkit (`1.21.x`, `1.22.7` & `1.23.0`)
 
 `VSModToolkit` is a portable `.NET 10` stdio MCP server, reflection-parity CLI (`vsmod`), embedded Tier 1-6 mod scaffolder, and 4-skill cross-harness agent plugin for creating, maintaining, debugging, and porting **Vintage Story** mods across `1.21.x`, `1.22.7` (stable), and `1.23.0` (preview).
 
@@ -13,13 +13,14 @@ It replaces fragile guesswork and blind log-grepping with engine-accurate inspec
 3. [Prerequisites & Quickstart](#prerequisites--quickstart)
 4. [Scripts Reference (`scripts/`)](#scripts-reference-scripts)
 5. [Cross-Harness Plugin, MCP & CLI Integration](#cross-harness-plugin-mcp--cli-integration)
-6. [Complete 13-Tool Reference](#complete-13-tool-reference)
+6. [Complete 15-Tool Reference](#complete-15-tool-reference)
    - [A. Multi-Version Install Registry](#a-multi-version-install-registry)
    - [B. Relaxed-JSON Assets & C# API Inspection](#b-relaxed-json-assets--c-api-inspection)
    - [C. Scaffolding, Static/1.23 CIL Validation & JsonPatch Simulation](#c-scaffolding-static123-cil-validation--jsonpatch-simulation)
    - [D. Isolated Sandbox Smoke Runner & Multi-Mod Log Attribution](#d-isolated-sandbox-smoke-runner--multi-mod-log-attribution)
    - [E. Cross-Version Diffing & `1.22.7 <-> 1.23.0` Porting Auditor](#e-cross-version-diffing--1227---1230-porting-auditor)
    - [F. Post-Load Merged Asset & Registry Exporter](#f-post-load-merged-asset--registry-exporter)
+   - [G. Release Packaging](#g-release-packaging)
 7. [End-to-End Workflows](#end-to-end-workflows)
 8. [4 TDD-Verified Agent Skills (`skills/`)](#4-tdd-verified-agent-skills-skills)
 9. [License & Non-Commercial Release Notice](#license--non-commercial-release-notice)
@@ -48,10 +49,10 @@ The repository (`VSModToolkit.slnx`) is organized into 4 `.NET 10.0` projects pl
 
 | Path | Role |
 | :--- | :--- |
-| `src/VSModToolkit.Core/` | Domain services: multi-version registry, 500 MB storage hygiene pruner, SQLite FTS5 asset & API indexers, `Newtonsoft.Json` relaxed JSON parser, `ICSharpCode.Decompiler`, embedded Tier 1-6 scaffolder, static & 1.23 CIL validator, clean `.zip` mod packager, `Tavis.JsonPatch` load-order simulator, post-load merged asset & runtime registry exporter (`diff` included), isolated sandbox smoke runner, 6-source log analyzer, `PEReader` version diff & porting auditor, and all 14 `[McpServerTool]` definitions. |
+| `src/VSModToolkit.Core/` | Domain services: multi-version registry, 500 MB storage hygiene pruner, SQLite FTS5 asset & API indexers, `Newtonsoft.Json` relaxed JSON parser, `ICSharpCode.Decompiler`, embedded Tier 1-6 scaffolder, static & 1.23 CIL validator, clean `.zip` mod packager, `Tavis.JsonPatch` load-order simulator, post-load merged asset & runtime registry exporter (`diff` included), isolated sandbox smoke runner, 6-source log analyzer, `PEReader` version diff & porting auditor, and all 15 `[McpServerTool]` definitions. |
 | `src/VSModToolkit.MCP/` | Stdio MCP server (`ModelContextProtocol`). All logs route strictly to `stderr` so `stdout` remains pure JSON-RPC. |
 | `src/VSModToolkit.CLI/` | Reflection-driven CLI (`vsmod`) that automatically mirrors every `[McpServerTool]` in `Core` with exact `camelCase` parameter binding and non-zero exit codes on `"ERROR:"` responses. |
-| `tests/VSModToolkit.Tests/` | `135` `xUnit` + `FsCheck.Xunit` unit, property, packaging, storage hygiene, export, and optional live-install integration tests. |
+| `tests/VSModToolkit.Tests/` | `175` `xUnit` + `FsCheck.Xunit` unit, property, packaging, storage hygiene, export, debug bridge, and optional live-install integration tests. |
 | `templates/` | Embedded `theme`, `content`, and `code` (`.NET 10`, `<Private>false</Private>`) mod scaffolds. |
 | `skills/` | 4 TDD-verified cross-harness `SKILL.md` agent skills (`modding-vintage-story`, `authoring-vs-json-assets`, `building-vs-code-mods`, `porting-and-debugging-vs-mods`). |
 | `plugin.json`, `.claude-plugin/plugin.json`, `mcp_config.json`, `.mcp.json.example`, `assets/logo.svg` | Cross-harness plugin and MCP packaging manifests. |
@@ -69,11 +70,13 @@ Zero game binaries, vanilla assets, or credentials are stored in this repository
   sandbox\
     runs\                     # Per-run isolated headless server data/logs (auto-cleaned)
     dumper-cache\             # Cached compiled runtime dumper mods per VS version/TFM (rebuildable)
+    debug-sessions\           # Active loopback debug bridge session descriptors (auto-cleaned on stop)
+    debug-bridge-cache\       # Cached compiled VSModToolkitBridge mods per VS version/TFM (rebuildable)
     client-data\              # Persistent isolated client sandbox for GUI smoke runs
       clientsettings.json     # LOCAL ONLY -- contains VS session credentials; NEVER share or commit
 ```
 
-`StorageHygieneService` enforces a **500 MB max cap** across `cache/` and `sandbox/` (evicting oldest `sandbox/runs/*` -> `sandbox/dumper-cache/*` -> unused `cache/*.db`, while protecting `installs.json` and `clientsettings.json`). Post-load merged asset dumps live outside this cap (default `<cwd>/merged-assets/<worldKey>/`) and are wiped/rewritten per run.
+`StorageHygieneService` enforces a **500 MB max cap** across `cache/` and `sandbox/` (evicting oldest `sandbox/runs/*` -> `sandbox/dumper-cache/*` -> `sandbox/debug-bridge-cache/*` -> unused `cache/*.db`, while protecting `installs.json`, active debug sessions, and `clientsettings.json`). Post-load merged asset dumps live outside this cap (default `<cwd>/merged-assets/<worldKey>/`) and are wiped/rewritten per run.
 
 ---
 
@@ -86,7 +89,7 @@ Zero game binaries, vanilla assets, or credentials are stored in this repository
 # 1. Verify .NET 10 SDK, build Release, publish MCP/CLI + standalone plugin bundle, and register installs
 .\scripts\setup.ps1 -GamePaths "C:\Games\Vintagestory1.22", "C:\Games\VintagestoryPre1.23"
 
-# 2. List all 14 tools via the reflection-parity CLI
+# 2. List all 15 tools via the reflection-parity CLI
 dotnet .\publish\cli\vsmod.dll list-tools
 
 # 3. Inspect registered installs (or set a default alias)
@@ -94,7 +97,7 @@ dotnet .\publish\cli\vsmod.dll vs_register_install --gamePath "C:\Games\Vintages
 dotnet .\publish\cli\vsmod.dll vs_register_install --gamePath "C:\Games\Vintagestory1.22" --alias stable122 --setAsDefault false
 dotnet .\publish\cli\vsmod.dll vs_list_installs
 
-# 4. Run offline unit & packaging tests (135 tests)
+# 4. Run offline unit & packaging tests (175 tests)
 .\scripts\test.ps1
 
 # 5. Optional: run tests including live game integration tests against a local install
@@ -128,9 +131,9 @@ Run `.\scripts\publish.ps1` first to generate `publish/mcp/`, `publish/cli/`, an
 
 ---
 
-## Complete 14-Tool Reference
+## Complete 15-Tool Reference
 
-All 14 tools share identical `camelCase` parameter names across MCP and `vsmod` CLI.
+All 15 tools share identical `camelCase` parameter names across MCP and `vsmod` CLI.
 
 ### A. Multi-Version Install Registry
 
@@ -199,7 +202,7 @@ dotnet .\publish\cli\vsmod.dll vs_decompile_type --fullTypeName "Vintagestory.Se
 #### `vs_scaffold_mod`
 Scaffolds Tier 1-6 mod projects from embedded `theme`, `content`, or `code` (`.NET 10`) templates. Enforces exact `ModInfo.IsValidModID` (`^[a-z][a-z0-9]*$`), `<Private>false</Private>` on all VS/Harmony DLL references, `$(VintageStoryPath)` / `$(VINTAGE_STORY)` build portability, side-isolated `Server`/`Client`/`Universal` `ModSystem` skeletons, optional `0Harmony` `Dispose()` unpatching, and single-pass placeholder rendering.
 
-- **Parameters:** `outputDirectory` (required), `modId` (required), `modName?`, `templateType?` (`theme|content|code`, default `content`), `side?` (`Universal|Client|Server`, default `Universal`), `modVersion?` (`1.0.0`), `author?`, `description?`, `includeHarmony?` (`false`), `overwrite?` (`false`).
+- **Parameters:** `outputDirectory` (required), `modId` (required), `modName?`, `templateType?` (`theme|content|code`, default `content`), `side?` (`Universal|Client|Server`, default `Universal`), `modVersion?` (`1.0.0`), `author?`, `description?`, `includeHarmony?` (`false`), `includeNetworking?` (`false`), `overwrite?` (`false`).
 
 ```powershell
 dotnet .\publish\cli\vsmod.dll vs_scaffold_mod --outputDirectory "C:\Mods\MyMod" --modId mymod --modName "My Mod" --templateType code --side Universal --includeHarmony true
@@ -243,16 +246,36 @@ Launches a real Vintage Story server (`VintagestoryServer.exe`) or client (`Vint
 - Sends `/stop` on stdin for clean headless server shutdown, or opens an isolated creative superflat test world (`--openWorld`) for `mode: "client"` and deletes the throwaway save afterwards.
 - Runs `vs_analyze_logs` automatically on all captured logs and reports `PASS` / `FAIL`.
 
-> **One-time GUI client login (`mode: "client"` only):** `Vintagestory.exe` requires a cached Vintage Story account session inside `%LOCALAPPDATA%\VSModToolkit\sandbox\client-data`. If unauthenticated or expired, `vs_run_smoke_test` returns `ClientAuthRequired` immediately with the exact `--dataPath` command to sign in once. Credentials stay strictly local and gitignored.
+> **One-time GUI client login (`mode: "client"` / `"multiplayer"`):** `Vintagestory.exe` requires a cached Vintage Story account session inside `%LOCALAPPDATA%\VSModToolkit\sandbox\client-data` (`BR-07` strict isolation; never touches your live `VintagestoryData`). Before spawning `Vintagestory.exe`, `vs_run_smoke_test` checks only whether `clientsettings.json` *exists* (never reads, prints, or copies its contents) and fails fast with `ClientAuthRequired` without flashing a window if missing.
+>
+> **Shared dev `--dataPath` workflow across VS installs:** Because Vintage Story rotates a single active session token per account, signing in separately across multiple game installs/sandboxes triggers repeated re-logins. Reuse `%LOCALAPPDATA%\VSModToolkit\sandbox\client-data` as your single dev `--dataPath` when testing manually across `1.21.x`, `1.22.7`, and `1.23.0-pre` (`& "<vs-install>\Vintagestory.exe" --dataPath "$env:LOCALAPPDATA\VSModToolkit\sandbox\client-data" --addModPath "<mod-dir>"`). Credentials stay strictly local and gitignored.
 
-- **Parameters:** `modPath` (required), `version?`, `mode?` (`server|client`, default `server`), `includeInstalledModpack?`, `extraModPathsCsv?`, `timeoutSeconds?` (`120`), `buildCode?` (`true`), `keepLogs?` (`true`), `failOnBackgroundErrors?` (`false`).
+- **Parameters:** `modPath` (required), `version?`, `mode?` (`server|client|multiplayer`, default `server`), `includeInstalledModpack?`, `extraModPathsCsv?`, `timeoutSeconds?` (`120`), `buildCode?` (`true`), `keepLogs?` (`true`), `failOnBackgroundErrors?` (`false`), `serverCommands?` (`;`- or newline-separated slash commands for headless `ServerConsole` stdin), `commandWaitSeconds?` (`0-30`, default `2`), `keepOpen?` (`false`, keeps sandbox open after readiness until closed or `timeoutSeconds` up to `600s`).
 
 ```powershell
 # Headless server smoke test (Universal or Server mod)
 dotnet .\publish\cli\vsmod.dll vs_run_smoke_test --modPath "C:\Mods\MyMod" --version stable122 --mode server --timeoutSeconds 90
 
+# Headless server smoke test with ServerConsole commands and bounded keepOpen
+dotnet .\publish\cli\vsmod.dll vs_run_smoke_test --modPath "C:\Mods\MyMod" --version pre123 --mode server --serverCommands "/time set day; /weather setpattern rain" --commandWaitSeconds 3 --keepOpen true --timeoutSeconds 120
+
 # GUI client smoke test (Client-only mod)
 dotnet .\publish\cli\vsmod.dll vs_run_smoke_test --modPath "C:\Mods\MyClientMod" --version pre123 --mode client --timeoutSeconds 120 --keepLogs false
+```
+
+#### `vs_debug_session`
+Launches a persistent isolated sandbox session (`server` default, `client`, or `multiplayer`) with an on-demand TFM-matched companion mod (`VSModToolkitBridge`) bound strictly to `127.0.0.1:<ephemeral-port>` with a CSPRNG bearer token (`BR-07` + `BR-08` enforced; `client`/`multiplayer` reuse the existence-only `clientsettings.json` pre-check). Session descriptors persist in `sandbox/debug-sessions/` so both MCP and short-lived `vsmod` CLI invocations share active sessions.
+
+- **Parameters:** `action` (`start|status|exec|inspect|probe_tooltip|interact|wait_ticks|screenshot|logs|stop`), `sessionId?`, `modPath?`, `version?`, `mode?` (`server`), `side?` (`auto|server|client`), `command?`, `target?`, `payloadJson?`, `includeInstalledModpack?`, `extraModPathsCsv?`, `buildCode?` (`true`), `keepLogs?` (`false`), `timeoutSeconds?` (`120`), `maxLifetimeSeconds?` (`600`).
+
+`action: "screenshot"` (client/multiplayer only; refused on headless `server`) captures a one-shot framebuffer PNG via `EnumRenderStage.AfterFinalComposition` with cross-version `GrabScreenshot` reflection (`1.22.7+` `IRenderAPI`, `1.21.x` `ScreenManager.Platform`), saves to `<cwd>/temp/vs-screenshots/` by default (or validated custom `.png` path), and returns path, dimensions, and byte size (never base64-inlined).
+
+```powershell
+dotnet .\publish\cli\vsmod.dll vs_debug_session --action start --version pre123 --mode server
+dotnet .\publish\cli\vsmod.dll vs_debug_session --action inspect --sessionId dbg_xxx --target world
+dotnet .\publish\cli\vsmod.dll vs_debug_session --action probe_tooltip --sessionId dbg_xxx --payloadJson '{"itemCode":"game:pickaxe-copper","withDebugInfo":true}'
+dotnet .\publish\cli\vsmod.dll vs_debug_session --action screenshot --sessionId dbg_xxx
+dotnet .\publish\cli\vsmod.dll vs_debug_session --action stop --sessionId dbg_xxx
 ```
 
 #### `vs_analyze_logs`
@@ -295,9 +318,10 @@ dotnet .\publish\cli\vsmod.dll vs_diff_versions --scope rules
 Dumps post-load merged assets to `<cwd>/merged-assets/<worldKey>/` (or custom `outputDir`), wiped and rewritten per world and excluded from the 500 MB `cache/`+`sandbox/` cap:
 - **`mode: "server"` / `"client"` (default `"server"`):** Compiles and runs a zero-game-file runtime dumper mod targeting the install's TFM (`net8.0` for `1.21.x`, `net10.0` for `1.22.7`/`1.23.0`) at `ExecuteOrder() = double.MaxValue`. Captures C# `AssetsLoaded`, `AssetsFinalize`, and `StartServerSide` mutations into `assets/` plus `registry/{blocks,items,entities,grid-recipes}.json` and `_manifest.json`.
 - **`mode: "static"`:** Fast offline JSON-patch-only export reusing `vs_simulate_patches`.
+- **`mode: "diff"`:** Compares `outputDir` vs `compareDir` to surface server-vs-client or version-to-version asset/registry drift.
 - **Safety guard:** Refuses drive roots, game install paths, `%APPDATA%`/`%LOCALAPPDATA%`, and non-empty directories without `_manifest.json`.
 
-- **Parameters:** `modPath?`, `version?`, `mode?` (`server|client|static`, default `server`), `worldKey?` (default `"default"`), `outputDir?`, `includeUntouchedVanilla?` (`false`), `includeInstalledModpack?` (`false`), `extraModPathsCsv?`, `enabledModIdsCsv?`, `worldConfigJson?`, `timeoutSeconds?` (`180`).
+- **Parameters:** `modPath?`, `version?`, `mode?` (`server|client|static|diff`, default `server`), `worldKey?` (default `"default"`), `outputDir?`, `compareDir?`, `includeUntouchedVanilla?` (`false`), `includeInstalledModpack?` (`false`), `extraModPathsCsv?`, `enabledModIdsCsv?`, `worldConfigJson?`, `timeoutSeconds?` (`180`).
 
 ```powershell
 # Runtime server export capturing C# AssetsLoaded/AssetsFinalize/StartServerSide (1.21.6 / 1.22.7 / 1.23.0)
@@ -305,6 +329,19 @@ dotnet .\publish\cli\vsmod.dll vs_export_merged_assets --version v121 --worldKey
 
 # Fast offline JSON-patch-only export
 dotnet .\publish\cli\vsmod.dll vs_export_merged_assets --modPath "C:\Mods\MyMod" --version pre123 --mode static --worldKey myworld
+```
+
+---
+
+### G. Release Packaging
+
+#### `vs_package_mod`
+Builds an atomic release archive `<modId>-<version>.zip` with optional validate-first and Release `.csproj` compilation, dev-file and game-DLL exclusion, root `modinfo.json` verification, and SHA-256 summary.
+
+- **Parameters:** `modPath` (required), `outputDir?`, `version?`, `validateFirst?` (`true`), `buildRelease?` (`true`), `includeSource?` (`false`).
+
+```powershell
+dotnet .\publish\cli\vsmod.dll vs_package_mod --modPath "C:\Mods\MyMod" --version pre123 --outputDir "C:\Releases"
 ```
 
 ---
@@ -347,7 +384,7 @@ Every skill under `skills/` was authored and pressure-tested via `superpowers:wr
 | `modding-vintage-story` | Entry router: 6-tier decision ladder, anti-guessing discipline, routes to specialist skills. | `< 200` words |
 | `authoring-vs-json-assets` | Tiers 1-3: `ModID`, relaxed JSON (`BR-02`), `*byType` ordering (`BR-06`), `variantgroups`, VS `JsonPatch` (`fromPath`, `dependsOn`, `condition`, `compatibility/`), 1.23 `Wearable` + `ArmorBitStats`, `multiply` (`requiresNearbyEntityCodes`, `spawnEntityCodes`, `spawnEntityCode`), `$type` assets, and `vs_validate_mod` + `vs_simulate_patches` gate. | `< 500` words |
 | `building-vs-code-mods` | Tiers 4-6: `.NET 10` `.csproj` + `<Private>false</Private>`, `ModSystem` lifecycle, `AssetsLoaded` tag registration before post-recipe lock, 1.23 strict server side-isolation (`BR-05`), `BinarySpanReader` (`CS0619`), `0Harmony` `UnpatchAll` in `Dispose()`. | `< 500` words |
-| `porting-and-debugging-vs-mods` | 5-step pipeline: `vs_diff_versions` (`BR-09`), all 8 `PORT-123-*` rules (including `[MethodImpl(MethodImplOptions.NoInlining)]`), modpack `vs_simulate_patches`, isolated `vs_run_smoke_test` (`BR-07`/`BR-08`), and 6-source `vs_analyze_logs`. | `< 500` words |
+| `porting-and-debugging-vs-mods` | 6-step pipeline: `vs_diff_versions` (`BR-09`), all 9 `PORT-123-*` rules (including `[MethodImpl(MethodImplOptions.NoInlining)]` and `PORT-123-TRANSITION-INATFLOAT`), modpack `vs_simulate_patches`, isolated `vs_run_smoke_test` (`BR-07`/`BR-08`), `vs_debug_session` (including `screenshot`), and 6-source `vs_analyze_logs`. | `< 500` words |
 
 ---
 

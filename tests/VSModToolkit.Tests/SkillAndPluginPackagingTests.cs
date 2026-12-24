@@ -110,8 +110,8 @@ public sealed class SkillAndPluginPackagingTests
         Assert.Contains("mods.vintagestory.at", licenseText);
         Assert.Contains("assets/", File.ReadAllText(Path.Combine(RepoRoot, "AGENTS.md")));
 
-        var modDbDescPath = Path.Combine(RepoRoot, "moddb", "ModDBDescription.md");
-        var modDbMetaPath = Path.Combine(RepoRoot, "moddb", "ModDBMeta.md");
+        var modDbDescPath = Path.Combine(RepoRoot, "moddb", "ModDBDescription.html");
+        var modDbMetaPath = Path.Combine(RepoRoot, "moddb", "ModDBMeta.html");
         Assert.True(File.Exists(modDbDescPath), $"Missing ModDB description doc: {modDbDescPath}");
         Assert.True(File.Exists(modDbMetaPath), $"Missing ModDB metadata doc: {modDbMetaPath}");
 
@@ -137,7 +137,9 @@ public sealed class SkillAndPluginPackagingTests
         };
         strictFiles.AddRange(Directory.GetFiles(Path.Combine(RepoRoot, "skills"), "*.md", SearchOption.AllDirectories));
         strictFiles.AddRange(Directory.GetFiles(Path.Combine(RepoRoot, "scripts"), "*.ps1", SearchOption.AllDirectories));
-        strictFiles.AddRange(Directory.GetFiles(Path.Combine(RepoRoot, "assets"), "*", SearchOption.AllDirectories));
+        var binaryExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".png", ".jpg", ".jpeg", ".webp", ".ico" };
+        strictFiles.AddRange(Directory.GetFiles(Path.Combine(RepoRoot, "assets"), "*", SearchOption.AllDirectories)
+            .Where(f => !binaryExts.Contains(Path.GetExtension(f))));
         strictFiles.AddRange(Directory.GetFiles(Path.Combine(RepoRoot, "templates"), "*", SearchOption.AllDirectories));
 
         var strictForbidden = new Regex(@"(?:(?<![A-Za-z])[LS]:[\\/]|(?<![A-Za-z])[A-Za-z]:[\\/]Users[\\/]|/Users/)", RegexOptions.IgnoreCase);
@@ -156,7 +158,7 @@ public sealed class SkillAndPluginPackagingTests
         var modDbDir = Path.Combine(RepoRoot, "moddb");
         if (Directory.Exists(modDbDir))
         {
-            concreteFiles.AddRange(Directory.GetFiles(modDbDir, "*.md", SearchOption.AllDirectories));
+            concreteFiles.AddRange(Directory.GetFiles(modDbDir, "*.html", SearchOption.AllDirectories));
         }
         var concreteForbidden = new Regex(@"(?:(?<![A-Za-z])[LS]:[\\/]\w|(?<![A-Za-z])[A-Za-z]:[\\/]Users[\\/]|/Users/\w)", RegexOptions.IgnoreCase);
         foreach (var file in concreteFiles)

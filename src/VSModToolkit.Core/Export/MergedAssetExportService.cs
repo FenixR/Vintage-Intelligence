@@ -362,6 +362,27 @@ public sealed class MergedAssetExportService
         Stopwatch sw)
     {
         var exePath = ResolveRuntimeExecutable(profile, mode);
+        if (mode == "client" && !SandboxSmokeRunnerService.HasClientSessionFile(_registry.Paths.SandboxClientDataDirectory))
+        {
+            sw.Stop();
+            return new MergedAssetExportReport(
+                IsSuccess: false,
+                Mode: mode,
+                TargetVersion: profile.VersionId,
+                WorldKey: worldKey,
+                OutputDirectory: outputDir,
+                JsonAssetsWritten: 0,
+                BlocksCount: 0,
+                ItemsCount: 0,
+                EntitiesCount: 0,
+                RecipesCount: 0,
+                IncludesRuntimeCSharpMutations: true,
+                DurationSeconds: Math.Round(sw.Elapsed.TotalSeconds, 2),
+                SummaryMessage: SandboxSmokeRunnerService.BuildClientAuthRequiredMessage(
+                    _registry.Paths.SandboxClientDataDirectory,
+                    "client export"));
+        }
+
         var dumperModsRoot = EnsureDumperModBuilt(profile);
         var runId = $"export_{DateTime.UtcNow:yyyyMMdd_HHmmss}_{Guid.NewGuid():N}"[..28];
         var runDir = Path.Combine(_registry.Paths.SandboxRunsDirectory, runId);
