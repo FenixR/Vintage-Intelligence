@@ -569,6 +569,7 @@ public sealed class DebugBridgeSessionService
         CancellationToken cancellationToken)
     {
         var deadline = DateTime.UtcNow.AddSeconds(timeoutSeconds);
+        var previousForeground = checkClientAuth ? WindowsClientSilencer.CaptureForegroundWindow() : IntPtr.Zero;
         while (DateTime.UtcNow < deadline && !cancellationToken.IsCancellationRequested)
         {
             if (!_launcher.IsProcessAlive(pid))
@@ -576,18 +577,26 @@ public sealed class DebugBridgeSessionService
                 throw new InvalidOperationException($"Vintage Story process (PID {pid}) exited before debug bridge became ready.");
             }
 
-            if (checkClientAuth && LogDirContainsClientAuthRequired(logDir))
+            if (checkClientAuth)
             {
-                throw new InvalidOperationException("Client sandbox session expired or requires sign-in.");
+                WindowsClientSilencer.SuppressWindowAndAudio(pid, previousForeground);
+                if (LogDirContainsClientAuthRequired(logDir))
+                {
+                    throw new InvalidOperationException("Client sandbox session expired or requires sign-in.");
+                }
             }
 
             var resp = await _httpClient.SendAsync(port, token, "GET", "/health", null, TimeSpan.FromSeconds(2), cancellationToken).ConfigureAwait(false);
             if (resp.Ok && resp.Data?.Value<bool>("ready") == true)
             {
+                if (checkClientAuth)
+                {
+                    WindowsClientSilencer.SuppressWindowAndAudio(pid, previousForeground);
+                }
                 return true;
             }
 
-            await Task.Delay(500, cancellationToken).ConfigureAwait(false);
+            await Task.Delay(150, cancellationToken).ConfigureAwait(false);
         }
 
         return false;
