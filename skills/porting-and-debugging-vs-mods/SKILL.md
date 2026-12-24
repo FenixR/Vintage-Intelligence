@@ -7,7 +7,7 @@ description: Use when upgrading or porting Vintage Story mods between 1.21, 1.22
 
 Never raw-grep large modpack logs, edit live `VintagestoryData/Mods` (`BR-07`), or test `"side": "Client"` mods on `VintagestoryServer.exe` (`BR-08`).
 
-## 5-Step Porting & Triage Pipeline
+## 6-Step Porting & Triage Pipeline
 
 1. **Audit (`vs_diff_versions`):** Pass `fromVersion`, `toVersion`, `modPath` (folder or `.zip`). **Run even if `fromVersion` is unregistered locally** — `BR-09` runs all `PORT-123-*` rules plus live `toVersion` `TypeRef`/`MemberRef`/`FieldRef`/override and `JsonPatch` checks.
 2. **Apply `1.22.7 -> 1.23.0` Fixes (`PORT-123-*`):**
@@ -26,8 +26,8 @@ Never raw-grep large modpack logs, edit live `VintagestoryData/Mods` (`BR-07`), 
 
 3. **Simulate Patches (`vs_simulate_patches`):** Use `includeInstalledModpack: true` (or `extraModPathsCsv`) to catch modpack load-order collisions and shifted indices.
 4. **Smoke Test (`vs_run_smoke_test`):** Layer modpacks via `extraModPathsCsv` in `sandbox/runs/` (`BR-07`). `mode: "server"` for server/universal; `mode: "client"` for `"side": "Client"` (`BR-08`).
-5. **Interactive Debug (`vs_debug_session`):** Loopback session (`127.0.0.1` + ephemeral token) for `exec`, `inspect`, `probe_tooltip`, `interact`, `wait_ticks`, and live `logs` without restarts; always `stop` when done.
-5. **Analyze Logs (`vs_analyze_logs`):** Pass `targetModId` across server/client logs to isolate mod errors from modpack noise.
+5. **Interactive Debug (`vs_debug_session`):** Loopback session (`127.0.0.1` + ephemeral token) for `exec`, `inspect`, `probe_tooltip`, `interact`, `wait_ticks`, `screenshot` (client PNG path), and `logs`; always `stop`.
+6. **Analyze Logs (`vs_analyze_logs`):** Pass `targetModId` across server/client logs to isolate mod errors from modpack noise.
 
 ## Runtime Traps & Manual Client Playtests
 
