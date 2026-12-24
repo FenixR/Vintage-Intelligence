@@ -503,6 +503,7 @@ public sealed class ModPortingAuditorTests : IDisposable
                 public class GenericBox<T>
                 {
                     public T Value = default!;
+                    public T ValueToConcrete = default!;
                 }
             }
             """);
@@ -529,6 +530,7 @@ public sealed class ModPortingAuditorTests : IDisposable
                 public class GenericBox<T>
                 {
                     public T Value = default!;
+                    public string ValueToConcrete = "";
                 }
             }
             """);
@@ -559,9 +561,11 @@ public sealed class ModPortingAuditorTests : IDisposable
                         var stack = new JsonItemStack { Code = "game:arrow" };
                         var bad = new BadCtor();
                         var boxVal = new GenericBox<int>().Value;
+                        var boxConcrete = new GenericBox<int>().ValueToConcrete;
                         _ = stack;
                         _ = bad;
                         _ = boxVal;
+                        _ = boxConcrete;
                     }
                 }
             }
