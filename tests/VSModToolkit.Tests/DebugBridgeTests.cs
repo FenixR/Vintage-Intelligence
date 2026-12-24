@@ -748,7 +748,7 @@ public sealed class DebugBridgeTests : IDisposable
     {
         var source = DebugBridgeModTemplate.BuildSourceCode();
         Assert.Contains("case \"/screenshot\":", source);
-        Assert.Contains("EnumRenderStage.AfterFinalComposition", source);
+        Assert.Contains("EnumRenderStage.Done", source);
         Assert.Contains("GetMethod(\"GrabScreenshot\"", source);
         Assert.Contains("Vintagestory.Client.NoObf.ScreenManager", source);
         Assert.Contains("UnregisterRenderer", source);
