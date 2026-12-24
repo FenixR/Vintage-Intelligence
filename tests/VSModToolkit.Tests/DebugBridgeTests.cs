@@ -754,4 +754,39 @@ public sealed class DebugBridgeTests : IDisposable
         Assert.Contains("UnregisterRenderer", source);
         Assert.Contains("bitmap.Save(_outputPath)", source);
     }
+
+    [Theory]
+    [InlineData("interact:list_guis")]
+    [InlineData("interact:close_guis")]
+    [InlineData("interact:confirm_character")]
+    [InlineData("interact:open_gui")]
+    [InlineData("interact:trigger_hotkey")]
+    public void MultiplayerSession_RoutesClientGuiInteractKindsToClientPort(string actionHint)
+    {
+        var desc = new DebugSessionDescriptor(
+            "dbg_mp", 10, 11, "multiplayer", "test123", null, null,
+            ServerPort: 50001, ClientPort: 50002, Token: "tok",
+            RunDir: _tempRoot, DataPath: _tempRoot, LogPath: _tempRoot,
+            ClientLogPath: _tempRoot, ClientWorldName: null,
+            DateTime.UtcNow, DateTime.UtcNow.AddMinutes(5), false);
+
+        var port = DebugBridgeSessionService.ResolveTargetPort(desc, actionHint, "auto", out var resolvedSide, out var error);
+        Assert.Equal(50002, port);
+        Assert.Equal("client", resolvedSide);
+        Assert.Null(error);
+    }
+
+    [Fact]
+    public void DebugBridgeModTemplate_ContainsClientGuiInteractHandlers()
+    {
+        var source = DebugBridgeModTemplate.BuildSourceCode();
+        Assert.Contains("case \"list_guis\":", source);
+        Assert.Contains("case \"close_guis\":", source);
+        Assert.Contains("case \"confirm_character\":", source);
+        Assert.Contains("case \"open_gui\":", source);
+        Assert.Contains("case \"trigger_hotkey\":", source);
+        Assert.Contains("GuiDialogCreateCharacter", source);
+        Assert.Contains("OpenDetailPageFor", source);
+        Assert.Contains("RequireClientApi", source);
+    }
 }

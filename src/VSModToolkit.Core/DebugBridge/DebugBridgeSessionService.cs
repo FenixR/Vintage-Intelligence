@@ -503,7 +503,9 @@ public sealed class DebugBridgeSessionService
             return desc.ServerPort;
         }
 
-        bool preferClient = actionHint is "probe_tooltip" or "inspect:player" or "inspect:inventory" or "interact:held_interact";
+        bool preferClient = actionHint is "probe_tooltip" or "inspect:player" or "inspect:inventory"
+            or "interact:held_interact" or "interact:list_guis" or "interact:close_guis"
+            or "interact:confirm_character" or "interact:open_gui" or "interact:trigger_hotkey";
         resolvedSide = preferClient ? "client" : "server";
         error = null;
         return preferClient ? desc.ClientPort : desc.ServerPort;
