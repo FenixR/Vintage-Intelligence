@@ -137,7 +137,9 @@ public sealed class SkillAndPluginPackagingTests
         };
         strictFiles.AddRange(Directory.GetFiles(Path.Combine(RepoRoot, "skills"), "*.md", SearchOption.AllDirectories));
         strictFiles.AddRange(Directory.GetFiles(Path.Combine(RepoRoot, "scripts"), "*.ps1", SearchOption.AllDirectories));
-        strictFiles.AddRange(Directory.GetFiles(Path.Combine(RepoRoot, "assets"), "*", SearchOption.AllDirectories));
+        var binaryExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".png", ".jpg", ".jpeg", ".webp", ".ico" };
+        strictFiles.AddRange(Directory.GetFiles(Path.Combine(RepoRoot, "assets"), "*", SearchOption.AllDirectories)
+            .Where(f => !binaryExts.Contains(Path.GetExtension(f))));
         strictFiles.AddRange(Directory.GetFiles(Path.Combine(RepoRoot, "templates"), "*", SearchOption.AllDirectories));
 
         var strictForbidden = new Regex(@"(?:(?<![A-Za-z])[LS]:[\\/]|(?<![A-Za-z])[A-Za-z]:[\\/]Users[\\/]|/Users/)", RegexOptions.IgnoreCase);
