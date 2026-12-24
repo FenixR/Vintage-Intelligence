@@ -303,6 +303,114 @@ public sealed class DebugBridgeSessionService
     public Task<DebugSessionActionResult> WaitTicksAsync(string sessionId, int ticks = 10, string side = "auto", CancellationToken cancellationToken = default) =>
         DispatchBridgePostAsync(sessionId, "wait_ticks", "/wait_ticks", side, new JObject { ["ticks"] = Math.Clamp(ticks, 1, 200) }, cancellationToken);
 
+    public async Task<DebugSessionActionResult> CaptureScreenshotAsync(
+        string sessionId,
+        string? outputPath = null,
+        JObject? options = null,
+        CancellationToken cancellationToken = default)
+    {
+        var (desc, err) = LoadLiveDescriptor(sessionId);
+        if (desc is null)
+        {
+            return new DebugSessionActionResult(false, "screenshot", sessionId, err!);
+        }
+
+        if (string.Equals(desc.Mode, "server", StringComparison.OrdinalIgnoreCase) || !desc.ClientPort.HasValue)
+        {
+            return new DebugSessionActionResult(
+                false,
+                "screenshot",
+                sessionId,
+                "screenshot requires a client bridge (mode='client' or 'multiplayer').");
+        }
+
+        VsInstallProfile? profile = null;
+        try
+        {
+            profile = _registry.ResolveInstall(desc.TargetVersion);
+        }
+        catch
+        {
+            // Fall back to OS-level protected-path checks when install profile is no longer registered.
+        }
+
+        string targetPath;
+        try
+        {
+            targetPath = ResolveAndValidateScreenshotPath(sessionId, outputPath, profile);
+        }
+        catch (Exception ex)
+        {
+            return new DebugSessionActionResult(false, "screenshot", sessionId, ex.Message);
+        }
+
+        var body = options is null ? new JObject() : (JObject)options.DeepClone();
+        body["outputPath"] = targetPath;
+
+        var resp = await _httpClient.SendAsync(desc.ClientPort.Value, desc.Token, "POST", "/screenshot", body, TimeSpan.FromSeconds(20), cancellationToken).ConfigureAwait(false);
+        return ToActionResult("screenshot", sessionId, "client", resp);
+    }
+
+    internal static string ResolveAndValidateScreenshotPath(string sessionId, string? outputPath, VsInstallProfile? profile)
+    {
+        var target = string.IsNullOrWhiteSpace(outputPath)
+            ? Path.Combine(
+                Directory.GetCurrentDirectory(),
+                "temp",
+                "vs-screenshots",
+                $"{ToolkitPaths.SanitizeVersionId(sessionId)}_{DateTime.UtcNow:yyyyMMdd_HHmmss}.png")
+            : Path.GetFullPath(outputPath.Trim());
+
+        if (!target.EndsWith(".png", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException($"Screenshot outputPath '{target}' must end with '.png'.");
+        }
+
+        var targetDir = Path.GetDirectoryName(target) ?? target;
+        var normDir = NormalizeDir(targetDir);
+        var driveRoot = Path.GetPathRoot(normDir);
+        if (string.Equals(normDir, driveRoot, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException($"Refusing to write screenshot directly to drive root '{target}'.");
+        }
+
+        var exactForbiddenParents = new[]
+        {
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)
+        };
+        foreach (var f in exactForbiddenParents)
+        {
+            if (!string.IsNullOrWhiteSpace(f) && string.Equals(normDir, NormalizeDir(f), StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException($"Refusing to write screenshot directly into protected directory '{f}'.");
+            }
+        }
+
+        var forbiddenRoots = new List<string?>
+        {
+            profile?.GamePath,
+            profile?.GamePath is { Length: > 0 } gp ? Path.Combine(gp, "Data") : null,
+            profile?.DefaultDataPath,
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData) is { Length: > 0 } appData
+                ? Path.Combine(appData, "VintagestoryData")
+                : null
+        };
+        foreach (var root in forbiddenRoots)
+        {
+            if (!string.IsNullOrWhiteSpace(root) && normDir.StartsWith(NormalizeDir(root), StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException($"Refusing to write screenshot '{target}' inside protected Vintage Story directory '{root}'.");
+            }
+        }
+
+        return target;
+    }
+
+    private static string NormalizeDir(string path) =>
+        Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+
     public DebugSessionActionResult GetLogs(string sessionId)
     {
         var (desc, err) = LoadLiveDescriptor(sessionId);
