@@ -814,10 +814,34 @@ public static class DebugBridgeModTemplate
                     });
                 }
 
-                private Task<object> HandleInteractAsync(JObject body)
+                private async Task<object> HandleInteractAsync(JObject body)
                 {
                     var kind = (body.Value<string>("kind") ?? "").Trim().ToLowerInvariant();
-                    return InvokeOnMainThreadAsync(() =>
+                    if (kind == "open_gui" && !string.IsNullOrWhiteSpace(body.Value<string>("pageCode")))
+                    {
+                        var deadline = DateTime.UtcNow.AddSeconds(5);
+                        while (true)
+                        {
+                            var resObj = await InvokeOnMainThreadAsync(() =>
+                                OpenGuiOnClient(
+                                    RequireClientApi("open_gui"),
+                                    body.Value<string>("gui") ?? body.Value<string>("dialogName"),
+                                    body.Value<string>("pageCode"),
+                                    body.Value<bool?>("toggle") ?? false)).ConfigureAwait(false);
+                            var json = JObject.FromObject(resObj);
+                            var data = json["data"] as JObject;
+                            bool pageFound = data?.Value<bool?>("pageFound") ?? true;
+                            bool loading = data?.Value<bool?>("loadingPagesAsync") ?? false;
+                            int pageCount = data?.Value<int?>("pageCount") ?? -1;
+                            if (pageFound || (!loading && pageCount != 0) || DateTime.UtcNow >= deadline)
+                            {
+                                return resObj;
+                            }
+                            await Task.Delay(200).ConfigureAwait(false);
+                        }
+                    }
+
+                    return await InvokeOnMainThreadAsync(() =>
                     {
                         switch (kind)
                         {
@@ -1085,13 +1109,35 @@ public static class DebugBridgeModTemplate
                                 return new { opened = target.IsOpened(), gui = target.GetType().Name, method = "dialog", pageCode, pageFound = false, note = "OpenDetailPageFor not found." };
                             }
 
-                            var pageCandidates = pageCode.StartsWith("item-", StringComparison.OrdinalIgnoreCase) ||
-                                                 pageCode.StartsWith("block-", StringComparison.OrdinalIgnoreCase)
-                                ? new[] { pageCode }
-                                : new[] { pageCode, "item-" + pageCode, "block-" + pageCode };
+                            var pageCandidates = new List<string> { pageCode };
+                            var normalized = pageCode.StartsWith("item-game:", StringComparison.OrdinalIgnoreCase)
+                                ? "item-" + pageCode.Substring("item-game:".Length)
+                                : pageCode.StartsWith("block-game:", StringComparison.OrdinalIgnoreCase)
+                                    ? "block-" + pageCode.Substring("block-game:".Length)
+                                    : pageCode.StartsWith("game:", StringComparison.OrdinalIgnoreCase)
+                                        ? pageCode.Substring("game:".Length)
+                                        : null;
+                            if (normalized != null && !pageCandidates.Contains(normalized))
+                            {
+                                pageCandidates.Add(normalized);
+                            }
 
+                            var bareCodes = pageCandidates.ToList();
+                            foreach (var bc in bareCodes)
+                            {
+                                if (bc.StartsWith("item-", StringComparison.OrdinalIgnoreCase) ||
+                                    bc.StartsWith("block-", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    continue;
+                                }
+                                var itemCode = "item-" + bc;
+                                var blockCode = "block-" + bc;
+                                if (!pageCandidates.Contains(itemCode)) pageCandidates.Add(itemCode);
+                                if (!pageCandidates.Contains(blockCode)) pageCandidates.Add(blockCode);
+                            }
+
+                            var pageFound = false;
                             string resolvedPage = null;
-                            bool pageFound = false;
                             foreach (var pc in pageCandidates)
                             {
                                 var res = openPageMi.Invoke(target, new object[] { pc });
@@ -1103,13 +1149,20 @@ public static class DebugBridgeModTemplate
                                 }
                             }
 
+                            var loadingField = target.GetType().GetField("loadingPagesAsync", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+                            bool loadingPages = loadingField != null && loadingField.GetValue(target) is bool lf && lf;
+                            var pagesField = target.GetType().GetField("pageElementByPageCode", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+                            int pageCount = pagesField?.GetValue(target) is System.Collections.ICollection col ? col.Count : -1;
+
                             return new
                             {
                                 opened = target.IsOpened(),
                                 gui = target.GetType().Name,
                                 method = "OpenDetailPageFor",
                                 pageCode = resolvedPage ?? pageCode,
-                                pageFound
+                                pageFound,
+                                loadingPagesAsync = loadingPages,
+                                pageCount
                             };
                         }
 

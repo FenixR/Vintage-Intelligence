@@ -787,6 +787,8 @@ public sealed class DebugBridgeTests : IDisposable
         Assert.Contains("case \"trigger_hotkey\":", source);
         Assert.Contains("GuiDialogCreateCharacter", source);
         Assert.Contains("OpenDetailPageFor", source);
+        Assert.Contains("item-game:", source);
+        Assert.Contains("block-game:", source);
         Assert.Contains("RequireClientApi", source);
     }
 }
