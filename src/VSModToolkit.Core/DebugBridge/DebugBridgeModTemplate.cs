@@ -1,0 +1,985 @@
+using System.Security;
+using System.Security.Cryptography;
+using System.Text;
+using VSModToolkit.Core.InstallRegistry;
+
+namespace VSModToolkit.Core.DebugBridge;
+
+public static class DebugBridgeModTemplate
+{
+    public const string ModId = "vsmodtoolkitbridge";
+    public const string AssemblyName = "VSModToolkitBridge";
+
+    public static string BuildModInfoJson() => """
+        {
+          "type": "code",
+          "modid": "vsmodtoolkitbridge",
+          "name": "VSModToolkit Loopback Debug Bridge",
+          "authors": ["VSModToolkit"],
+          "description": "On-demand local-only loopback debug bridge for sandbox inspection and testing.",
+          "version": "1.0.0",
+          "side": "Universal"
+        }
+        """;
+
+    public static string ComputeTemplateHash()
+    {
+        var payload = BuildModInfoJson() + "\n---\n" + BuildSourceCode();
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(payload));
+        return Convert.ToHexString(hash)[..12].ToLowerInvariant();
+    }
+
+    public static string BuildCsproj(VsInstallProfile profile)
+    {
+        var tfm = string.IsNullOrWhiteSpace(profile.Tfm) ? "net8.0" : profile.Tfm.Trim();
+        var gamePath = EscapeXml(profile.GamePath);
+        var newtonsoftPath = Path.Combine(profile.GamePath, "Lib", "Newtonsoft.Json.dll");
+        var newtonsoftRef = File.Exists(newtonsoftPath)
+            ? $"""
+                <Reference Include="Newtonsoft.Json">
+                  <HintPath>{EscapeXml(newtonsoftPath)}</HintPath>
+                  <Private>false</Private>
+                </Reference>
+              """
+            : "";
+
+        return $"""
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <TargetFramework>{EscapeXml(tfm)}</TargetFramework>
+                <LangVersion>latest</LangVersion>
+                <Nullable>disable</Nullable>
+                <ImplicitUsings>false</ImplicitUsings>
+                <AssemblyName>{AssemblyName}</AssemblyName>
+                <EnableDynamicLoading>true</EnableDynamicLoading>
+              </PropertyGroup>
+              <ItemGroup>
+                <Reference Include="VintagestoryAPI">
+                  <HintPath>{gamePath}\VintagestoryAPI.dll</HintPath>
+                  <Private>false</Private>
+                </Reference>
+            {newtonsoftRef}
+              </ItemGroup>
+            </Project>
+            """;
+    }
+
+    public static string BuildSourceCode() => """
+        using System;
+        using System.Collections.Generic;
+        using System.IO;
+        using System.Linq;
+        using System.Net;
+        using System.Net.Sockets;
+        using System.Reflection;
+        using System.Runtime.CompilerServices;
+        using System.Security.Cryptography;
+        using System.Text;
+        using System.Threading;
+        using System.Threading.Tasks;
+        using Newtonsoft.Json;
+        using Newtonsoft.Json.Linq;
+        using Vintagestory.API.Client;
+        using Vintagestory.API.Common;
+        using Vintagestory.API.Common.Entities;
+        using Vintagestory.API.Config;
+        using Vintagestory.API.Datastructures;
+        using Vintagestory.API.MathTools;
+        using Vintagestory.API.Server;
+
+        namespace VSModToolkitBridge
+        {
+            public sealed class DebugBridgeModSystem : ModSystem
+            {
+                private const int MaxBodyBytes = 256 * 1024;
+                private const int MainThreadTimeoutMs = 15000;
+
+                private ICoreAPI _api;
+                private ICoreServerAPI _sapi;
+                private object _capiObj;
+                private string _sideName;
+                private string _phase = "Initializing";
+                private bool _ready;
+                private byte[] _tokenBytes;
+                private TcpListener _listener;
+                private CancellationTokenSource _cts;
+                private DateTime _startedUtc;
+                private long _lastActivityTicks;
+                private int _maxLifetimeSec;
+                private int _idleTimeoutSec;
+                private int _disposed;
+
+                public override double ExecuteOrder()
+                {
+                    return double.MaxValue;
+                }
+
+                public override void StartServerSide(ICoreServerAPI api)
+                {
+                    if (!ShouldActivateForSide("server")) return;
+                    _api = api;
+                    _sapi = api;
+                    _sideName = "server";
+                    _phase = "Starting";
+                    StartListener(api);
+                    api.Event.ServerRunPhase(EnumServerRunPhase.RunGame, () =>
+                    {
+                        _phase = "RunGame";
+                        _ready = true;
+                    });
+                }
+
+                public override void StartClientSide(ICoreClientAPI api)
+                {
+                    if (!ShouldActivateForSide("client")) return;
+                    StartClientSideImpl(api);
+                }
+
+                [MethodImpl(MethodImplOptions.NoInlining)]
+                private void StartClientSideImpl(ICoreClientAPI api)
+                {
+                    _api = api;
+                    _capiObj = api;
+                    _sideName = "client";
+                    _phase = "Starting";
+                    StartListener(api);
+                    api.Event.LevelFinalize += () =>
+                    {
+                        _phase = "LevelFinalize";
+                        _ready = true;
+                    };
+                }
+
+                public override void Dispose()
+                {
+                    if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+                    try { _cts?.Cancel(); } catch { }
+                    try { _listener?.Stop(); } catch { }
+                    try { _cts?.Dispose(); } catch { }
+                    base.Dispose();
+                }
+
+                private static bool ShouldActivateForSide(string side)
+                {
+                    var portVar = Environment.GetEnvironmentVariable(side == "client" ? "VSMOD_BRIDGE_CLIENT_PORT" : "VSMOD_BRIDGE_SERVER_PORT")
+                                  ?? Environment.GetEnvironmentVariable("VSMOD_BRIDGE_PORT");
+                    if (!int.TryParse(portVar, out var port) || port <= 0 || port > 65535)
+                    {
+                        return false;
+                    }
+
+                    var token = Environment.GetEnvironmentVariable("VSMOD_BRIDGE_TOKEN");
+                    if (string.IsNullOrWhiteSpace(token))
+                    {
+                        return false;
+                    }
+
+                    var onlySide = Environment.GetEnvironmentVariable("VSMOD_BRIDGE_SIDE");
+                    if (!string.IsNullOrWhiteSpace(onlySide) &&
+                        !string.Equals(onlySide, "both", StringComparison.OrdinalIgnoreCase) &&
+                        !string.Equals(onlySide, side, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return false;
+                    }
+
+                    return true;
+                }
+
+                private void StartListener(ICoreAPI api)
+                {
+                    var portVar = Environment.GetEnvironmentVariable(_sideName == "client" ? "VSMOD_BRIDGE_CLIENT_PORT" : "VSMOD_BRIDGE_SERVER_PORT")
+                                  ?? Environment.GetEnvironmentVariable("VSMOD_BRIDGE_PORT");
+                    if (!int.TryParse(portVar, out var port) || port <= 0 || port > 65535) return;
+
+                    var token = Environment.GetEnvironmentVariable("VSMOD_BRIDGE_TOKEN");
+                    if (string.IsNullOrWhiteSpace(token)) return;
+
+                    _tokenBytes = Encoding.UTF8.GetBytes(token);
+                    _maxLifetimeSec = ParseClampedEnv("VSMOD_BRIDGE_MAX_LIFETIME_SEC", 600, 30, 1800);
+                    _idleTimeoutSec = ParseClampedEnv("VSMOD_BRIDGE_IDLE_TIMEOUT_SEC", 300, 30, 1800);
+                    _startedUtc = DateTime.UtcNow;
+                    Interlocked.Exchange(ref _lastActivityTicks, _startedUtc.Ticks);
+
+                    _cts = new CancellationTokenSource();
+                    _listener = new TcpListener(IPAddress.Loopback, port);
+                    _listener.Start();
+
+                    var ct = _cts.Token;
+                    Task.Run(() => AcceptLoopAsync(ct), ct);
+                    Task.Run(() => WatchdogLoopAsync(ct), ct);
+                    api.Logger?.Notification($"[VSModToolkitBridge] Listening on 127.0.0.1:{port} ({_sideName})");
+                }
+
+                private static int ParseClampedEnv(string name, int fallback, int min, int max)
+                {
+                    var raw = Environment.GetEnvironmentVariable(name);
+                    if (!int.TryParse(raw, out var value)) return fallback;
+                    if (value < min) return min;
+                    if (value > max) return max;
+                    return value;
+                }
+
+                private async Task WatchdogLoopAsync(CancellationToken ct)
+                {
+                    while (!ct.IsCancellationRequested)
+                    {
+                        try
+                        {
+                            await Task.Delay(5000, ct).ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            return;
+                        }
+
+                        var now = DateTime.UtcNow;
+                        var lastActivity = new DateTime(Interlocked.Read(ref _lastActivityTicks), DateTimeKind.Utc);
+                        if ((now - _startedUtc).TotalSeconds >= _maxLifetimeSec ||
+                            (now - lastActivity).TotalSeconds >= _idleTimeoutSec)
+                        {
+                            TriggerSelfShutdown();
+                            return;
+                        }
+                    }
+                }
+
+                private void TriggerSelfShutdown()
+                {
+                    try
+                    {
+                        if (_sapi != null)
+                        {
+                            _sapi.Event.EnqueueMainThreadTask(() => _sapi.Server.ShutDown(), "vsmodbridge-watchdog");
+                        }
+                        else
+                        {
+                            Environment.Exit(0);
+                        }
+                    }
+                    catch
+                    {
+                        Environment.Exit(0);
+                    }
+                }
+
+                private async Task AcceptLoopAsync(CancellationToken ct)
+                {
+                    while (!ct.IsCancellationRequested)
+                    {
+                        TcpClient client;
+                        try
+                        {
+                            client = await _listener.AcceptTcpClientAsync(ct).ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            return;
+                        }
+                        catch (ObjectDisposedException)
+                        {
+                            return;
+                        }
+                        catch
+                        {
+                            if (ct.IsCancellationRequested) return;
+                            continue;
+                        }
+
+                        _ = Task.Run(() => HandleClientAsync(client, ct), ct);
+                    }
+                }
+
+                private async Task HandleClientAsync(TcpClient client, CancellationToken ct)
+                {
+                    using (client)
+                    {
+                        try
+                        {
+                            var remote = client.Client.RemoteEndPoint as IPEndPoint;
+                            if (remote == null || !IPAddress.IsLoopback(remote.Address))
+                            {
+                                await WriteJsonResponseAsync(client.GetStream(), 403, ErrorPayload("Loopback connections only."), ct).ConfigureAwait(false);
+                                return;
+                            }
+
+                            var stream = client.GetStream();
+                            var req = await ReadHttpRequestAsync(stream, ct).ConfigureAwait(false);
+                            if (req == null)
+                            {
+                                await WriteJsonResponseAsync(client.GetStream(), 400, ErrorPayload("Invalid HTTP request."), ct).ConfigureAwait(false);
+                                return;
+                            }
+
+                            if (!IsAuthorized(req.AuthorizationHeader))
+                            {
+                                await WriteJsonResponseAsync(stream, 401, ErrorPayload("Unauthorized."), ct).ConfigureAwait(false);
+                                return;
+                            }
+
+                            Interlocked.Exchange(ref _lastActivityTicks, DateTime.UtcNow.Ticks);
+                            var (status, payload) = await RouteAsync(req, ct).ConfigureAwait(false);
+                            await WriteJsonResponseAsync(stream, status, payload, ct).ConfigureAwait(false);
+
+                            if (string.Equals(req.Path, "/shutdown", StringComparison.OrdinalIgnoreCase) && status == 200)
+                            {
+                                _ = Task.Run(async () =>
+                                {
+                                    await Task.Delay(150).ConfigureAwait(false);
+                                    TriggerSelfShutdown();
+                                });
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            try
+                            {
+                                await WriteJsonResponseAsync(
+                                    client.GetStream(),
+                                    500,
+                                    ErrorPayload(ex.Message, ex.GetType().Name, ex.StackTrace),
+                                    ct).ConfigureAwait(false);
+                            }
+                            catch { }
+                        }
+                    }
+                }
+
+                private bool IsAuthorized(string header)
+                {
+                    if (string.IsNullOrWhiteSpace(header)) return false;
+                    const string prefix = "Bearer ";
+                    if (!header.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return false;
+                    var presented = Encoding.UTF8.GetBytes(header.Substring(prefix.Length).Trim());
+                    return presented.Length == _tokenBytes.Length &&
+                           CryptographicOperations.FixedTimeEquals(presented, _tokenBytes);
+                }
+
+                private sealed class HttpReq
+                {
+                    public string Method;
+                    public string Path;
+                    public string AuthorizationHeader;
+                    public string Body;
+                }
+
+                private static async Task<HttpReq> ReadHttpRequestAsync(NetworkStream stream, CancellationToken ct)
+                {
+                    var headerBytes = new MemoryStream();
+                    var one = new byte[1];
+                    int state = 0;
+                    while (headerBytes.Length < 16384)
+                    {
+                        int n = await stream.ReadAsync(one, 0, 1, ct).ConfigureAwait(false);
+                        if (n == 0) return null;
+                        byte b = one[0];
+                        headerBytes.WriteByte(b);
+                        if ((state == 0 || state == 2) && b == (byte)'\r') state++;
+                        else if ((state == 1 || state == 3) && b == (byte)'\n') state++;
+                        else state = (b == (byte)'\r') ? 1 : 0;
+                        if (state == 4) break;
+                    }
+
+                    var headerText = Encoding.ASCII.GetString(headerBytes.ToArray());
+                    var lines = headerText.Split(new[] { "\r\n" }, StringSplitOptions.RemoveEmptyEntries);
+                    if (lines.Length == 0) return null;
+
+                    var reqParts = lines[0].Split(' ');
+                    if (reqParts.Length < 2) return null;
+
+                    var rawPath = reqParts[1];
+                    int qIdx = rawPath.IndexOf('?');
+                    var path = qIdx >= 0 ? rawPath.Substring(0, qIdx) : rawPath;
+
+                    string auth = null;
+                    int contentLength = 0;
+                    for (int i = 1; i < lines.Length; i++)
+                    {
+                        int colon = lines[i].IndexOf(':');
+                        if (colon <= 0) continue;
+                        var name = lines[i].Substring(0, colon).Trim();
+                        var val = lines[i].Substring(colon + 1).Trim();
+                        if (name.Equals("Authorization", StringComparison.OrdinalIgnoreCase))
+                        {
+                            auth = val;
+                        }
+                        else if (name.Equals("Content-Length", StringComparison.OrdinalIgnoreCase))
+                        {
+                            int.TryParse(val, out contentLength);
+                        }
+                    }
+
+                    if (contentLength < 0 || contentLength > MaxBodyBytes) return null;
+
+                    string body = "";
+                    if (contentLength > 0)
+                    {
+                        var buf = new byte[contentLength];
+                        int read = 0;
+                        while (read < contentLength)
+                        {
+                            int n = await stream.ReadAsync(buf, read, contentLength - read, ct).ConfigureAwait(false);
+                            if (n == 0) break;
+                            read += n;
+                        }
+                        body = Encoding.UTF8.GetString(buf, 0, read);
+                    }
+
+                    return new HttpReq
+                    {
+                        Method = reqParts[0].ToUpperInvariant(),
+                        Path = path,
+                        AuthorizationHeader = auth,
+                        Body = body
+                    };
+                }
+
+                private static async Task WriteJsonResponseAsync(NetworkStream stream, int statusCode, object payload, CancellationToken ct)
+                {
+                    var json = JsonConvert.SerializeObject(payload, Formatting.None);
+                    var bodyBytes = Encoding.UTF8.GetBytes(json);
+                    var reason = statusCode switch
+                    {
+                        200 => "OK",
+                        400 => "Bad Request",
+                        401 => "Unauthorized",
+                        403 => "Forbidden",
+                        404 => "Not Found",
+                        _ => "Internal Server Error"
+                    };
+                    var head = Encoding.ASCII.GetBytes(
+                        $"HTTP/1.1 {statusCode} {reason}\r\n" +
+                        "Content-Type: application/json; charset=utf-8\r\n" +
+                        $"Content-Length: {bodyBytes.Length}\r\n" +
+                        "Connection: close\r\n\r\n");
+                    await stream.WriteAsync(head, 0, head.Length, ct).ConfigureAwait(false);
+                    await stream.WriteAsync(bodyBytes, 0, bodyBytes.Length, ct).ConfigureAwait(false);
+                    await stream.FlushAsync(ct).ConfigureAwait(false);
+                }
+
+                private object OkPayload(object data) => new
+                {
+                    ok = true,
+                    side = _sideName,
+                    data,
+                    error = (string)null,
+                    exceptionType = (string)null,
+                    stackTrace = (string)null
+                };
+
+                private object ErrorPayload(string error, string exceptionType = null, string stackTrace = null) => new
+                {
+                    ok = false,
+                    side = _sideName,
+                    data = (object)null,
+                    error,
+                    exceptionType,
+                    stackTrace
+                };
+
+                private async Task<(int Status, object Payload)> RouteAsync(HttpReq req, CancellationToken ct)
+                {
+                    var body = string.IsNullOrWhiteSpace(req.Body) ? new JObject() : JObject.Parse(req.Body);
+                    switch (req.Path.ToLowerInvariant())
+                    {
+                        case "/health":
+                            return (200, OkPayload(BuildHealth()));
+                        case "/exec":
+                            return (200, await HandleExecAsync(body).ConfigureAwait(false));
+                        case "/inspect":
+                            return (200, await HandleInspectAsync(body).ConfigureAwait(false));
+                        case "/probe_tooltip":
+                            return (200, await HandleProbeTooltipAsync(body).ConfigureAwait(false));
+                        case "/interact":
+                            return (200, await HandleInteractAsync(body).ConfigureAwait(false));
+                        case "/wait_ticks":
+                            return (200, await HandleWaitTicksAsync(body).ConfigureAwait(false));
+                        case "/shutdown":
+                            return (200, OkPayload(new { shuttingDown = true }));
+                        default:
+                            return (404, ErrorPayload($"Unknown route '{req.Path}'."));
+                    }
+                }
+
+                private object BuildHealth()
+                {
+                    int loadedMods = 0;
+                    try { loadedMods = _api?.ModLoader?.Mods?.Count() ?? 0; } catch { }
+                    int playerCount = 0;
+                    try { playerCount = _api?.World?.AllOnlinePlayers?.Length ?? 0; } catch { }
+                    return new
+                    {
+                        ready = _ready,
+                        side = _sideName,
+                        phase = _phase,
+                        uptimeSeconds = Math.Round((DateTime.UtcNow - _startedUtc).TotalSeconds, 2),
+                        loadedModsCount = loadedMods,
+                        playerCount
+                    };
+                }
+
+                private async Task<object> InvokeOnMainThreadAsync(Func<object> action)
+                {
+                    var tcs = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    _api.Event.EnqueueMainThreadTask(() =>
+                    {
+                        try
+                        {
+                            tcs.TrySetResult(OkPayload(action()));
+                        }
+                        catch (Exception ex)
+                        {
+                            tcs.TrySetResult(ErrorPayload(ex.Message, ex.GetType().Name, ex.StackTrace));
+                        }
+                    }, "vsmodbridge");
+
+                    var completed = await Task.WhenAny(tcs.Task, Task.Delay(MainThreadTimeoutMs)).ConfigureAwait(false);
+                    if (completed != tcs.Task)
+                    {
+                        return ErrorPayload($"Main-thread action timed out after {MainThreadTimeoutMs}ms.", "TimeoutException");
+                    }
+
+                    return await tcs.Task.ConfigureAwait(false);
+                }
+
+                private async Task<object> HandleExecAsync(JObject body)
+                {
+                    var command = body.Value<string>("command");
+                    if (string.IsNullOrWhiteSpace(command))
+                    {
+                        return ErrorPayload("Missing required 'command'.");
+                    }
+
+                    var res = await InvokeOnMainThreadAsync(() =>
+                    {
+                        if (_sapi != null)
+                        {
+                            _sapi.InjectConsole(command);
+                        }
+                        else
+                        {
+                            ExecOnClient(_capiObj, command);
+                        }
+                        return new { executed = command };
+                    }).ConfigureAwait(false);
+
+                    var waitMs = body.Value<int?>("waitMs") ?? 0;
+                    if (waitMs > 0)
+                    {
+                        await Task.Delay(Math.Min(waitMs, 10000)).ConfigureAwait(false);
+                    }
+
+                    return res;
+                }
+
+                [MethodImpl(MethodImplOptions.NoInlining)]
+                private static void ExecOnClient(object capiObj, string command)
+                {
+                    var capi = (ICoreClientAPI)capiObj;
+                    if (command.StartsWith('.'))
+                    {
+                        capi.TriggerChatMessage(command);
+                    }
+                    else
+                    {
+                        capi.SendChatMessage(command);
+                    }
+                }
+
+                private Task<object> HandleInspectAsync(JObject body)
+                {
+                    var target = (body.Value<string>("target") ?? "world").Trim().ToLowerInvariant();
+                    return InvokeOnMainThreadAsync(() => target switch
+                    {
+                        "world" => InspectWorld(),
+                        "player" => InspectPlayer(body.Value<string>("playerName")),
+                        "block" => InspectBlock(body.Value<int?>("x") ?? 0, body.Value<int?>("y") ?? 0, body.Value<int?>("z") ?? 0),
+                        "entities" => InspectEntities(body),
+                        "weather" => InspectWeather(body),
+                        "inventory" => InspectInventory(body.Value<string>("playerName")),
+                        _ => throw new ArgumentException($"Unsupported inspect target '{target}'.")
+                    });
+                }
+
+                private object InspectWorld()
+                {
+                    var world = _api.World;
+                    var cal = world?.Calendar;
+                    var spawn = world?.DefaultSpawnPosition;
+                    return new
+                    {
+                        totalDays = cal?.TotalDays ?? 0,
+                        totalHours = cal?.TotalHours ?? 0,
+                        hourOfDay = cal?.HourOfDay ?? 0,
+                        year = cal?.Year ?? 0,
+                        spawnPos = spawn != null ? new { x = spawn.X, y = spawn.Y, z = spawn.Z } : null,
+                        blocksCount = world?.Blocks?.Count ?? 0,
+                        itemsCount = world?.Items?.Count ?? 0,
+                        entityTypesCount = world?.EntityTypes?.Count ?? 0,
+                        onlinePlayers = world?.AllOnlinePlayers?.Select(p => p?.PlayerName).Where(n => n != null).ToList() ?? new List<string>()
+                    };
+                }
+
+                private IPlayer ResolvePlayer(string playerName)
+                {
+                    if (_sapi != null)
+                    {
+                        var players = _sapi.World.AllOnlinePlayers;
+                        if (players == null || players.Length == 0) return null;
+                        if (string.IsNullOrWhiteSpace(playerName)) return players[0];
+                        return players.FirstOrDefault(p => string.Equals(p?.PlayerName, playerName, StringComparison.OrdinalIgnoreCase));
+                    }
+
+                    return ResolveClientPlayer(_capiObj);
+                }
+
+                [MethodImpl(MethodImplOptions.NoInlining)]
+                private static IPlayer ResolveClientPlayer(object capiObj)
+                {
+                    return ((ICoreClientAPI)capiObj).World?.Player;
+                }
+
+                private object InspectPlayer(string playerName)
+                {
+                    var player = ResolvePlayer(playerName);
+                    if (player == null) return new { found = false };
+                    var pos = player.Entity?.Pos;
+                    return new
+                    {
+                        found = true,
+                        playerName = player.PlayerName,
+                        playerUid = player.PlayerUID,
+                        pos = pos != null ? new { x = pos.X, y = pos.Y, z = pos.Z } : null,
+                        gameMode = player.WorldData?.CurrentGameMode.ToString(),
+                        activeSlot = DescribeSlot(player.InventoryManager?.ActiveHotbarSlot),
+                        offhandSlot = DescribeSlot(player.Entity?.LeftHandItemSlot)
+                    };
+                }
+
+                private object InspectBlock(int x, int y, int z)
+                {
+                    var pos = new BlockPos(x, y, z);
+                    var block = _api.World.BlockAccessor.GetBlock(pos);
+                    var be = _api.World.BlockAccessor.GetBlockEntity(pos);
+                    string beJson = null;
+                    if (be != null)
+                    {
+                        var tree = new TreeAttribute();
+                        be.ToTreeAttributes(tree);
+                        beJson = tree.ToJsonToken();
+                    }
+                    return new
+                    {
+                        pos = new { x, y, z },
+                        id = block?.Id ?? 0,
+                        code = block?.Code?.ToString(),
+                        cls = block?.Class,
+                        variant = block?.Variant,
+                        blockEntityType = be?.GetType().FullName,
+                        blockEntityAttributes = beJson
+                    };
+                }
+
+                private object InspectEntities(JObject body)
+                {
+                    double x = body.Value<double?>("x") ?? 0;
+                    double y = body.Value<double?>("y") ?? 0;
+                    double z = body.Value<double?>("z") ?? 0;
+                    if (!body.ContainsKey("x") && !body.ContainsKey("y") && !body.ContainsKey("z"))
+                    {
+                        var p = ResolvePlayer(body.Value<string>("playerName"));
+                        if (p?.Entity?.Pos != null)
+                        {
+                            x = p.Entity.Pos.X;
+                            y = p.Entity.Pos.Y;
+                            z = p.Entity.Pos.Z;
+                        }
+                        else if (_api.World?.DefaultSpawnPosition != null)
+                        {
+                            x = _api.World.DefaultSpawnPosition.X;
+                            y = _api.World.DefaultSpawnPosition.Y;
+                            z = _api.World.DefaultSpawnPosition.Z;
+                        }
+                    }
+
+                    float radius = Math.Clamp(body.Value<float?>("radius") ?? 16f, 1f, 128f);
+                    var center = new Vec3d(x, y, z);
+                    var found = _api.World.GetEntitiesAround(center, radius, radius) ?? Array.Empty<Entity>();
+                    var list = found
+                        .OrderBy(e => e.Pos.DistanceTo(center))
+                        .Take(50)
+                        .Select(e => new
+                        {
+                            entityId = e.EntityId,
+                            code = e.Code?.ToString(),
+                            pos = new { x = e.Pos.X, y = e.Pos.Y, z = e.Pos.Z },
+                            alive = e.Alive,
+                            watchedAttributes = e.WatchedAttributes?.ToJsonToken(),
+                            itemstack = e is EntityItem ei ? DescribeStack(ei.Itemstack) : null
+                        })
+                        .ToList();
+                    return new { center = new { x, y, z }, radius, count = list.Count, entities = list };
+                }
+
+                private object InspectWeather(JObject body)
+                {
+                    double x = body.Value<double?>("x") ?? _api.World?.DefaultSpawnPosition?.X ?? 0;
+                    double y = body.Value<double?>("y") ?? _api.World?.DefaultSpawnPosition?.Y ?? 110;
+                    double z = body.Value<double?>("z") ?? _api.World?.DefaultSpawnPosition?.Z ?? 0;
+                    var pos = new Vec3d(x, y, z);
+                    var blockPos = new BlockPos((int)x, (int)y, (int)z);
+
+                    double? precipitation = null;
+                    try
+                    {
+                        var weatherSys = _api.ModLoader.GetModSystem("Vintagestory.GameContent.WeatherSystemBase");
+                        if (weatherSys != null)
+                        {
+                            var mi = weatherSys.GetType().GetMethod("GetPrecipitation", new[] { typeof(Vec3d) });
+                            if (mi != null)
+                            {
+                                var val = mi.Invoke(weatherSys, new object[] { pos });
+                                if (val != null) precipitation = Convert.ToDouble(val);
+                            }
+                        }
+                    }
+                    catch { }
+
+                    var climate = _api.World?.BlockAccessor?.GetClimateAt(blockPos, EnumGetClimateMode.NowValues);
+                    return new
+                    {
+                        pos = new { x, y, z },
+                        precipitation,
+                        temperature = climate?.Temperature,
+                        rainfall = climate?.Rainfall
+                    };
+                }
+
+                private object InspectInventory(string playerName)
+                {
+                    var player = ResolvePlayer(playerName);
+                    if (player?.InventoryManager == null) return new { found = false };
+                    var items = new List<object>();
+                    foreach (var invId in new[] { GlobalConstants.hotBarInvClassName, GlobalConstants.backpackInvClassName })
+                    {
+                        var inv = player.InventoryManager.GetOwnInventory(invId);
+                        if (inv == null) continue;
+                        for (int i = 0; i < inv.Count; i++)
+                        {
+                            var slot = inv[i];
+                            if (slot?.Itemstack == null) continue;
+                            items.Add(new
+                            {
+                                inventory = invId,
+                                slotIndex = i,
+                                stack = DescribeStack(slot.Itemstack)
+                            });
+                        }
+                    }
+                    return new { found = true, playerName = player.PlayerName, slots = items };
+                }
+
+                private Task<object> HandleProbeTooltipAsync(JObject body)
+                {
+                    return InvokeOnMainThreadAsync(() =>
+                    {
+                        bool useActive = body.Value<bool?>("useActiveSlot") ?? false;
+                        bool withDebugInfo = body.Value<bool?>("withDebugInfo") ?? true;
+                        ItemSlot slot;
+                        if (useActive)
+                        {
+                            var player = ResolvePlayer(body.Value<string>("playerName"));
+                            slot = player?.InventoryManager?.ActiveHotbarSlot;
+                            if (slot?.Itemstack == null) throw new InvalidOperationException("No active hotbar item to probe.");
+                        }
+                        else
+                        {
+                            var stack = CreateItemStack(
+                                body.Value<string>("itemCode"),
+                                body.Value<string>("blockCode"),
+                                body.Value<int?>("stackSize") ?? 1,
+                                body.Value<string>("attributesJson"));
+                            slot = new DummySlot(stack);
+                        }
+
+                        var sb = new StringBuilder();
+                        slot.Itemstack.Collectible.GetHeldItemInfo(slot, sb, _api.World, withDebugInfo);
+                        return new
+                        {
+                            code = slot.Itemstack.Collectible?.Code?.ToString(),
+                            name = slot.Itemstack.GetName(),
+                            tooltip = sb.ToString()
+                        };
+                    });
+                }
+
+                private Task<object> HandleInteractAsync(JObject body)
+                {
+                    var kind = (body.Value<string>("kind") ?? "").Trim().ToLowerInvariant();
+                    return InvokeOnMainThreadAsync(() =>
+                    {
+                        switch (kind)
+                        {
+                            case "spawn_item":
+                            {
+                                var stack = CreateItemStack(
+                                    body.Value<string>("itemCode"),
+                                    body.Value<string>("blockCode"),
+                                    body.Value<int?>("stackSize") ?? 1,
+                                    body.Value<string>("attributesJson"));
+                                double x = body.Value<double?>("x") ?? _api.World?.DefaultSpawnPosition?.X ?? 0;
+                                double y = body.Value<double?>("y") ?? (_api.World?.DefaultSpawnPosition?.Y ?? 110) + 1;
+                                double z = body.Value<double?>("z") ?? _api.World?.DefaultSpawnPosition?.Z ?? 0;
+                                var entity = _api.World.SpawnItemEntity(stack, new Vec3d(x, y, z));
+                                return new
+                                {
+                                    entityId = entity?.EntityId,
+                                    pos = entity?.Pos != null ? new { x = entity.Pos.X, y = entity.Pos.Y, z = entity.Pos.Z } : null,
+                                    watchedAttributes = entity?.WatchedAttributes?.ToJsonToken()
+                                };
+                            }
+                            case "give_item":
+                            {
+                                var player = ResolvePlayer(body.Value<string>("playerName"))
+                                             ?? throw new InvalidOperationException("No online player found for give_item.");
+                                var stack = CreateItemStack(
+                                    body.Value<string>("itemCode"),
+                                    body.Value<string>("blockCode"),
+                                    body.Value<int?>("stackSize") ?? 1,
+                                    body.Value<string>("attributesJson"));
+                                bool given = player.InventoryManager.TryGiveItemstack(stack);
+                                return new { given, playerName = player.PlayerName };
+                            }
+                            case "drop_active":
+                            {
+                                var player = ResolvePlayer(body.Value<string>("playerName"))
+                                             ?? throw new InvalidOperationException("No online player found for drop_active.");
+                                bool fullStack = body.Value<bool?>("fullStack") ?? false;
+                                bool dropped = player.InventoryManager.DropItem(player.InventoryManager.ActiveHotbarSlot, fullStack);
+                                return new { dropped, playerName = player.PlayerName };
+                            }
+                            case "held_interact":
+                            {
+                                var player = ResolvePlayer(body.Value<string>("playerName"))
+                                             ?? throw new InvalidOperationException("No online player found for held_interact.");
+                                var slot = player.InventoryManager.ActiveHotbarSlot;
+                                if (slot?.Itemstack == null) throw new InvalidOperationException("Active hotbar slot is empty.");
+                                BlockSelection blockSel = null;
+                                if (body.ContainsKey("x") && body.ContainsKey("y") && body.ContainsKey("z"))
+                                {
+                                    blockSel = new BlockSelection
+                                    {
+                                        Position = new BlockPos(body.Value<int>("x"), body.Value<int>("y"), body.Value<int>("z")),
+                                        Face = BlockFacing.UP
+                                    };
+                                }
+                                var handling = EnumHandHandling.NotHandled;
+                                slot.Itemstack.Collectible.OnHeldInteractStart(slot, player.Entity, blockSel, null, true, ref handling);
+                                return new
+                                {
+                                    handling = handling.ToString(),
+                                    activeSlot = DescribeSlot(slot)
+                                };
+                            }
+                            case "set_block":
+                            {
+                                var blockCode = body.Value<string>("blockCode");
+                                if (string.IsNullOrWhiteSpace(blockCode)) throw new ArgumentException("Missing 'blockCode' for set_block.");
+                                var block = _api.World.GetBlock(new AssetLocation(blockCode))
+                                            ?? throw new InvalidOperationException($"Block '{blockCode}' not found.");
+                                var pos = new BlockPos(body.Value<int?>("x") ?? 0, body.Value<int?>("y") ?? 0, body.Value<int?>("z") ?? 0);
+                                _api.World.BlockAccessor.SetBlock(block.Id, pos);
+                                return new { placedCode = block.Code?.ToString(), pos = new { x = pos.X, y = pos.Y, z = pos.Z } };
+                            }
+                            default:
+                                throw new ArgumentException($"Unsupported interact kind '{kind}'.");
+                        }
+                    });
+                }
+
+                private async Task<object> HandleWaitTicksAsync(JObject body)
+                {
+                    int targetTicks = Math.Clamp(body.Value<int?>("ticks") ?? 10, 1, 200);
+                    var tcs = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    long listenerId = 0;
+                    int elapsed = 0;
+
+                    _api.Event.EnqueueMainThreadTask(() =>
+                    {
+                        listenerId = _api.Event.RegisterGameTickListener(_ =>
+                        {
+                            elapsed++;
+                            if (elapsed >= targetTicks)
+                            {
+                                _api.Event.UnregisterGameTickListener(listenerId);
+                                tcs.TrySetResult(OkPayload(new
+                                {
+                                    ticksElapsed = elapsed,
+                                    totalHours = _api.World?.Calendar?.TotalHours ?? 0
+                                }));
+                            }
+                        }, 50);
+                    }, "vsmodbridge-wait");
+
+                    var completed = await Task.WhenAny(tcs.Task, Task.Delay(MainThreadTimeoutMs)).ConfigureAwait(false);
+                    if (completed != tcs.Task)
+                    {
+                        try
+                        {
+                            _api.Event.EnqueueMainThreadTask(() => _api.Event.UnregisterGameTickListener(listenerId), "vsmodbridge-wait-cleanup");
+                        }
+                        catch { }
+                        return ErrorPayload($"wait_ticks timed out after {MainThreadTimeoutMs}ms.", "TimeoutException");
+                    }
+
+                    return await tcs.Task.ConfigureAwait(false);
+                }
+
+                private ItemStack CreateItemStack(string itemCode, string blockCode, int stackSize, string attributesJson)
+                {
+                    int size = Math.Max(1, stackSize);
+                    CollectibleObject obj = null;
+                    if (!string.IsNullOrWhiteSpace(itemCode))
+                    {
+                        obj = _api.World.GetItem(new AssetLocation(itemCode))
+                              ?? (CollectibleObject)_api.World.GetBlock(new AssetLocation(itemCode));
+                    }
+                    else if (!string.IsNullOrWhiteSpace(blockCode))
+                    {
+                        obj = _api.World.GetBlock(new AssetLocation(blockCode));
+                    }
+
+                    if (obj == null)
+                    {
+                        throw new InvalidOperationException($"Could not resolve item/block '{itemCode ?? blockCode}'.");
+                    }
+
+                    var stack = new ItemStack(obj, size);
+                    if (!string.IsNullOrWhiteSpace(attributesJson))
+                    {
+                        var attr = JsonObject.FromJson(attributesJson).ToAttribute();
+                        if (attr is ITreeAttribute tree)
+                        {
+                            stack.Attributes = tree;
+                        }
+                    }
+                    return stack;
+                }
+
+                private static object DescribeSlot(ItemSlot slot) =>
+                    slot?.Itemstack == null ? null : DescribeStack(slot.Itemstack);
+
+                private static object DescribeStack(ItemStack stack) => stack == null
+                    ? null
+                    : new
+                    {
+                        code = stack.Collectible?.Code?.ToString(),
+                        stackSize = stack.StackSize,
+                        attributes = stack.Attributes?.ToJsonToken()
+                    };
+            }
+        }
+        """;
+
+    private static string EscapeXml(string value) =>
+        SecurityElement.Escape(value) ?? "";
+}

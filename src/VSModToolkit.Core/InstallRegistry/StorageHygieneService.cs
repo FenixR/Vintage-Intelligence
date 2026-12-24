@@ -1,3 +1,6 @@
+using Newtonsoft.Json.Linq;
+using VSModToolkit.Core.DebugBridge;
+
 namespace VSModToolkit.Core.InstallRegistry;
 
 public sealed record StoragePruneResult(
@@ -42,6 +45,13 @@ public sealed class StorageHygieneService
 
         // Tier 2: cached compiled runtime dumper mods (rebuildable)
         currentBytes = PruneDirectories(_paths.SandboxDumperCacheDirectory, protectedNormalized, maxBytes, currentBytes, deleted);
+        if (currentBytes <= maxBytes)
+        {
+            return new StoragePruneResult(totalBefore, currentBytes, deleted.Count, deleted);
+        }
+
+        // Tier 2b: cached compiled debug bridge mods (rebuildable)
+        currentBytes = PruneDirectories(_paths.SandboxDebugBridgeCacheDirectory, protectedNormalized, maxBytes, currentBytes, deleted);
         if (currentBytes <= maxBytes)
         {
             return new StoragePruneResult(totalBefore, currentBytes, deleted.Count, deleted);
@@ -131,6 +141,11 @@ public sealed class StorageHygieneService
             NormalizePath(Path.Combine(_paths.SandboxClientDataDirectory, "clientsettings.json"))
         };
 
+        foreach (var file in SafeEnumerateFiles(_paths.SandboxDebugSessionsDirectory, "*.json"))
+        {
+            AddActiveDebugSessionProtections(file, set);
+        }
+
         if (extraProtected is not null)
         {
             foreach (var path in extraProtected)
@@ -143,6 +158,31 @@ public sealed class StorageHygieneService
         }
 
         return set;
+    }
+
+    private static void AddActiveDebugSessionProtections(string descriptorPath, HashSet<string> set)
+    {
+        try
+        {
+            var json = JObject.Parse(File.ReadAllText(descriptorPath));
+            var pid = json.Value<int?>("pid") ?? json.Value<int?>("Pid") ?? 0;
+            var companionPid = json.Value<int?>("companionPid") ?? json.Value<int?>("CompanionPid") ?? 0;
+            if (!SystemDebugProcessLauncher.IsProcessAliveById(pid) && !SystemDebugProcessLauncher.IsProcessAliveById(companionPid))
+            {
+                return;
+            }
+
+            set.Add(NormalizePath(descriptorPath));
+            var runDir = json.Value<string>("runDir") ?? json.Value<string>("RunDir");
+            if (!string.IsNullOrWhiteSpace(runDir))
+            {
+                set.Add(NormalizePath(runDir));
+            }
+        }
+        catch
+        {
+            // Ignore unreadable or malformed session descriptors.
+        }
     }
 
     private static bool IsProtected(string normalizedCandidate, HashSet<string> protectedPaths)

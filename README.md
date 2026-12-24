@@ -48,7 +48,7 @@ The repository (`VSModToolkit.slnx`) is organized into 4 `.NET 10.0` projects pl
 
 | Path | Role |
 | :--- | :--- |
-| `src/VSModToolkit.Core/` | Domain services: multi-version registry, 500 MB storage hygiene pruner, SQLite FTS5 asset & API indexers, `Newtonsoft.Json` relaxed JSON parser, `ICSharpCode.Decompiler`, embedded Tier 1-6 scaffolder, static & 1.23 CIL validator, clean `.zip` mod packager, `Tavis.JsonPatch` load-order simulator, post-load merged asset & runtime registry exporter (`diff` included), isolated sandbox smoke runner, 6-source log analyzer, `PEReader` version diff & porting auditor, and all 14 `[McpServerTool]` definitions. |
+| `src/VSModToolkit.Core/` | Domain services: multi-version registry, 500 MB storage hygiene pruner, SQLite FTS5 asset & API indexers, `Newtonsoft.Json` relaxed JSON parser, `ICSharpCode.Decompiler`, embedded Tier 1-6 scaffolder, static & 1.23 CIL validator, clean `.zip` mod packager, `Tavis.JsonPatch` load-order simulator, post-load merged asset & runtime registry exporter (`diff` included), isolated sandbox smoke runner, 6-source log analyzer, `PEReader` version diff & porting auditor, and all 15 `[McpServerTool]` definitions. |
 | `src/VSModToolkit.MCP/` | Stdio MCP server (`ModelContextProtocol`). All logs route strictly to `stderr` so `stdout` remains pure JSON-RPC. |
 | `src/VSModToolkit.CLI/` | Reflection-driven CLI (`vsmod`) that automatically mirrors every `[McpServerTool]` in `Core` with exact `camelCase` parameter binding and non-zero exit codes on `"ERROR:"` responses. |
 | `tests/VSModToolkit.Tests/` | `135` `xUnit` + `FsCheck.Xunit` unit, property, packaging, storage hygiene, export, and optional live-install integration tests. |
@@ -86,7 +86,7 @@ Zero game binaries, vanilla assets, or credentials are stored in this repository
 # 1. Verify .NET 10 SDK, build Release, publish MCP/CLI + standalone plugin bundle, and register installs
 .\scripts\setup.ps1 -GamePaths "C:\Games\Vintagestory1.22", "C:\Games\VintagestoryPre1.23"
 
-# 2. List all 14 tools via the reflection-parity CLI
+# 2. List all 15 tools via the reflection-parity CLI
 dotnet .\publish\cli\vsmod.dll list-tools
 
 # 3. Inspect registered installs (or set a default alias)
@@ -128,9 +128,9 @@ Run `.\scripts\publish.ps1` first to generate `publish/mcp/`, `publish/cli/`, an
 
 ---
 
-## Complete 14-Tool Reference
+## Complete 15-Tool Reference
 
-All 14 tools share identical `camelCase` parameter names across MCP and `vsmod` CLI.
+All 15 tools share identical `camelCase` parameter names across MCP and `vsmod` CLI.
 
 ### A. Multi-Version Install Registry
 
@@ -258,6 +258,18 @@ dotnet .\publish\cli\vsmod.dll vs_run_smoke_test --modPath "C:\Mods\MyMod" --ver
 
 # GUI client smoke test (Client-only mod)
 dotnet .\publish\cli\vsmod.dll vs_run_smoke_test --modPath "C:\Mods\MyClientMod" --version pre123 --mode client --timeoutSeconds 120 --keepLogs false
+```
+
+#### `vs_debug_session`
+Launches a persistent isolated sandbox session (`server` default, `client`, or `multiplayer`) with an on-demand TFM-matched companion mod (`VSModToolkitBridge`) bound strictly to `127.0.0.1:<ephemeral-port>` with a CSPRNG bearer token (`BR-07` + `BR-08` enforced; `client`/`multiplayer` reuse the existence-only `clientsettings.json` pre-check). Session descriptors persist in `sandbox/debug-sessions/` so both MCP and short-lived `vsmod` CLI invocations share active sessions.
+
+- **Parameters:** `action` (`start|status|exec|inspect|probe_tooltip|interact|wait_ticks|logs|stop`), `sessionId?`, `modPath?`, `version?`, `mode?` (`server`), `side?` (`auto|server|client`), `command?`, `target?`, `payloadJson?`, `includeInstalledModpack?`, `extraModPathsCsv?`, `buildCode?` (`true`), `keepLogs?` (`false`), `timeoutSeconds?` (`120`), `maxLifetimeSeconds?` (`600`).
+
+```powershell
+dotnet .\publish\cli\vsmod.dll vs_debug_session --action start --version pre123 --mode server
+dotnet .\publish\cli\vsmod.dll vs_debug_session --action inspect --sessionId dbg_xxx --target world
+dotnet .\publish\cli\vsmod.dll vs_debug_session --action probe_tooltip --sessionId dbg_xxx --payloadJson '{"itemCode":"game:torch","withDebugInfo":true}'
+dotnet .\publish\cli\vsmod.dll vs_debug_session --action stop --sessionId dbg_xxx
 ```
 
 #### `vs_analyze_logs`

@@ -19,7 +19,7 @@
 
 <hr>
 
-<h3>Capabilities Overview (14 Tools)</h3>
+<h3>Capabilities Overview (15 Tools)</h3>
 <table>
   <thead>
     <tr>
@@ -50,9 +50,9 @@
       <td>Dry-run VS-extended <code>JsonPatch</code> (<code>add</code>, <code>addmerge</code>, <code>addeach</code>, <code>dependsOn</code>, <code>condition</code>, <code>compatibility/</code>) across a full modpack in load order with collision diffs.</td>
     </tr>
     <tr>
-      <td><strong>Isolated Smoke &amp; Log Triage</strong></td>
-      <td><code>vs_run_smoke_test</code>, <code>vs_analyze_logs</code></td>
-      <td>Zero-copy <code>--addModPath</code> headless <code>VintagestoryServer.exe</code> &amp; client <code>Vintagestory.exe</code> smoke runs (<code>BR-08</code> side-mismatch guard) + 6-source <code>modid</code> error attribution.</td>
+      <td><strong>Isolated Smoke, Debug Bridge &amp; Log Triage</strong></td>
+      <td><code>vs_run_smoke_test</code>, <code>vs_debug_session</code>, <code>vs_analyze_logs</code></td>
+      <td>Zero-copy <code>--addModPath</code> headless <code>VintagestoryServer.exe</code> &amp; client <code>Vintagestory.exe</code> smoke runs (<code>BR-08</code> side-mismatch guard), on-demand loopback debug bridge sessions (<code>127.0.0.1</code> + ephemeral bearer token), and 6-source <code>modid</code> error attribution.</td>
     </tr>
     <tr>
       <td><strong>Porting &amp; Version Diff</strong></td>
