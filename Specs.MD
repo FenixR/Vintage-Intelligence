@@ -1,6 +1,6 @@
 # Vintage Story Modding Toolkit (`VSModToolkit`) — Design Specification
 
-**Date:** 2026-12-09  
+**Date:** 2026-12-09 (updated 2026-12-23, `15` tools, post-`#24`)  
 **Status:** Approved by User (Dual Non-Commercial License, Approach A `.NET 10`, Option 2 Live Multi-Mod Verification, Native Inline Execution)
 
 ---
@@ -14,7 +14,7 @@ Build a **portable, free non-commercial toolkit** (`.NET 10` `Core` + `MCP` + `C
 
 ### Goals
 - **Full 6-Tier Modding Spectrum:** Asset overrides & `compatibility/`, VS-extended `JsonPatch`, Content JSON (`variantgroups`, `*byType`, recipes, worldgen, `TagRegistry`, 1.23 `abilities` & `statetrees`), `.NET 10` C# `ModSystem` DLLs, Protobuf networking / Cairo GUI / shaders, and `0Harmony` patching.
-- **Multi-Version Game Profiles (`1.22.7` + `1.23.0+`):** Register local game installations dynamically in user-local config (`%LOCALAPPDATA%\VSModToolkit\installs.json` or `VSMODTOOLKIT_HOME`), supporting `1.23.0-pre.3` and `1.21.6` today and `1.22.7` whenever added.
+- **Multi-Version Game Profiles (`1.21.x` + `1.22.7` + `1.23.0+`):** Register local game installations dynamically in user-local config (`%LOCALAPPDATA%\VSModToolkit\installs.json` or `VSMODTOOLKIT_HOME`), verified across `1.21.6` (`net8.0`), `1.22.7` (`net10.0`), and `1.23.0-pre.3` (`net10.0`).
 - **Two-Stage Verification (Offline Hypothesis + Real Multi-Mod Launch):** Fast offline relaxed-JSON/patch/side-isolation validation plus real `VintagestoryServer.exe` (headless sandbox) and `Vintagestory.exe` (client test world) smoke runs with zero-copy `--addModPath` modpack layering and `modid`-attributed log analysis.
 - **Public Non-Profit Distribution:** Dual licensed (**PolyForm Noncommercial 1.0.0** for code/scripts; **CC BY-NC-SA 4.0** for skills/docs/templates). Zero hardcoded personal paths and zero redistributed Vintage Story binaries or assets.
 
@@ -49,12 +49,12 @@ Build a **portable, free non-commercial toolkit** (`.NET 10` `Core` + `MCP` + `C
 
 | Dimension | VS `1.22.7` (Stable) | VS `1.23.0-pre.3` (Preview) | Toolkit Strategy |
 | :--- | :--- | :--- | :--- |
-| **Runtime & TFM** | `.NET 10` (`net10.0`) | `.NET 10` (`net10.0`) | Unified `net10.0` target (legacy `1.21.6` uses `net8.0` and serves as a read-only cross-version diff baseline until `1.22.7` is installed). |
+| **Runtime & TFM** | `.NET 10` (`net10.0`) | `.NET 10` (`net10.0`) | Unified `net10.0` target; legacy `1.21.6` (`net8.0`) verified for cross-TFM bridge/dumper compile and diffing. |
 | **Side Loading** | Lenient | **Strict side isolation** | Static IL/metadata reference scanner flags client-only namespaces reachable from server/universal entry points (`BR-05`). |
 | **Armor & Wearables** | Pre-overhaul `ItemWearable` | Overhauled armor parts, custom plates & stitching recipes | Porting auditor flags `itemtypes/wearable/*` patches, armor grid recipes, and `ItemWearable` subclasses. |
 | **Entity Multiply** | Implicit `game:` fallback | Defaults `requiresNearbyEntityCodes` / `spawnEntityCodes` to entity domain | Static JSON validator warns whenever entity multiply codes omit an explicit `<domain>:` prefix. |
 | **1.23 Data Assets** | N/A | `AbilityAsset` & `StateTreeAsset` (`$type` polymorphism) | API indexer extracts all concrete `*Definition` subclasses directly from the active install's DLLs. |
-| **Shapes & Binary IO** | Legacy `shade: false` / `BinaryReader` | Truly unshaded `shade: false`; `BinarySpanReader` updates | Porting engine highlights `shade: false` elements and `FromBytes` overrides. |
+| **Shapes & Binary IO** | Legacy `shade: false` / `BinaryReader` / `NatFloat` | Truly unshaded `shade: false`; `BinarySpanReader`; `INatFloat` (`TransitionableProperties`) | Porting engine highlights `shade: false`, `FromBytes` overrides, and `FieldRef` type mismatches (`PORT-123-TRANSITION-INATFLOAT`). |
 
 ---
 
@@ -66,31 +66,41 @@ Build a **portable, free non-commercial toolkit** (`.NET 10` `Core` + `MCP` + `C
 - `tests/VSModToolkit.Tests`: `xUnit` + `FsCheck.Xunit` unit, integration, and property-based tests.
 - `skills/` (Milestone 5): 4 progressive cross-harness `SKILL.md` skills (`modding-vintage-story` `<200w`, `authoring-vs-json-assets` `<500w`, `building-vs-code-mods` `<500w`, `porting-and-debugging-vs-mods` `<500w`).
 
-### 12-Tool Catalog (Milestones 1–4)
+### 15-Tool Catalog (Milestones 1–4 + Post-M5)
 - **M1:** `vs_list_installs`, `vs_register_install`, `vs_search_assets`, `vs_read_asset`, `vs_search_api`, `vs_decompile_type`
 - **M2:** `vs_scaffold_mod`, `vs_validate_mod`, `vs_simulate_patches`
 - **M3:** `vs_run_smoke_test`, `vs_analyze_logs`
 - **M4:** `vs_diff_versions`
+- **Post-M5:** `vs_export_merged_assets` (`server`/`client`/`static`/`diff`), `vs_package_mod` (atomic release `.zip`), `vs_debug_session` (loopback `VSModToolkitBridge` + client `screenshot`)
+
+### Key Guardrail Services
+- `StorageHygieneService`: `500 MB` cap across `cache/` and `sandbox/` (evicts oldest `runs/*` → `dumper-cache/*` → `debug-bridge-cache/*` → `cache/*.db`; protects `installs.json`, `clientsettings.json`, and active debug sessions).
+- `NetworkContractScanner`: Detects `NET-CHANNEL-SIDE`, `NET-PROTO-CLIENT-TYPE`, `NET-PROTO-NO-MEMBERS`, and `NET-REQUIRED-ON-MISMATCH`.
+- `SystemDebugProcessLauncher`: Windows `CreateProcessW` with `bInheritHandles=false` so detached VS children never hang piped CLI/MCP stdio handles.
 
 ---
 
-## 6. EARS Acceptance Criteria (`BR-01` – `BR-10`)
+## 6. EARS Acceptance Criteria (`BR-01` – `BR-13`)
 - **BR-01:** WHEN no install is configured, tools SHALL resolve `%LOCALAPPDATA%\VSModToolkit\installs.json` (overridable via `VSMODTOOLKIT_HOME`) and `VINTAGE_STORY` env var, emitting registration guidance with zero hardcoded paths.
 - **BR-02:** WHEN parsing JSON with unquoted keys, `//` or `/* */` comments, or trailing commas, `RelaxedJsonParser` (`Newtonsoft.Json`) SHALL parse cleanly without false syntax errors.
 - **BR-03:** WHEN any search returns `0` matches, the tool SHALL report searched scope and nearest fuzzy suggestions rather than empty output.
-- **BR-04:** WHEN a `[McpServerTool]` method is added in `VSModToolkit.Core`, `VSModToolkit.CLI` SHALL automatically expose and invoke it via reflection with zero manual CLI wiring.
-- **BR-05:** WHEN validating a `Universal` or `Server` C# mod `.dll`, IF server-reachable code references `Vintagestory.API.Client`, `Cairo`, or `OpenTK`, `vs_validate_mod` SHALL emit `1.23-SIDE-VIOLATION`.
+- **BR-04:** WHEN a `[McpServerTool]` method is added in `VSModToolkit.Core`, `VSModToolkit.CLI` SHALL automatically expose and invoke it via reflection with zero manual CLI wiring (`15` tools verified).
+- **BR-05:** WHEN validating a `Universal` or `Server` C# mod `.dll`, IF server-reachable code references `Vintagestory.API.Client`, `Cairo`, or `OpenTK`, `vs_validate_mod` SHALL emit `1.23-SIDE-VIOLATION` (allowlisting shared `INetworkChannel`; isolate client-only code via `[MethodImpl(MethodImplOptions.NoInlining)]` or client-only `ModSystem`).
 - **BR-06:** WHEN validating `*byType` objects, IF an earlier wildcard matches a superset of a later key, `vs_validate_mod` SHALL emit `UNREACHABLE-BYTYPE-BRANCH`.
-- **BR-07:** WHEN executing smoke tests, `SandboxSmokeRunner` SHALL enforce an isolated `--dataPath` and `--logPath` under `sandbox/runs/` and SHALL reject live production `Data` paths.
-- **BR-08:** WHEN `vs_run_smoke_test` is invoked in `server` mode on a `"side": "Client"` mod, it SHALL refuse silent pass and direct to `client` smoke mode.
-- **BR-09:** WHEN a target VS version (e.g. `1.22.7`) is not registered locally, porting/validation tools SHALL apply built-in static `1.22.7 <-> 1.23.0` rules and clearly note live binary diff awaits `vs_register_install`.
+- **BR-07:** WHEN executing smoke tests, debug sessions, or client exports, `SandboxSmokeRunner` / `DebugBridgeSessionService` / `MergedAssetExportService` SHALL enforce isolated `--dataPath` and `--logPath` under `sandbox/`, reject live production `Data` paths, and use an **existence-only** check on `clientsettings.json` (never read, print, copy, or log contents).
+- **BR-08:** WHEN `vs_run_smoke_test` or `vs_debug_session` is invoked in `server` mode on a `"side": "Client"` mod, it SHALL refuse silent pass and direct to `mode: "client"` or `"multiplayer"`.
+- **BR-09:** WHEN a target VS version is not registered locally, porting/validation tools SHALL apply built-in static `1.22.7 <-> 1.23.0` rules and clearly note live binary diff awaits `vs_register_install`.
 - **BR-10:** WHEN authoring each skill in M5, the author SHALL complete RED→GREEN→REFACTOR subagent pressure testing and keep router `<200w` / specialist `<500w`.
+- **BR-11:** WHEN running `vs_debug_session`, the bridge SHALL bind strictly to `127.0.0.1` with a CSPRNG bearer token, watchdog auto-stop, and detached `bInheritHandles=false` launch on Windows; `action: "screenshot"` SHALL refuse `mode: "server"`, validate `.png` + protected paths, route strictly to `ClientPort`, and return path/dimensions/bytes only (never base64-inline PNG bytes).
+- **BR-12:** WHEN packaging with `vs_package_mod`, output SHALL exclude dev files and game DLLs, verify root `modinfo.json`, write atomically, and refuse protected VS/OS directories.
+- **BR-13:** WHEN exporting with `vs_export_merged_assets`, output SHALL live outside the 500 MB `cache/`+`sandbox/` cap (default `<cwd>/merged-assets/<worldKey>/`), require `_manifest.json` before wiping non-empty directories, and support `mode: "diff"`.
 
 ---
 
-## 7. 5-Milestone Delivery Roadmap
+## 7. Delivery Roadmap (M1–M5 + Post-M5)
 1. **M1 — Foundation, Registry & API/Asset Indexer (`#1`–`#5`):** Repo, `.NET 10` `Core`/`MCP`/`CLI`/`Tests`, `scripts/*.ps1`, install registry, relaxed JSON SQLite asset indexer, PEReader API + XML doc indexer, ILSpy decompiler, MCP+CLI reflection parity.
 2. **M2 — Scaffolder, Static Validator & Patch Simulator (`#6`–`#8`):** Mod templates (Tier 1–6), `vs_scaffold_mod`, `vs_validate_mod` (`BR-02`, `BR-05`, `BR-06`), `vs_simulate_patches` with modpack load order.
 3. **M3 — Sandbox Smoke Runner & Multi-Mod Log Analyzer (`#9`–`#10`):** `vs_run_smoke_test` (Headless `VintagestoryServer.exe` + Client `Vintagestory.exe` with `--addModPath` layering) + `vs_analyze_logs`.
 4. **M4 — Cross-Version Diff & Porting Engine (`#11`–`#12`):** `vs_diff_versions` (binary C# + JSON schema diff + built-in `1.22.7 <-> 1.23.0` migration rules).
 5. **M5 — TDD Skill Suite & Plugin Packaging (`#13`–`#15`):** RED→GREEN→REFACTOR skills + `plugin.json` / `.mcp.json` cross-harness packaging.
+6. **Post-M5 (`#16`–`#24`):** `StorageHygieneService` (500 MB cap), `vs_export_merged_assets` (`server`/`client`/`static`/`diff`), `NetworkContractScanner` + `includeNetworking`, `mode: "multiplayer"`, `vs_package_mod`, `v0.1.0` release, ModDB HTML compliance, `PORT-123-TRANSITION-INATFLOAT`, `#21` existence-only login pre-check, `#22` `serverCommands` + bounded `keepOpen`, `#23` `vs_debug_session` loopback bridge, and `#24` client `screenshot` capture (on `feature/in-game-phase3-screenshots`). Pending: `#25` full `mutator --max-workers 2` pass in a fresh session.
