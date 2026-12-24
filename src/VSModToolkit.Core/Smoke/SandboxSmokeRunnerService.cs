@@ -39,6 +39,13 @@ public sealed class SandboxSmokeRunnerService
         "bin", "obj", ".git", ".vs", "node_modules"
     };
 
+    internal static bool HasClientSessionFile(string clientDataPath) =>
+        File.Exists(Path.Combine(clientDataPath, "clientsettings.json"));
+
+    internal static string BuildClientAuthRequiredMessage(string clientDataPath, string mode) =>
+        $"Client sandbox profile at '{clientDataPath}' has no cached Vintage Story login session yet. " +
+        $"Launch Vintagestory.exe once with --dataPath \"{clientDataPath}\" to sign in cleanly without touching your production Data folder, then re-run {mode} smoke tests.";
+
     private readonly InstallRegistryService _registry;
     private readonly LogAnalyzerService _logAnalyzer;
     private readonly ISmokeProcessRunner _processRunner;
@@ -127,6 +134,26 @@ public sealed class SandboxSmokeRunnerService
 
         // BR-07: Hard-reject any data/log path overlapping live production or game folders.
         ValidateIsolatedSandboxPaths(dataPath, logPath, profile);
+
+        // Pre-check session file existence only (never read/print/copy clientsettings.json).
+        if (mode is "client" or "multiplayer" && !HasClientSessionFile(_registry.Paths.SandboxClientDataDirectory))
+        {
+            var clientDataDir = _registry.Paths.SandboxClientDataDirectory;
+            return new SmokeTestReport(
+                IsSuccess: false,
+                Outcome: SmokeOutcome.ClientAuthRequired,
+                Mode: mode,
+                TargetVersion: profile.VersionId,
+                ModId: modId,
+                ModSide: modSide,
+                SandboxDataPath: clientDataDir,
+                SandboxLogPath: "",
+                LogsRetained: false,
+                DurationSeconds: 0,
+                ExitCode: null,
+                SummaryMessage: BuildClientAuthRequiredMessage(clientDataDir, mode),
+                LogReport: null);
+        }
 
         var sw = Stopwatch.StartNew();
         var clientWorldName = $"vsmodsmoke_{runId}";
@@ -245,9 +272,7 @@ public sealed class SandboxSmokeRunnerService
                     LogsRetained: request.KeepLogs,
                     DurationSeconds: Math.Round(sw.Elapsed.TotalSeconds, 2),
                     ExitCode: procResult.ExitCode,
-                    SummaryMessage:
-                        $"Client sandbox profile at '{dataPath}' has no cached Vintage Story login session yet. " +
-                        $"Launch Vintagestory.exe once with --dataPath \"{dataPath}\" to sign in cleanly without touching your production Data folder, then re-run client smoke tests.",
+                    SummaryMessage: BuildClientAuthRequiredMessage(dataPath, mode),
                     LogReport: logReport);
             }
 
@@ -432,9 +457,7 @@ public sealed class SandboxSmokeRunnerService
                 LogsRetained: request.KeepLogs,
                 DurationSeconds: Math.Round(sw.Elapsed.TotalSeconds, 2),
                 ExitCode: clientProcResult?.ExitCode ?? serverProcResult.ExitCode,
-                SummaryMessage:
-                    $"Client sandbox profile at '{clientDataPath}' has no cached Vintage Story login session yet. " +
-                    $"Launch Vintagestory.exe once with --dataPath \"{clientDataPath}\" to sign in cleanly without touching your production Data folder, then re-run multiplayer smoke tests.",
+                SummaryMessage: BuildClientAuthRequiredMessage(clientDataPath, "multiplayer"),
                 LogReport: serverLogReport,
                 ClientLogReport: clientLogReport);
         }
