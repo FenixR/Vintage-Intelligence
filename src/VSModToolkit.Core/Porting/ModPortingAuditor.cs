@@ -835,7 +835,7 @@ public sealed partial class ModPortingAuditor
                             $"Referenced method `{uninstParent}.{memberName}({string.Join(", ", pTypes)})` was not found in VS {toSnapshot.VersionId}.",
                             $"Inspect `{uninstParent}` with `vs_decompile_type` on VS {toSnapshot.VersionId} for updated overloads.");
                     }
-                    else if (resolved.Obsolete is not null)
+                    else if (resolved.Obsolete is not null && !IsRequiredMembersCtorObsolete(resolved))
                     {
                         var sev = resolved.Obsolete.IsError ? PortingSeverity.Error : PortingSeverity.Warning;
                         var msg = string.IsNullOrWhiteSpace(resolved.Obsolete.Message) ? "" : $": \"{resolved.Obsolete.Message}\"";
@@ -861,17 +861,43 @@ public sealed partial class ModPortingAuditor
                             $"Referenced field `{uninstParent}.{memberName}` was not found in VS {toSnapshot.VersionId}.",
                             null);
                     }
-                    else if (resolvedField.Obsolete is not null)
+                    else
                     {
-                        var sev = resolvedField.Obsolete.IsError ? PortingSeverity.Error : PortingSeverity.Warning;
-                        var msg = string.IsNullOrWhiteSpace(resolvedField.Obsolete.Message) ? "" : $": \"{resolvedField.Obsolete.Message}\"";
-                        addFinding(
-                            "PORT-API-OBSOLETE",
-                            sev,
-                            displayPath,
-                            null,
-                            $"Referenced field `{uninstParent}.{memberName}` is `[Obsolete]` in VS {toSnapshot.VersionId}{msg}.",
-                            null);
+                        string? refFieldType = null;
+                        try
+                        {
+                            refFieldType = mref.DecodeFieldSignature(sigProvider, genericContext: null);
+                        }
+                        catch
+                        {
+                        }
+
+                        if (!string.IsNullOrEmpty(refFieldType) &&
+                            !string.IsNullOrEmpty(resolvedField.ReturnOrFieldType) &&
+                            !refFieldType.Contains('!') &&
+                            !resolvedField.ReturnOrFieldType.Contains('!') &&
+                            !string.Equals(refFieldType, resolvedField.ReturnOrFieldType, StringComparison.Ordinal))
+                        {
+                            addFinding(
+                                "PORT-API-MISSING-MEMBER",
+                                PortingSeverity.Error,
+                                displayPath,
+                                null,
+                                $"Referenced field `{uninstParent}.{memberName}` changed type from `{refFieldType}` to `{resolvedField.ReturnOrFieldType}` in VS {toSnapshot.VersionId} (`MissingFieldException` at runtime).",
+                                $"Recompile against VS {toSnapshot.VersionId}, or assign via cached `FieldInfo.SetValue` for single-DLL compatibility.");
+                        }
+                        else if (resolvedField.Obsolete is not null)
+                        {
+                            var sev = resolvedField.Obsolete.IsError ? PortingSeverity.Error : PortingSeverity.Warning;
+                            var msg = string.IsNullOrWhiteSpace(resolvedField.Obsolete.Message) ? "" : $": \"{resolvedField.Obsolete.Message}\"";
+                            addFinding(
+                                "PORT-API-OBSOLETE",
+                                sev,
+                                displayPath,
+                                null,
+                                $"Referenced field `{uninstParent}.{memberName}` is `[Obsolete]` in VS {toSnapshot.VersionId}{msg}.",
+                                null);
+                        }
                     }
                 }
             }
@@ -990,6 +1016,11 @@ public sealed partial class ModPortingAuditor
 
         return null;
     }
+
+    private static bool IsRequiredMembersCtorObsolete(ApiMemberSnapshot member)
+        => member.Name == ".ctor" &&
+           member.Obsolete is { IsError: true } obs &&
+           (obs.Message?.Contains("required members", StringComparison.OrdinalIgnoreCase) ?? false);
 
     private static ApiMemberSnapshot? ResolveFieldInHierarchy(
         BinaryApiSnapshot snapshot,

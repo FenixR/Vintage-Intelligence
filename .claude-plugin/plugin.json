@@ -1,7 +1,7 @@
 {
   "name": "vsmodtoolkit",
   "version": "0.1.0",
-  "description": "Engine-verified Vintage Story 1.22.7 & 1.23.0 modding toolkit: 12 MCP/CLI tools and 4 TDD-verified modding skills.",
+  "description": "Engine-verified Vintage Story 1.21, 1.22.7 & 1.23.0 modding toolkit: 14 MCP/CLI tools and 4 TDD-verified modding skills.",
   "author": {
     "name": "FNXR"
   },
