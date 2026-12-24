@@ -36,6 +36,90 @@ public sealed class StorageHygieneTests : IDisposable
 
         Assert.Equal(0, result.DeletedCount);
         Assert.True(Directory.Exists(run));
+
+        // Exact boundary (totalBefore == maxBytes) must also be a no-op.
+        var exactResult = _hygiene.PruneIfNeeded(maxBytesOverride: 100);
+        Assert.Equal(0, exactResult.DeletedCount);
+        Assert.Equal(100, exactResult.BytesBefore);
+        Assert.True(Directory.Exists(run));
+    }
+
+    [Fact]
+    public void MeasureHomeDirectoryBytes_AndPruneIfNeeded_HandleMissingHomeDirectory()
+    {
+        var missingPaths = new ToolkitPaths(Path.Combine(_tempHome, "does_not_exist"));
+        var missingHygiene = new StorageHygieneService(missingPaths);
+
+        Assert.Equal(0, missingHygiene.MeasureHomeDirectoryBytes());
+        var result = missingHygiene.PruneIfNeeded(maxBytesOverride: 0);
+        Assert.Equal(0, result.BytesBefore);
+        Assert.Equal(0, result.BytesAfter);
+        Assert.Equal(0, result.DeletedCount);
+    }
+
+    [Fact]
+    public void PruneIfNeeded_StopsAtExactBoundary_AndReachesZeroWhenAllDeleted()
+    {
+        var oldRun = Path.Combine(_paths.SandboxRunsDirectory, "run_old");
+        var newRun = Path.Combine(_paths.SandboxRunsDirectory, "run_new");
+        Directory.CreateDirectory(oldRun);
+        Directory.CreateDirectory(newRun);
+        File.WriteAllBytes(Path.Combine(oldRun, "old.bin"), new byte[500]);
+        File.WriteAllBytes(Path.Combine(newRun, "new.bin"), new byte[500]);
+        Directory.SetLastWriteTimeUtc(oldRun, DateTime.UtcNow.AddHours(-2));
+        Directory.SetLastWriteTimeUtc(newRun, DateTime.UtcNow.AddMinutes(-5));
+
+        var dumper = Path.Combine(_paths.SandboxDumperCacheDirectory, "d1");
+        Directory.CreateDirectory(dumper);
+        File.WriteAllBytes(Path.Combine(dumper, "d.dll"), new byte[500]);
+
+        // Deleting oldRun (500) brings 1500 -> exactly 1000, so newRun and dumper stay.
+        var exact = _hygiene.PruneIfNeeded(maxBytesOverride: 1000);
+        Assert.Equal(1, exact.DeletedCount);
+        Assert.Equal(1000, exact.BytesAfter);
+        Assert.False(Directory.Exists(oldRun));
+        Assert.True(Directory.Exists(newRun));
+        Assert.True(Directory.Exists(dumper));
+
+        // Deleting everything brings BytesAfter to exactly 0 (not 1).
+        var zero = _hygiene.PruneIfNeeded(maxBytesOverride: 0);
+        Assert.Equal(0, zero.BytesAfter);
+        Assert.Equal(2, zero.DeletedCount);
+
+        // File-tier exact boundary and zero result.
+        var oldDb = Path.Combine(_paths.CacheDirectory, "a.db");
+        var newDb = Path.Combine(_paths.CacheDirectory, "b.db");
+        File.WriteAllBytes(oldDb, new byte[400]);
+        File.WriteAllBytes(newDb, new byte[400]);
+        File.SetLastWriteTimeUtc(oldDb, DateTime.UtcNow.AddHours(-2));
+        File.SetLastWriteTimeUtc(newDb, DateTime.UtcNow.AddMinutes(-5));
+
+        var exactFile = _hygiene.PruneIfNeeded(maxBytesOverride: 400);
+        Assert.Equal(1, exactFile.DeletedCount);
+        Assert.Equal(400, exactFile.BytesAfter);
+        Assert.False(File.Exists(oldDb));
+        Assert.True(File.Exists(newDb));
+
+        var zeroFile = _hygiene.PruneIfNeeded(maxBytesOverride: 0);
+        Assert.Equal(0, zeroFile.BytesAfter);
+        Assert.False(File.Exists(newDb));
+    }
+
+    [Fact]
+    public void PruneIfNeeded_StopsAfterBridgeCacheTierWithoutDeletingCacheDbs()
+    {
+        var bridge = Path.Combine(_paths.SandboxDebugBridgeCacheDirectory, "b1");
+        Directory.CreateDirectory(bridge);
+        File.WriteAllBytes(Path.Combine(bridge, "b.dll"), new byte[600]);
+
+        var db = Path.Combine(_paths.CacheDirectory, "keep.db");
+        File.WriteAllBytes(db, new byte[400]);
+
+        var result = _hygiene.PruneIfNeeded(maxBytesOverride: 400);
+        Assert.Equal(1, result.DeletedCount);
+        Assert.Equal(400, result.BytesAfter);
+        Assert.False(Directory.Exists(bridge));
+        Assert.True(File.Exists(db));
     }
 
     [Fact]

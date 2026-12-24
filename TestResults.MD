@@ -1,8 +1,13 @@
 # Test Results — VSModToolkit
 
-Last updated: `2026-12-23` (`feature/in-game-phase3-screenshots` `1033afa`, `#24` on top of `dev` `3d18cfc`)
+Last updated: `2026-12-24` (`chore/task-25-mutator-pass`, `#25` on top of `dev` `4007659`)
 
 | Suite / Check | Result | Notes |
+| :--- | :--- | :--- |
+| `scripts/build.ps1 -Configuration Debug` (`#25`) | Succeeded (`0` warnings, `0` errors) | Full solution build (`15` tools). |
+| `scripts/test.ps1 -Configuration Debug` (offline, `#25`) | **`179/179` passed** (`0` failed, `0` skipped, `22s`) | `+4` targeted boundary/behavior tests across `StorageHygieneTests.cs` (`+3`) and `DebugBridgeTests.cs` (`+1`). |
+| `mutator --max-workers 2 --mutate-all` (`#25`, Run 1) | `72/142` killed (`50.7%`, `31` uncovered, `35m30s`) | No `--no-restore` override. `DebugBridgeModTemplate.cs`: `2/2` (`100%`). `IDebugProcessLauncher.cs`: `15` killed, `2` Windows-equivalent (`pid <= 0`/`0->1`). `DebugBridgeTools.cs`: `2` killed, `8` equivalent `ConfigureAwait(false)`. |
+| `mutator --max-workers 2 --since-last-run` (`#25`, Run 2) | **`80/113` killed (`70.8%`, `17` uncovered, `14m43s`)** | `DebugBridgeSessionService.cs` + `StorageHygieneService.cs`. `PruneDirectories`/`PruneFiles`/`GetDirectorySizeSafe`/`BuildProtectedSet`/`IsProtected`/`WaitTicksAsync`/`GetLogs`/`LoadLiveDescriptor`/`NormalizeDir`/`ResolveTargetPort`/`ToActionResult` all **`100%`**. Remaining survivors are equivalent/defensive (`ConfigureAwait(false)`, redundant early-return `<=`, `pid ?? 0->1`, `overwrite: true`, `UseShellExecute = false`, `CreateNoWindow = true`, `includeWarnings: true`, `Length: > 0`). `.metrics/` and `target/` removed. |
 | :--- | :--- | :--- |
 | `scripts/build.ps1 -Configuration Debug` | Succeeded (`0` warnings, `0` errors) | Full solution build (`15` tools). |
 | `scripts/test.ps1 -Configuration Debug` (offline, `#24`) | **`175/175` passed** (`0` failed, `0` skipped, `0` warnings) | Includes `+4` screenshot unit tests in `DebugBridgeTests` (total `17` tests), `McpAndCliParityTests` (`15` tools), and `SkillAndPluginPackagingTests`. |
