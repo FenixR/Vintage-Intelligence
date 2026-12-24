@@ -493,6 +493,8 @@ public static class DebugBridgeModTemplate
                             return (200, await HandleInteractAsync(body).ConfigureAwait(false));
                         case "/wait_ticks":
                             return (200, await HandleWaitTicksAsync(body).ConfigureAwait(false));
+                        case "/screenshot":
+                            return (200, await HandleScreenshotAsync(body).ConfigureAwait(false));
                         case "/shutdown":
                             return (200, OkPayload(new { shuttingDown = true }));
                         default:
@@ -932,6 +934,183 @@ public static class DebugBridgeModTemplate
                     }
 
                     return await tcs.Task.ConfigureAwait(false);
+                }
+
+                private Task<object> HandleScreenshotAsync(JObject body)
+                {
+                    if (_capiObj == null)
+                    {
+                        return Task.FromResult(ErrorPayload("screenshot requires a client bridge (mode='client' or 'multiplayer' with side='client')."));
+                    }
+
+                    var outputPath = body.Value<string>("outputPath");
+                    if (string.IsNullOrWhiteSpace(outputPath))
+                    {
+                        return Task.FromResult(ErrorPayload("Missing required 'outputPath'."));
+                    }
+
+                    int? width = body.Value<int?>("width");
+                    int? height = body.Value<int?>("height");
+                    bool scaleScreenshot = body.Value<bool?>("scaleScreenshot") ?? false;
+                    bool flip = body.Value<bool?>("flip") ?? true;
+                    return CaptureScreenshotOnClientAsync(_capiObj, outputPath, width, height, scaleScreenshot, flip);
+                }
+
+                [MethodImpl(MethodImplOptions.NoInlining)]
+                private async Task<object> CaptureScreenshotOnClientAsync(
+                    object capiObj,
+                    string outputPath,
+                    int? width,
+                    int? height,
+                    bool scaleScreenshot,
+                    bool flip)
+                {
+                    var capi = (ICoreClientAPI)capiObj;
+                    var tcs = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    var renderer = new OneShotScreenshotRenderer(capi, outputPath, width, height, scaleScreenshot, flip, tcs, OkPayload, ErrorPayload);
+
+                    capi.Event.EnqueueMainThreadTask(() =>
+                    {
+                        try
+                        {
+                            capi.Event.RegisterRenderer(renderer, EnumRenderStage.AfterFinalComposition, "vsmodbridge-screenshot");
+                        }
+                        catch (Exception ex)
+                        {
+                            tcs.TrySetResult(ErrorPayload(ex.Message, ex.GetType().Name, ex.StackTrace));
+                        }
+                    }, "vsmodbridge-screenshot-reg");
+
+                    var completed = await Task.WhenAny(tcs.Task, Task.Delay(10000)).ConfigureAwait(false);
+                    if (completed != tcs.Task)
+                    {
+                        try
+                        {
+                            capi.Event.EnqueueMainThreadTask(() =>
+                                capi.Event.UnregisterRenderer(renderer, EnumRenderStage.AfterFinalComposition),
+                                "vsmodbridge-screenshot-cleanup");
+                        }
+                        catch { }
+                        return ErrorPayload("Screenshot timed out after 10000ms waiting for a rendered frame.", "TimeoutException");
+                    }
+
+                    return await tcs.Task.ConfigureAwait(false);
+                }
+
+                private sealed class OneShotScreenshotRenderer : IRenderer
+                {
+                    private readonly ICoreClientAPI _capi;
+                    private readonly string _outputPath;
+                    private readonly int? _width;
+                    private readonly int? _height;
+                    private readonly bool _scaleScreenshot;
+                    private readonly bool _flip;
+                    private readonly TaskCompletionSource<object> _tcs;
+                    private readonly System.Func<object, object> _ok;
+                    private readonly System.Func<string, string, string, object> _err;
+                    private int _done;
+
+                    public double RenderOrder => 1.0;
+                    public int RenderRange => 0;
+
+                    public OneShotScreenshotRenderer(
+                        ICoreClientAPI capi,
+                        string outputPath,
+                        int? width,
+                        int? height,
+                        bool scaleScreenshot,
+                        bool flip,
+                        TaskCompletionSource<object> tcs,
+                        System.Func<object, object> ok,
+                        System.Func<string, string, string, object> err)
+                    {
+                        _capi = capi;
+                        _outputPath = outputPath;
+                        _width = width;
+                        _height = height;
+                        _scaleScreenshot = scaleScreenshot;
+                        _flip = flip;
+                        _tcs = tcs;
+                        _ok = ok;
+                        _err = err;
+                    }
+
+                    public void OnRenderFrame(float deltaTime, EnumRenderStage stage)
+                    {
+                        if (Interlocked.Exchange(ref _done, 1) != 0) return;
+                        try
+                        {
+                            int w = Math.Clamp(_width ?? _capi.Render.FrameWidth, 64, 3840);
+                            int h = Math.Clamp(_height ?? _capi.Render.FrameHeight, 64, 2160);
+                            var bitmapObj = GrabScreenshotCrossVersion(_capi, w, h, _scaleScreenshot, _flip);
+                            if (!(bitmapObj is BitmapRef bitmap))
+                            {
+                                throw new InvalidOperationException("GrabScreenshot returned null or unexpected type.");
+                            }
+
+                            using (bitmap)
+                            {
+                                var dir = Path.GetDirectoryName(_outputPath);
+                                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                                bitmap.Save(_outputPath);
+                                var bytes = new FileInfo(_outputPath).Length;
+                                _tcs.TrySetResult(_ok(new
+                                {
+                                    path = _outputPath,
+                                    width = bitmap.Width,
+                                    height = bitmap.Height,
+                                    bytes
+                                }));
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            _tcs.TrySetResult(_err(ex.Message, ex.GetType().Name, ex.StackTrace));
+                        }
+                        finally
+                        {
+                            try { _capi.Event.UnregisterRenderer(this, EnumRenderStage.AfterFinalComposition); } catch { }
+                        }
+                    }
+
+                    private static object GrabScreenshotCrossVersion(ICoreClientAPI capi, int w, int h, bool scaleScreenshot, bool flip)
+                    {
+                        var argTypes = new[] { typeof(int), typeof(int), typeof(bool), typeof(bool), typeof(bool) };
+                        var args = new object[] { w, h, scaleScreenshot, flip, false };
+
+                        // Path A: 1.22.7+ / 1.23.0+ IRenderAPI.GrabScreenshot
+                        var renderMi = capi.Render.GetType().GetMethod("GrabScreenshot", BindingFlags.Instance | BindingFlags.Public, null, argTypes, null);
+                        if (renderMi != null)
+                        {
+                            return renderMi.Invoke(capi.Render, args);
+                        }
+
+                        // Path B: 1.21.x ScreenManager.Platform.GrabScreenshot fallback
+                        Type smType = null;
+                        foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+                        {
+                            smType = asm.GetType("Vintagestory.Client.NoObf.ScreenManager", false);
+                            if (smType != null) break;
+                        }
+                        if (smType == null)
+                        {
+                            throw new MissingMethodException("Neither IRenderAPI.GrabScreenshot nor ScreenManager.Platform.GrabScreenshot was found.");
+                        }
+
+                        var platformProp = smType.GetProperty("Platform", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                        var platformField = smType.GetField("Platform", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                        var platform = platformProp != null ? platformProp.GetValue(null) : platformField?.GetValue(null);
+                        if (platform == null)
+                        {
+                            throw new InvalidOperationException("ScreenManager.Platform is null.");
+                        }
+
+                        var platMi = platform.GetType().GetMethod("GrabScreenshot", BindingFlags.Instance | BindingFlags.Public, null, argTypes, null)
+                                     ?? throw new MissingMethodException("Platform.GrabScreenshot(int,int,bool,bool,bool) not found.");
+                        return platMi.Invoke(platform, args);
+                    }
+
+                    public void Dispose() { }
                 }
 
                 private ItemStack CreateItemStack(string itemCode, string blockCode, int stackSize, string attributesJson)

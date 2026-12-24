@@ -437,4 +437,129 @@ public sealed class DebugBridgeTests : IDisposable
         Assert.Contains("exited before debug bridge became ready", failedStart.Summary);
         Assert.Single(failingLauncher.Stopped);
     }
+
+    [Fact]
+    public async Task CaptureScreenshot_RefusesHeadlessServerSession()
+    {
+        var profile = _registry.ResolveInstall("test123");
+        PreSeedBridgeCache(profile);
+
+        var http = new FakeBridgeHttpClient();
+        var launcher = new FakeProcessLauncher();
+        var service = new DebugBridgeSessionService(_registry, _logAnalyzer, _hygiene, http, launcher, _paths);
+
+        var started = await service.StartSessionAsync(new DebugSessionStartRequest(Mode: "server", Version: "test123", TimeoutSeconds: 20));
+        Assert.True(started.IsSuccess);
+        http.Calls.Clear();
+
+        var shot = await service.CaptureScreenshotAsync(started.SessionId!);
+        Assert.False(shot.IsSuccess);
+        Assert.Contains("client bridge", shot.Summary);
+        Assert.Empty(http.Calls);
+
+        await service.StopSessionAsync(started.SessionId!);
+    }
+
+    [Fact]
+    public void CaptureScreenshot_RejectsProtectedPathsAndNonPngExtension()
+    {
+        var profile = _registry.ResolveInstall("test123");
+
+        Assert.Throws<InvalidOperationException>(() =>
+            DebugBridgeSessionService.ResolveAndValidateScreenshotPath("dbg_1", Path.Combine(_tempRoot, "shot.jpg"), profile));
+        Assert.Throws<InvalidOperationException>(() =>
+            DebugBridgeSessionService.ResolveAndValidateScreenshotPath("dbg_1", Path.Combine(_fakeGameDir, "shot.png"), profile));
+        Assert.Throws<InvalidOperationException>(() =>
+            DebugBridgeSessionService.ResolveAndValidateScreenshotPath("dbg_1", Path.Combine(_fakeGameDir, "Data", "shot.png"), profile));
+
+        var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        if (!string.IsNullOrWhiteSpace(appData))
+        {
+            Assert.Throws<InvalidOperationException>(() =>
+                DebugBridgeSessionService.ResolveAndValidateScreenshotPath("dbg_1", Path.Combine(appData, "shot.png"), profile));
+            Assert.Throws<InvalidOperationException>(() =>
+                DebugBridgeSessionService.ResolveAndValidateScreenshotPath("dbg_1", Path.Combine(appData, "VintagestoryData", "shot.png"), profile));
+        }
+
+        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (!string.IsNullOrWhiteSpace(localAppData))
+        {
+            Assert.Throws<InvalidOperationException>(() =>
+                DebugBridgeSessionService.ResolveAndValidateScreenshotPath("dbg_1", Path.Combine(localAppData, "shot.png"), profile));
+        }
+
+        var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (!string.IsNullOrWhiteSpace(userProfile))
+        {
+            Assert.Throws<InvalidOperationException>(() =>
+                DebugBridgeSessionService.ResolveAndValidateScreenshotPath("dbg_1", Path.Combine(userProfile, "shot.png"), profile));
+        }
+
+        var driveRoot = Path.GetPathRoot(Path.GetFullPath(_tempRoot));
+        if (!string.IsNullOrWhiteSpace(driveRoot))
+        {
+            Assert.Throws<InvalidOperationException>(() =>
+                DebugBridgeSessionService.ResolveAndValidateScreenshotPath("dbg_1", Path.Combine(driveRoot, "shot.png"), profile));
+        }
+
+        var validCustom = Path.Combine(_tempRoot, "custom", "shot.png");
+        Assert.Equal(Path.GetFullPath(validCustom), DebugBridgeSessionService.ResolveAndValidateScreenshotPath("dbg_1", validCustom, profile));
+    }
+
+    [Fact]
+    public async Task CaptureScreenshot_DefaultsToTempScreenshots_AndRoutesToClientPort()
+    {
+        var profile = _registry.ResolveInstall("test123");
+        PreSeedBridgeCache(profile);
+
+        Directory.CreateDirectory(_paths.SandboxClientDataDirectory);
+        File.WriteAllText(Path.Combine(_paths.SandboxClientDataDirectory, "clientsettings.json"), "{}");
+
+        var http = new FakeBridgeHttpClient
+        {
+            Handler = (_, _, path, body) => path == "/screenshot"
+                ? new DebugBridgeResponse(true, "client", new JObject
+                {
+                    ["path"] = body?.Value<string>("outputPath"),
+                    ["width"] = 1280,
+                    ["height"] = 720,
+                    ["bytes"] = 4096
+                }, null, null, null)
+                : new DebugBridgeResponse(true, "server", new JObject { ["ready"] = true }, null, null, null)
+        };
+        var launcher = new FakeProcessLauncher();
+        var service = new DebugBridgeSessionService(_registry, _logAnalyzer, _hygiene, http, launcher, _paths);
+        var tools = new DebugBridgeTools(service);
+
+        var mp = await service.StartSessionAsync(new DebugSessionStartRequest(Mode: "multiplayer", Version: "test123", TimeoutSeconds: 20));
+        Assert.True(mp.IsSuccess, mp.Summary);
+
+        var desc = JsonConvert.DeserializeObject<DebugSessionDescriptor>(
+            File.ReadAllText(Path.Combine(_paths.SandboxDebugSessionsDirectory, $"{mp.SessionId}.json")))!;
+        http.Calls.Clear();
+
+        var toolOut = await tools.DebugSession("screenshot", sessionId: mp.SessionId);
+        Assert.Contains("# Debug Session (screenshot): OK", toolOut);
+        Assert.Contains("1280", toolOut);
+
+        var call = Assert.Single(http.Calls, c => c.Path == "/screenshot");
+        Assert.Equal(desc.ClientPort, call.Port);
+        var sentPath = call.Body?.Value<string>("outputPath") ?? "";
+        Assert.Contains(Path.Combine("temp", "vs-screenshots"), sentPath);
+        Assert.EndsWith(".png", sentPath, StringComparison.OrdinalIgnoreCase);
+
+        await service.StopSessionAsync(mp.SessionId!);
+    }
+
+    [Fact]
+    public void DebugBridgeModTemplate_ContainsCrossVersionGrabScreenshotFallback()
+    {
+        var source = DebugBridgeModTemplate.BuildSourceCode();
+        Assert.Contains("case \"/screenshot\":", source);
+        Assert.Contains("EnumRenderStage.AfterFinalComposition", source);
+        Assert.Contains("GetMethod(\"GrabScreenshot\"", source);
+        Assert.Contains("Vintagestory.Client.NoObf.ScreenManager", source);
+        Assert.Contains("UnregisterRenderer", source);
+        Assert.Contains("bitmap.Save(_outputPath)", source);
+    }
 }
