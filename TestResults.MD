@@ -1,8 +1,11 @@
 # Test Results — VSModToolkit
 
-Last updated: `2026-12-24` (`chore/task-25-mutator-pass`, `#25` on top of `dev` `4007659`)
+Last updated: `2026-12-24` (`bugfix/screenshot-capture-gui` `25cfe8b`, merged `c66a5df`)
 
 | Suite / Check | Result | Notes |
+| :--- | :--- | :--- |
+| Live `pre123` (`1.23.0-pre.3`) GUI `screenshot` (`25cfe8b`) | **`PASS`** (`27s`, `1920 × 1080`) | `EnumRenderStage.Done` captured full GUI/HUD (`1,530,342` bytes: chat, minimap, hotbar, bars, Customize Skin dialog); `Crashes: 0, Target errors: 0, Background errors: 0, Loaded mods: 4`. |
+| `ub-mode` (`DebugBridgeModTemplate.cs`, `25cfe8b`) | Clean (`100.0%`) | `crapper` max CRAP **`3.0`** (`100%` cov), `dryer` `0` duplicates, `mutator` **`2/2` (`100.0%`, `0` survived)**. `.metrics/` and `target/` removed. |
 | :--- | :--- | :--- |
 | `scripts/build.ps1 -Configuration Debug` (`#25`) | Succeeded (`0` warnings, `0` errors) | Full solution build (`15` tools). |
 | `scripts/test.ps1 -Configuration Debug` (offline, `#25`) | **`180/180` passed** (`0` failed, `0` skipped, `22s`) | `+5` targeted boundary/behavior tests across `StorageHygieneTests.cs` (`+3`) and `DebugBridgeTests.cs` (`+2`). |
