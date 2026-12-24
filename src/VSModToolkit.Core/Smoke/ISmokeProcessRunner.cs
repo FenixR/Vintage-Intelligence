@@ -15,12 +15,14 @@ public sealed record SmokeProcessSpec(
     string PrimaryLogFileName,
     int TimeoutSeconds,
     int GracefulShutdownSeconds = 20,
-    bool IsHeadlessServer = true
+    bool IsHeadlessServer = true,
+    bool GracefulStopOnTimeout = false
 );
 
 public sealed record SmokeMonitorContext(
     string? LatestOutputLine,
-    string LogFileSnapshot
+    string LogFileSnapshot,
+    Action<string>? SendStdinLine = null
 );
 
 public sealed record SmokeProcessResult(

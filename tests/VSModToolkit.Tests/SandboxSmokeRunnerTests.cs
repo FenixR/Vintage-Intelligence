@@ -3,6 +3,7 @@ using VSModToolkit.Core.InstallRegistry;
 using VSModToolkit.Core.Logging;
 using VSModToolkit.Core.Scaffolding;
 using VSModToolkit.Core.Smoke;
+using VSModToolkit.Core.Tools;
 
 namespace VSModToolkit.Tests;
 
@@ -664,6 +665,362 @@ public sealed class SandboxSmokeRunnerTests : IDisposable
 
         Assert.False(report.IsSuccess);
         Assert.Equal(SmokeOutcome.CrashedOrFailed, report.Outcome);
+    }
+
+    [Fact]
+    public void ParseServerCommands_SplitsNewlinesAndSemicolons_TrimsAndSkipsBlank()
+    {
+        Assert.Empty(SandboxSmokeRunnerService.ParseServerCommands(null));
+        Assert.Empty(SandboxSmokeRunnerService.ParseServerCommands("   ; \r\n "));
+
+        var parsed = SandboxSmokeRunnerService.ParseServerCommands(" /time set day ; \n /weather setpattern rain\r\n; /stats ");
+        Assert.Equal(["/time set day", "/weather setpattern rain", "/stats"], parsed);
+    }
+
+    [Fact]
+    public void RunSmokeTest_RejectsServerCommands_InClientMode()
+    {
+        EnsureFakeClientSession();
+        var modDir = CreateModDir("cmdclient", "Content", "Client");
+        bool invoked = false;
+        var fake = new FakeProcessRunner((_, _) =>
+        {
+            invoked = true;
+            return new SmokeProcessResult(0, false, false, "", "");
+        });
+
+        var runner = new SandboxSmokeRunnerService(_registry, new LogAnalyzerService(), fake);
+        var ex = Assert.Throws<InvalidOperationException>(() =>
+            runner.RunSmokeTest(new SmokeRunRequest(modDir, Mode: "client", ServerCommands: ["/time set day"])));
+
+        Assert.False(invoked);
+        Assert.Contains("serverCommands", ex.Message);
+        Assert.Contains("vs_debug_session", ex.Message);
+    }
+
+    [Fact]
+    public void RunSmokeTest_ServerMode_DispatchesServerCommandsOnce_DwellsAndStops()
+    {
+        var modDir = CreateModDir("cmdsrv", "Content", "Universal");
+        var sentCommands = new List<string>();
+        var signals = new List<SmokeSignal>();
+        SmokeProcessSpec? capturedSpec = null;
+
+        var fake = new FakeProcessRunner((spec, monitor) =>
+        {
+            capturedSpec = spec;
+            var mainLog = Path.Combine(spec.LogDirectory, "server-main.log");
+            File.WriteAllText(mainLog, """
+                1.1.2026 12:00:00 [Notification] Mods, sorted by dependency: game, survival, cmdsrv
+                1.1.2026 12:00:02 [Event] Dedicated Server now running on 127.0.0.1!
+                """);
+
+            // First poll: readiness triggers command dispatch and dwells for commandWaitSeconds (1s)
+            signals.Add(monitor(new SmokeMonitorContext("Dedicated Server now running", "", cmd => sentCommands.Add(cmd))));
+            // Second poll immediately: still dwelling, must not re-dispatch
+            signals.Add(monitor(new SmokeMonitorContext("Time set to day", "   ", cmd => sentCommands.Add(cmd))));
+            // Wait past dwell window, then emit long output to verify bounded excerpt
+            Thread.Sleep(1100);
+            signals.Add(monitor(new SmokeMonitorContext(new string('A', 9000), "", cmd => sentCommands.Add(cmd))));
+            return new SmokeProcessResult(0, false, true, "", "");
+        });
+
+        var runner = new SandboxSmokeRunnerService(_registry, new LogAnalyzerService(), fake);
+        var report = runner.RunSmokeTest(new SmokeRunRequest(
+            modDir,
+            Mode: "server",
+            ServerCommands: ["/time set day", "  ", "/weather setpattern rain"],
+            CommandWaitSeconds: 1,
+            KeepOpen: false));
+
+        Assert.True(report.IsSuccess, report.SummaryMessage);
+        Assert.True(capturedSpec!.IsHeadlessServer);
+        Assert.False(capturedSpec!.GracefulStopOnTimeout);
+        Assert.Equal(["/time set day", "/weather setpattern rain"], sentCommands);
+        Assert.Equal(["/time set day", "/weather setpattern rain"], report.ExecutedCommands);
+        Assert.Equal([SmokeSignal.Continue, SmokeSignal.Continue, SmokeSignal.SendServerStop], signals);
+        Assert.NotNull(report.CommandOutputExcerpt);
+        Assert.Contains("Time set to day", report.CommandOutputExcerpt!);
+        Assert.InRange(report.CommandOutputExcerpt!.Length, 100, 8_192);
+        Assert.DoesNotContain("keepOpen", report.SummaryMessage);
+    }
+
+    [Fact]
+    public void RunSmokeTest_ServerMode_SingleCommandAndNegativeWait_DispatchesWithoutDwelling()
+    {
+        var modDir = CreateModDir("cmdone", "Content", "Universal");
+        var sentCommands = new List<string>();
+        var fake = new FakeProcessRunner((spec, monitor) =>
+        {
+            File.WriteAllText(Path.Combine(spec.LogDirectory, "server-main.log"), """
+                1.1.2026 12:00:00 [Notification] Mods, sorted by dependency: game, survival, cmdone
+                1.1.2026 12:00:02 [Event] Dedicated Server now running
+                """);
+            var sig = monitor(new SmokeMonitorContext("Dedicated Server now running", "", cmd => sentCommands.Add(cmd)));
+            Assert.Equal(SmokeSignal.SendServerStop, sig);
+            return new SmokeProcessResult(0, false, true, "", "");
+        });
+
+        var runner = new SandboxSmokeRunnerService(_registry, new LogAnalyzerService(), fake);
+        var report = runner.RunSmokeTest(new SmokeRunRequest(modDir, Mode: "server", ServerCommands: ["/help"], CommandWaitSeconds: -5));
+
+        Assert.True(report.IsSuccess, report.SummaryMessage);
+        Assert.Equal(["/help"], sentCommands);
+        Assert.Equal(["/help"], report.ExecutedCommands);
+        Assert.Null(report.CommandOutputExcerpt);
+    }
+
+    [Fact]
+    public void CommandHelpers_ShouldDwell_AppendBounded_AndGetFileLength_HandleBoundaries()
+    {
+        var now = new DateTime(2026, 12, 23, 12, 0, 0, DateTimeKind.Utc);
+        Assert.False(SandboxSmokeRunnerService.ShouldDwellForCommands(false, 5, now, now));
+        Assert.False(SandboxSmokeRunnerService.ShouldDwellForCommands(true, 0, now, now));
+        Assert.False(SandboxSmokeRunnerService.ShouldDwellForCommands(true, 2, null, now));
+        Assert.True(SandboxSmokeRunnerService.ShouldDwellForCommands(true, 1, now.AddMilliseconds(-999), now));
+        Assert.False(SandboxSmokeRunnerService.ShouldDwellForCommands(true, 1, now.AddSeconds(-1), now));
+
+        var sb = new System.Text.StringBuilder();
+        SandboxSmokeRunnerService.AppendBoundedCommandOutput(sb, "   ");
+        Assert.Equal(0, sb.Length);
+
+        SandboxSmokeRunnerService.AppendBoundedCommandOutput(sb, "first");
+        Assert.Equal("first", sb.ToString());
+
+        sb.Clear();
+        sb.Append('a');
+        SandboxSmokeRunnerService.AppendBoundedCommandOutput(sb, "b");
+        Assert.Equal("a" + Environment.NewLine + "b", sb.ToString());
+
+        sb.Clear();
+        sb.Append(new string('x', 8_192));
+        SandboxSmokeRunnerService.AppendBoundedCommandOutput(sb, "overflow");
+        Assert.Equal(8_192, sb.Length);
+
+        var sepLen = Environment.NewLine.Length;
+        sb.Clear();
+        sb.Append(new string('x', 8_192 - sepLen));
+        SandboxSmokeRunnerService.AppendBoundedCommandOutput(sb, "no_room");
+        Assert.Equal(8_192 - sepLen, sb.Length);
+
+        sb.Clear();
+        sb.Append(new string('x', 8_192 - sepLen - 2));
+        SandboxSmokeRunnerService.AppendBoundedCommandOutput(sb, "abcdef");
+        Assert.Equal(8_192, sb.Length);
+        Assert.EndsWith(Environment.NewLine + "ab", sb.ToString());
+
+        Assert.Equal(0, SandboxSmokeRunnerService.GetFileLengthSafe(Path.Combine(_tempRoot, "missing_log.txt")));
+    }
+
+    [Theory]
+    [InlineData("server", "Universal", true)]
+    [InlineData("server", "Universal", false)]
+    [InlineData("client", "Client", true)]
+    [InlineData("client", "Client", false)]
+    public void RunSmokeTest_KeepOpen_SuppressesAutoStop_AndSetsGracefulStopOnTimeout(string mode, string side, bool timedOut)
+    {
+        EnsureFakeClientSession();
+        var modDir = CreateModDir($"keepopen_{mode}", "Content", side);
+        SmokeProcessSpec? capturedSpec = null;
+        SmokeSignal? signal = null;
+
+        var fake = new FakeProcessRunner((spec, monitor) =>
+        {
+            capturedSpec = spec;
+            var logName = mode == "server" ? "server-main.log" : "client-main.log";
+            var readyLine = mode == "server"
+                ? "1.1.2026 12:00:02 [Event] Dedicated Server now running"
+                : "1.1.2026 12:00:02 [Notification] Received level finalize";
+            File.WriteAllText(Path.Combine(spec.LogDirectory, logName), $"""
+                1.1.2026 12:00:00 [Notification] Mods, sorted by dependency: game, survival, keepopen_{mode}
+                {readyLine}
+                """);
+            signal = monitor(new SmokeMonitorContext(readyLine, ""));
+            return new SmokeProcessResult(0, timedOut, timedOut, "", "");
+        });
+
+        var runner = new SandboxSmokeRunnerService(_registry, new LogAnalyzerService(), fake);
+        var report = runner.RunSmokeTest(new SmokeRunRequest(
+            modDir,
+            Mode: mode,
+            TimeoutSeconds: 45,
+            KeepOpen: true,
+            CommandWaitSeconds: 0));
+
+        Assert.True(report.IsSuccess, report.SummaryMessage);
+        Assert.Equal(SmokeOutcome.Completed, report.Outcome);
+        Assert.Equal(mode == "server", capturedSpec!.IsHeadlessServer);
+        Assert.True(capturedSpec!.GracefulStopOnTimeout);
+        Assert.Equal(SmokeSignal.Continue, signal);
+        Assert.Contains(timedOut ? "keepOpen bounded timeout reached at 45s" : "keepOpen ended after manual close", report.SummaryMessage);
+    }
+
+    [Fact]
+    public void RunSmokeTest_KeepOpen_WhenNotReady_StillReportsTimeoutOrFailure()
+    {
+        EnsureFakeClientSession();
+        var modDir = CreateModDir("keepopen_fail", "Content", "Universal");
+        var fake = new FakeProcessRunner((_, _) => new SmokeProcessResult(1, true, false, "", "boom"));
+        var runner = new SandboxSmokeRunnerService(_registry, new LogAnalyzerService(), fake);
+
+        var report = runner.RunSmokeTest(new SmokeRunRequest(modDir, Mode: "server", KeepOpen: true, TimeoutSeconds: 15));
+        Assert.False(report.IsSuccess);
+        Assert.Equal(SmokeOutcome.TimedOut, report.Outcome);
+        Assert.DoesNotContain("keepOpen", report.SummaryMessage);
+
+        var mpFake = new FakeProcessRunner((spec, monitor) =>
+        {
+            if (spec.IsHeadlessServer)
+            {
+                File.WriteAllText(Path.Combine(spec.LogDirectory, "server-main.log"), "1.1.2026 12:00:00 [Event] Dedicated Server now running\n");
+                monitor(new SmokeMonitorContext("Dedicated Server now running", ""));
+                return new SmokeProcessResult(0, false, true, "", "");
+            }
+            return new SmokeProcessResult(1, true, false, "", "client timed out");
+        });
+        var mpRunner = new SandboxSmokeRunnerService(_registry, new LogAnalyzerService(), mpFake);
+        var mpReport = mpRunner.RunSmokeTest(new SmokeRunRequest(modDir, Mode: "multiplayer", KeepOpen: true, TimeoutSeconds: 15));
+        Assert.False(mpReport.IsSuccess);
+        Assert.Equal(SmokeOutcome.TimedOut, mpReport.Outcome);
+        Assert.DoesNotContain("keepOpen", mpReport.SummaryMessage);
+    }
+
+    [Fact]
+    public void RunSmokeTest_Multiplayer_DispatchesServerCommandsAfterJoin_AndRespectsKeepOpen()
+    {
+        EnsureFakeClientSession();
+        var modDir = CreateModDir("mpcmd", "Content", "Universal");
+        var sentCommands = new List<string>();
+        var clientSignals = new List<SmokeSignal>();
+        SmokeProcessSpec? serverSpecCaptured = null;
+        SmokeProcessSpec? clientSpecCaptured = null;
+
+        var fake = new FakeProcessRunner((spec, monitor) =>
+        {
+            if (spec.IsHeadlessServer)
+            {
+                serverSpecCaptured = spec;
+                File.WriteAllText(Path.Combine(spec.LogDirectory, "server-main.log"), """
+                    1.1.2026 12:00:00 [Notification] Mods, sorted by dependency: game, survival, mpcmd
+                    1.1.2026 12:00:02 [Event] Dedicated Server now running on 127.0.0.1!
+                    """);
+                monitor(new SmokeMonitorContext("Dedicated Server now running", "", cmd => sentCommands.Add(cmd)));
+                return new SmokeProcessResult(0, false, true, "", "");
+            }
+
+            clientSpecCaptured = spec;
+            var serverLog = Path.Combine(Path.GetDirectoryName(spec.LogDirectory)!, "server-logs", "server-main.log");
+            File.AppendAllText(serverLog, "\n1.1.2026 12:00:03 [Notification] Tester 127.0.0.1:50003 joins.\n");
+            File.WriteAllText(Path.Combine(spec.LogDirectory, "client-main.log"), """
+                1.1.2026 12:00:03 [Notification] Mods, sorted by dependency: game, survival, mpcmd
+                1.1.2026 12:00:04 [Notification] Received level finalize
+                """);
+
+            clientSignals.Add(monitor(new SmokeMonitorContext("Received level finalize", "")));
+            File.AppendAllText(serverLog, "1.1.2026 12:00:05 [Notification] Ok, time set to day\n");
+            clientSignals.Add(monitor(new SmokeMonitorContext("Idle", "")));
+            return new SmokeProcessResult(0, true, true, "", "");
+        });
+
+        var runner = new SandboxSmokeRunnerService(_registry, new LogAnalyzerService(), fake);
+        var report = runner.RunSmokeTest(new SmokeRunRequest(
+            modDir,
+            Mode: "multiplayer",
+            ServerCommands: ["/time set day"],
+            CommandWaitSeconds: 0,
+            KeepOpen: true,
+            TimeoutSeconds: 60));
+
+        Assert.True(report.IsSuccess, report.SummaryMessage);
+        Assert.True(serverSpecCaptured!.GracefulStopOnTimeout);
+        Assert.True(clientSpecCaptured!.GracefulStopOnTimeout);
+        Assert.Equal(["/time set day"], sentCommands);
+        Assert.Equal(["/time set day"], report.ExecutedCommands);
+        Assert.All(clientSignals, s => Assert.Equal(SmokeSignal.Continue, s));
+        Assert.Contains("Ok, time set to day", report.CommandOutputExcerpt!);
+        Assert.Contains("keepOpen bounded timeout reached at 60s", report.SummaryMessage);
+    }
+
+    [Fact]
+    public void SmokeTools_FormatsExecutedCommandsAndExcerpt()
+    {
+        var modDir = CreateModDir("toolcmd", "Content", "Universal");
+        var sent = new List<string>();
+        var fake = new FakeProcessRunner((spec, monitor) =>
+        {
+            File.WriteAllText(Path.Combine(spec.LogDirectory, "server-main.log"), """
+                1.1.2026 12:00:00 [Notification] Mods, sorted by dependency: game, survival, toolcmd
+                1.1.2026 12:00:02 [Event] Dedicated Server now running
+                """);
+            monitor(new SmokeMonitorContext("Dedicated Server now running", "", cmd => sent.Add(cmd)));
+            monitor(new SmokeMonitorContext("Current time: 12:00", ""));
+            return new SmokeProcessResult(0, false, true, "", "");
+        });
+
+        var tools = new SmokeTools(new SandboxSmokeRunnerService(_registry, new LogAnalyzerService(), fake));
+        var output = tools.RunSmokeTest(
+            modPath: modDir,
+            mode: "server",
+            serverCommands: "/time get",
+            commandWaitSeconds: 0,
+            keepOpen: false);
+
+        Assert.Equal(["/time get"], sent);
+        Assert.Contains("## Server Commands", output);
+        Assert.Contains("`/time get`", output);
+        Assert.Contains("Current time: 12:00", output);
+
+        var noCmdOutput = tools.RunSmokeTest(modPath: modDir, mode: "server", serverCommands: null, commandWaitSeconds: 0);
+        Assert.DoesNotContain("## Server Commands", noCmdOutput);
+    }
+
+    [Fact]
+    public void SystemSmokeProcessRunner_SendsAtomicStdinLine_AndGracefulStopsOnTimeout()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var logDir = Path.Combine(_tempRoot, "sysrunner_logs");
+        Directory.CreateDirectory(logDir);
+
+        var runner = new SystemSmokeProcessRunner();
+        bool sent = false;
+        var script = "$l = [Console]::ReadLine(); if ($l -eq '/echo hi') { [Console]::WriteLine('ECHO:' + $l); } while ($true) { $s = [Console]::ReadLine(); if ($s -eq '/stop') { [Console]::WriteLine('STOPPED'); exit 0 } }";
+        var spec = new SmokeProcessSpec(
+            FileName: "powershell.exe",
+            WorkingDirectory: _tempRoot,
+            Arguments: ["-NoProfile", "-Command", script],
+            LogDirectory: logDir,
+            PrimaryLogFileName: "server-main.log",
+            TimeoutSeconds: 10,
+            GracefulShutdownSeconds: 5,
+            IsHeadlessServer: true,
+            GracefulStopOnTimeout: true);
+
+        var result = runner.Run(spec, ctx =>
+        {
+            if (!sent && ctx.SendStdinLine is not null)
+            {
+                sent = true;
+                ctx.SendStdinLine("   \r\n");
+                ctx.SendStdinLine("/echo hi\r\n");
+            }
+            return SmokeSignal.Continue;
+        });
+
+        Assert.True(sent);
+        Assert.True(result.TimedOut);
+        Assert.True(result.StopSignalSent);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Contains("ECHO:/echo hi", result.StdOut);
+        Assert.Contains("STOPPED", result.StdOut);
+
+        var hardKillSpec = spec with { GracefulStopOnTimeout = false };
+        var hardKillResult = runner.Run(hardKillSpec, _ => SmokeSignal.Continue);
+        Assert.True(hardKillResult.TimedOut);
+        Assert.False(hardKillResult.StopSignalSent);
     }
 
     private void EnsureFakeClientSession()

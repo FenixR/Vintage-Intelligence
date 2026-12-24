@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO.Compression;
 using System.Net;
 using System.Net.Sockets;
+using System.Text;
 using Newtonsoft.Json.Linq;
 using VSModToolkit.Core.Assets;
 using VSModToolkit.Core.InstallRegistry;
@@ -38,6 +39,13 @@ public sealed class SandboxSmokeRunnerService
     {
         "bin", "obj", ".git", ".vs", "node_modules"
     };
+
+    private const int MaxCommandOutputChars = 8_192;
+
+    internal static IReadOnlyList<string> ParseServerCommands(string? rawCommands) =>
+        string.IsNullOrWhiteSpace(rawCommands)
+            ? []
+            : rawCommands.Split(['\r', '\n', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
     internal static bool HasClientSessionFile(string clientDataPath) =>
         File.Exists(Path.Combine(clientDataPath, "clientsettings.json"));
@@ -81,6 +89,17 @@ public sealed class SandboxSmokeRunnerService
         {
             throw new InvalidOperationException($"Invalid smoke mode '{request.Mode}'. Expected 'server', 'client', or 'multiplayer'.");
         }
+
+        var commands = request.ServerCommands?
+            .Where(c => !string.IsNullOrWhiteSpace(c))
+            .Select(c => c.Trim())
+            .ToList() ?? [];
+        if (commands.Count > 0 && mode == "client")
+        {
+            throw new InvalidOperationException(
+                "serverCommands is only supported in 'server' and 'multiplayer' modes because Vintagestory.exe has no ServerConsole stdin. Use mode=\"server\"/\"multiplayer\" or vs_debug_session.");
+        }
+        var commandWaitSec = Math.Clamp(request.CommandWaitSeconds, 0, 30);
 
         var profile = _registry.ResolveInstall(request.Version);
         var (modId, modSide, modInfoError) = ReadModIdentity(fullModPath, isZip);
@@ -200,6 +219,8 @@ public sealed class SandboxSmokeRunnerService
                     modSide,
                     runDir,
                     modSearchDirs,
+                    commands,
+                    commandWaitSec,
                     sw);
             }
 
@@ -210,6 +231,10 @@ public sealed class SandboxSmokeRunnerService
 
             bool readyObserved = false;
             bool authRequiredObserved = false;
+            bool commandsDispatched = false;
+            DateTime? commandsDispatchedUtc = null;
+            var executedCommands = new List<string>();
+            var commandOutputSb = new StringBuilder();
 
             var spec = new SmokeProcessSpec(
                 FileName: exePath,
@@ -218,7 +243,8 @@ public sealed class SandboxSmokeRunnerService
                 LogDirectory: logPath,
                 PrimaryLogFileName: primaryLogFile,
                 TimeoutSeconds: timeoutSec,
-                IsHeadlessServer: mode == "server");
+                IsHeadlessServer: mode == "server",
+                GracefulStopOnTimeout: request.KeepOpen);
 
             var procResult = _processRunner.Run(spec, ctx =>
             {
@@ -228,7 +254,31 @@ public sealed class SandboxSmokeRunnerService
                     if (ContainsServerReady(combined))
                     {
                         readyObserved = true;
-                        return SmokeSignal.SendServerStop;
+                    }
+
+                    if (readyObserved)
+                    {
+                        if (commands.Count > 0 && !commandsDispatched)
+                        {
+                            foreach (var cmd in commands)
+                            {
+                                ctx.SendStdinLine?.Invoke(cmd);
+                                executedCommands.Add(cmd);
+                            }
+                            commandsDispatched = true;
+                            commandsDispatchedUtc = DateTime.UtcNow;
+                        }
+                        else if (commandsDispatched)
+                        {
+                            AppendBoundedCommandOutput(commandOutputSb, combined);
+                        }
+
+                        if (ShouldDwellForCommands(commandsDispatched, commandWaitSec, commandsDispatchedUtc, DateTime.UtcNow))
+                        {
+                            return SmokeSignal.Continue;
+                        }
+
+                        return request.KeepOpen ? SmokeSignal.Continue : SmokeSignal.SendServerStop;
                     }
                 }
                 else
@@ -242,7 +292,7 @@ public sealed class SandboxSmokeRunnerService
                     if (combined.Contains("Received level finalize", StringComparison.OrdinalIgnoreCase))
                     {
                         readyObserved = true;
-                        return SmokeSignal.TerminateClientWindow;
+                        return request.KeepOpen ? SmokeSignal.Continue : SmokeSignal.TerminateClientWindow;
                     }
                 }
 
@@ -317,6 +367,14 @@ public sealed class SandboxSmokeRunnerService
 
             var outcome = isSuccess ? SmokeOutcome.Completed : SmokeOutcome.CrashedOrFailed;
             var summary = BuildSummaryMessage(isSuccess, mode, modId, milestoneReady, modLoaded, modDisabled, crashes, targetErrors, bgErrors, logReport, procResult);
+            if (request.KeepOpen && milestoneReady)
+            {
+                summary += procResult.TimedOut
+                    ? $" (keepOpen bounded timeout reached at {timeoutSec}s)"
+                    : " (keepOpen ended after manual close)";
+            }
+
+            var excerpt = commandOutputSb.Length > 0 ? commandOutputSb.ToString().Trim() : null;
 
             return new SmokeTestReport(
                 IsSuccess: isSuccess,
@@ -331,7 +389,9 @@ public sealed class SandboxSmokeRunnerService
                 DurationSeconds: Math.Round(sw.Elapsed.TotalSeconds, 2),
                 ExitCode: procResult.ExitCode,
                 SummaryMessage: summary,
-                LogReport: logReport);
+                LogReport: logReport,
+                ExecutedCommands: executedCommands.Count > 0 ? executedCommands : null,
+                CommandOutputExcerpt: excerpt);
         }
         finally
         {
@@ -348,6 +408,8 @@ public sealed class SandboxSmokeRunnerService
         string? modSide,
         string runDir,
         List<string> modSearchDirs,
+        IReadOnlyList<string> commands,
+        int commandWaitSec,
         Stopwatch sw)
     {
         var serverExe = ResolveExecutablePath(profile.GamePath, "server");
@@ -375,6 +437,11 @@ public sealed class SandboxSmokeRunnerService
         bool clientFinalized = false;
         bool serverPlayerJoined = false;
         bool authRequiredObserved = false;
+        bool commandsDispatched = false;
+        DateTime? commandsDispatchedUtc = null;
+        long serverLogOffset = 0;
+        var executedCommands = new List<string>();
+        var commandOutputSb = new StringBuilder();
         SmokeProcessResult? clientProcResult = null;
 
         var serverSpec = new SmokeProcessSpec(
@@ -384,7 +451,8 @@ public sealed class SandboxSmokeRunnerService
             LogDirectory: serverLogPath,
             PrimaryLogFileName: "server-main.log",
             TimeoutSeconds: timeoutSec,
-            IsHeadlessServer: true);
+            IsHeadlessServer: true,
+            GracefulStopOnTimeout: request.KeepOpen);
 
         var serverMainLogFile = Path.Combine(serverLogPath, "server-main.log");
 
@@ -395,6 +463,7 @@ public sealed class SandboxSmokeRunnerService
             {
                 serverReadyObserved = true;
                 clientStarted = true;
+                var serverSendStdin = serverCtx.SendStdinLine;
                 var remainingSec = Math.Clamp(timeoutSec - (int)sw.Elapsed.TotalSeconds, 15, timeoutSec);
                 var clientSpec = new SmokeProcessSpec(
                     FileName: clientExe,
@@ -403,7 +472,8 @@ public sealed class SandboxSmokeRunnerService
                     LogDirectory: clientLogPath,
                     PrimaryLogFileName: "client-main.log",
                     TimeoutSeconds: remainingSec,
-                    IsHeadlessServer: false);
+                    IsHeadlessServer: false,
+                    GracefulStopOnTimeout: request.KeepOpen);
 
                 clientProcResult = _processRunner.Run(clientSpec, clientCtx =>
                 {
@@ -426,11 +496,37 @@ public sealed class SandboxSmokeRunnerService
 
                     if (clientFinalized && serverPlayerJoined)
                     {
-                        return SmokeSignal.TerminateClientWindow;
+                        if (commands.Count > 0 && !commandsDispatched)
+                        {
+                            serverLogOffset = GetFileLengthSafe(serverMainLogFile);
+                            foreach (var cmd in commands)
+                            {
+                                serverSendStdin?.Invoke(cmd);
+                                executedCommands.Add(cmd);
+                            }
+                            commandsDispatched = true;
+                            commandsDispatchedUtc = DateTime.UtcNow;
+                        }
+                        else if (commandsDispatched)
+                        {
+                            AppendBoundedCommandOutput(commandOutputSb, SystemSmokeProcessRunner.ReadIncrementalLogChunkSafe(serverMainLogFile, ref serverLogOffset));
+                        }
+
+                        if (ShouldDwellForCommands(commandsDispatched, commandWaitSec, commandsDispatchedUtc, DateTime.UtcNow))
+                        {
+                            return SmokeSignal.Continue;
+                        }
+
+                        return request.KeepOpen ? SmokeSignal.Continue : SmokeSignal.TerminateClientWindow;
                     }
 
                     return SmokeSignal.Continue;
                 });
+
+                if (commandsDispatched)
+                {
+                    AppendBoundedCommandOutput(commandOutputSb, SystemSmokeProcessRunner.ReadIncrementalLogChunkSafe(serverMainLogFile, ref serverLogOffset));
+                }
 
                 return SmokeSignal.SendServerStop;
             }
@@ -532,6 +628,15 @@ public sealed class SandboxSmokeRunnerService
             bgErrors,
             serverLogReport ?? clientLogReport,
             clientProcResult ?? serverProcResult);
+        if (request.KeepOpen && milestoneReady)
+        {
+            var timedOut = clientProcResult?.TimedOut == true || serverProcResult.TimedOut;
+            summary += timedOut
+                ? $" (keepOpen bounded timeout reached at {timeoutSec}s)"
+                : " (keepOpen ended after manual close)";
+        }
+
+        var excerpt = commandOutputSb.Length > 0 ? commandOutputSb.ToString().Trim() : null;
 
         return new SmokeTestReport(
             IsSuccess: isSuccess,
@@ -547,7 +652,9 @@ public sealed class SandboxSmokeRunnerService
             ExitCode: clientProcResult?.ExitCode ?? serverProcResult.ExitCode,
             SummaryMessage: summary,
             LogReport: serverLogReport,
-            ClientLogReport: clientLogReport);
+            ClientLogReport: clientLogReport,
+            ExecutedCommands: executedCommands.Count > 0 ? executedCommands : null,
+            CommandOutputExcerpt: excerpt);
     }
 
     private LogAnalysisReport? AnalyzeLogsIfPresent(string logDir, string? modId) =>
@@ -564,6 +671,38 @@ public sealed class SandboxSmokeRunnerService
         (report?.DisabledMods.Any(d =>
             d.ModId.Equals(modId, StringComparison.OrdinalIgnoreCase) &&
             IsUnexpectedSideDisable(mode, modSide, d.Side)) ?? false);
+
+    internal static bool ShouldDwellForCommands(bool dispatched, int waitSeconds, DateTime? dispatchedUtc, DateTime nowUtc) =>
+        dispatched && waitSeconds > 0 && dispatchedUtc.HasValue && (nowUtc - dispatchedUtc.Value).TotalSeconds < waitSeconds;
+
+    internal static void AppendBoundedCommandOutput(StringBuilder sb, string text)
+    {
+        var remaining = MaxCommandOutputChars - sb.Length;
+        if (string.IsNullOrWhiteSpace(text) || remaining <= 0)
+        {
+            return;
+        }
+
+        var trimmed = text.Trim();
+        if (sb.Length > 0)
+        {
+            var sepLen = Environment.NewLine.Length;
+            if (remaining <= sepLen)
+            {
+                return;
+            }
+            sb.AppendLine();
+            remaining -= sepLen;
+        }
+
+        sb.Append(trimmed.Length <= remaining ? trimmed : trimmed.AsSpan(0, remaining));
+    }
+
+    internal static long GetFileLengthSafe(string path)
+    {
+        try { return File.Exists(path) ? new FileInfo(path).Length : 0; }
+        catch { return 0; }
+    }
 
     private static bool FileHasPlayerJoin(string serverMainLogFile)
     {
