@@ -5,24 +5,32 @@ description: Use when upgrading or porting Vintage Story mods between 1.21, 1.22
 
 # Porting & Debugging Vintage Story Mods (`1.22.7` ↔ `1.23.0` & Modpacks)
 
-Never raw-grep multi-thousand-line modpack logs, never edit live `VintagestoryData/Mods` (`BR-07`), and never verify `"side": "Client"` mods on `VintagestoryServer.exe` (`BR-08`).
+Never raw-grep large modpack logs, edit live `VintagestoryData/Mods` (`BR-07`), or test `"side": "Client"` mods on `VintagestoryServer.exe` (`BR-08`).
 
-## 5-Step Porting & Triage Pipeline
+## 6-Step Porting & Triage Pipeline
 
-1. **Audit First (`vs_diff_versions`):** Run `vs_diff_versions` with `fromVersion`, `toVersion`, and `modPath` (folder or `.zip`). **Do NOT skip when `fromVersion` (e.g. `1.22.7`) is unregistered locally** — `BR-09` still runs all built-in `PORT-123-*` rules plus live `toVersion` binary `TypeRef`/`MemberRef`/virtual-override and `JsonPatch` target verification.
-2. **Apply `1.22.7 -> 1.23.0` Migration Fixes (`PORT-123-*`):**
+1. **Audit (`vs_diff_versions`):** Pass `fromVersion`, `toVersion`, `modPath` (folder or `.zip`). **Run even if `fromVersion` is unregistered locally** — `BR-09` runs all `PORT-123-*` rules plus live `toVersion` `TypeRef`/`MemberRef`/`FieldRef`/override and `JsonPatch` checks.
+2. **Apply `1.22.7 -> 1.23.0` Fixes (`PORT-123-*`):**
 
 | Rule | Breaking 1.23 Change & Exact Fix |
 | :--- | :--- |
-| **`PORT-123-TFM-NET10`** | Target `net10.0`; set `<Private>false</Private>` on all VS/Lib DLL refs. |
-| **`PORT-123-SIDE-ISOLATION`** | Runtime `if (api.Side == Client)` checks do NOT satisfy `BR-05` — remove `Vintagestory.API.Client`/`Cairo`/`OpenTK` fields & direct CIL from server-loaded types (split into a client-only `ModSystem` or `[MethodImpl(MethodImplOptions.NoInlining)]` helper). |
-| **`PORT-123-ARMOR-OVERHAUL`** | `ItemWearable` is `[Obsolete]` — migrate to `Wearable` + `ArmorBitStats` behaviors (`CollectibleBehaviorWearable`). Update `game:itemtypes/wearable/...` patches to `survival:itemtypes/wearable/...` (verify via `vs_search_assets`). |
-| **`PORT-123-FROMBYTES-SPANREADER`** | Replace `FromBytes(BinaryReader, ...)` (`CS0619` error) with `FromBytes(ref BinarySpanReader, ...)`. |
-| **`PORT-123-TAGREGISTRY-LOCK`** | `CollectibleTagRegistry`/`EntityTagRegistry` lock before `AssetsFinalize` — move tag registration to `AssetsLoaded`. |
-| **`PORT-123-ENTITY-MULTIPLY-DOMAIN`** | Add explicit `<domain>:` prefixes to `multiply` `requiresNearbyEntityCodes` / `spawnEntityCodes`. |
-| **`PORT-123-SHAPE-SHADE-FALSE`** | `"shade": false` is valid but now **truly unshaded** in 1.23 — remove unintentional `"shade": false` causing glowing/full-bright geometry. |
+| **`PORT-123-TFM-NET10`** | Target `net10.0`; `<Private>false</Private>` on VS/Lib refs. |
+| **`PORT-123-SIDE-ISOLATION`** | Runtime `api.Side == Client` does NOT satisfy `BR-05` — remove `Vintagestory.API.Client`/`Cairo`/`OpenTK` fields & direct CIL from server-loaded types (client-only `ModSystem` or `[MethodImpl(MethodImplOptions.NoInlining)]`). |
+| **`PORT-123-ARMOR-OVERHAUL`** | `ItemWearable` is `[Obsolete]` — use `Wearable` + `ArmorBitStats` (`CollectibleBehaviorWearable`). Update `game:itemtypes/wearable/...` → `survival:itemtypes/wearable/...`. |
+| **`PORT-123-FROMBYTES-SPANREADER`** | `FromBytes(BinaryReader, ...)` (`CS0619`) → `FromBytes(ref BinarySpanReader, ...)`. |
+| **`PORT-123-TAGREGISTRY-LOCK`** | `CollectibleTagRegistry`/`EntityTagRegistry` lock before `AssetsFinalize` — register in `AssetsLoaded`. |
+| **`PORT-123-ENTITY-MULTIPLY-DOMAIN`** | Prefix `multiply` `requiresNearbyEntityCodes`/`spawnEntityCodes` with `<domain>:`. |
+| **`PORT-123-SHAPE-SHADE-FALSE`** | `"shade": false` is truly unshaded in 1.23 — remove unintentional flags. |
 | **`PORT-123-DATA-ASSETS-DOLLAR-TYPE`** | Validate 1.23 `$type` `*Definition` classes in `abilities/` and `statetrees/` via `vs_search_api`. |
+| **`PORT-123-TRANSITION-INATFLOAT`** | `TransitionableProperties.FreshHours`/`TransitionHours`: `NatFloat` → `INatFloat` (`MissingFieldException` on `1.23` from `1.22.7` DLL). For single universal DLL, assign via cached `FieldInfo.SetValue`. Ignore `JsonItemStack..ctor()` `PORT-API-OBSOLETE` on .NET 10 (`required` member initializer). |
 
-3. **Simulate Modpack Patches (`vs_simulate_patches`):** After `vs_validate_mod`, run `vs_simulate_patches` with `includeInstalledModpack: true` (or `extraModPathsCsv`) to catch 270-mod load-order collisions and shifted array indices.
-4. **Isolated Sandbox Smoke Test (`vs_run_smoke_test`):** Layer modpacks zero-copy via `extraModPathsCsv` inside `sandbox/runs/` (`BR-07`). Run `mode: "server"` for server/universal mods and `mode: "client"` for `"side": "Client"` mods (`BR-08`).
-5. **Attributed Log Analysis (`vs_analyze_logs`):** Pass `targetModId` across `server-main/crash` and `client-main/crash` logs so 6-source attribution isolates your mod's faults from background modpack noise.
+3. **Simulate Patches (`vs_simulate_patches`):** Use `includeInstalledModpack: true` (or `extraModPathsCsv`) to catch modpack load-order collisions and shifted indices.
+4. **Smoke Test (`vs_run_smoke_test`):** Layer modpacks via `extraModPathsCsv` in `sandbox/runs/` (`BR-07`). `mode: "server"` for server/universal; `mode: "client"` for `"side": "Client"` (`BR-08`).
+5. **Interactive Debug (`vs_debug_session`):** Loopback session (`127.0.0.1` + ephemeral token) for `exec`, `inspect`, `probe_tooltip`, `interact`, `wait_ticks`, `screenshot` (client PNG path), and `logs`; always `stop`.
+6. **Analyze Logs (`vs_analyze_logs`):** Pass `targetModId` across server/client logs to isolate mod errors from modpack noise.
+
+## Runtime Traps & Manual Client Playtests
+
+- **`EntityItem.Itemstack` Sync:** Server assignment calls `TreeAttribute.SetItemstack()`, which does **not** mark `SyncedTreeAttribute` dirty. Call `entityItem.WatchedAttributes.MarkPathDirty("itemstack")`.
+- **`WeatherSystemBase.GetPrecipitation()`:** Range is **`0.0`–`0.5`** (`Math.Max(0f, GetRainCloudness(...) - 0.5f)`), not `0.0`–`1.0`.
+- **Windows Manual Playtests:** `run_command` kills child GUIs on exit; empty `--dataPath` fails auth. Stage to `temp/` and give user the PowerShell command using existing `--dataPath` + `--addModPath` (warn on duplicate mod IDs in live `Data\Mods`).

@@ -223,7 +223,7 @@ public sealed class ModPackagerTests : IDisposable
             IncludePdb: true));
 
         Assert.True(report.IsSuccess, report.SummaryMessage);
-        Assert.Empty(Directory.GetDirectories(Path.GetTempPath(), "vsmodtoolkit_pkg_*").Where(d => !beforeTempDirs.Contains(d)));
+        Assert.DoesNotContain(Directory.GetDirectories(Path.GetTempPath(), "vsmodtoolkit_pkg_*"), d => !beforeTempDirs.Contains(d));
         using (var zip = ZipFile.OpenRead(outZip))
         {
             Assert.Contains(zip.Entries, e => e.FullName == "codemod.dll");

@@ -114,7 +114,10 @@ public sealed class SystemSmokeProcessRunner : ISmokeProcessRunner
                         logChunk = ReadIncrementalLogChunkSafe(primaryLogPath, ref logOffset);
                     }
 
-                    var signal = monitor(new SmokeMonitorContext(currentLine, logChunk));
+                    var signal = monitor(new SmokeMonitorContext(
+                        currentLine,
+                        logChunk,
+                        spec.IsHeadlessServer ? line => TrySendAtomicStdinLine(proc, line) : null));
 
                     if (signal == SmokeSignal.SendServerStop)
                     {
@@ -149,8 +152,26 @@ public sealed class SystemSmokeProcessRunner : ISmokeProcessRunner
                 else if (now >= timeoutDeadline)
                 {
                     timedOut = true;
-                    TryKillTree(proc);
-                    break;
+                    if (spec.GracefulStopOnTimeout && !stopSent)
+                    {
+                        stopSent = true;
+                        if (spec.IsHeadlessServer)
+                        {
+                            TrySendAtomicServerStop(proc);
+                            gracefulDeadline = DateTime.UtcNow.AddSeconds(Math.Clamp(spec.GracefulShutdownSeconds, 5, 60));
+                        }
+                        else
+                        {
+                            terminatingClient = true;
+                            TryCloseMainWindow(proc);
+                            gracefulDeadline = DateTime.UtcNow.AddSeconds(Math.Clamp(Math.Min(5, spec.GracefulShutdownSeconds), 2, 15));
+                        }
+                    }
+                    else
+                    {
+                        TryKillTree(proc);
+                        break;
+                    }
                 }
             }
 
@@ -197,17 +218,28 @@ public sealed class SystemSmokeProcessRunner : ISmokeProcessRunner
         }
     }
 
-    private static void TrySendAtomicServerStop(Process proc)
+    private static void TrySendAtomicServerStop(Process proc) =>
+        TrySendAtomicStdinLine(proc, "/stop");
+
+    internal static bool TrySendAtomicStdinLine(Process proc, string line)
     {
         try
         {
-            if (proc.HasExited) return;
+            var sanitized = line.Replace("\r", "", StringComparison.Ordinal).Replace("\n", "", StringComparison.Ordinal);
+            if (string.IsNullOrWhiteSpace(sanitized) || proc.HasExited)
+            {
+                return false;
+            }
             // VS ServerConsole.readAsync() breaks if a single read chunk does not end with Environment.NewLine.
-            var bytes = Encoding.UTF8.GetBytes("/stop" + Environment.NewLine);
+            var bytes = Encoding.UTF8.GetBytes(sanitized + Environment.NewLine);
             proc.StandardInput.BaseStream.Write(bytes, 0, bytes.Length);
             proc.StandardInput.BaseStream.Flush();
+            return true;
         }
-        catch { }
+        catch
+        {
+            return false;
+        }
     }
 
     private static void TryCloseMainWindow(Process proc)
@@ -235,7 +267,7 @@ public sealed class SystemSmokeProcessRunner : ISmokeProcessRunner
         catch { }
     }
 
-    private static string ReadIncrementalLogChunkSafe(string path, ref long offset)
+    internal static string ReadIncrementalLogChunkSafe(string path, ref long offset)
     {
         if (!File.Exists(path))
         {
