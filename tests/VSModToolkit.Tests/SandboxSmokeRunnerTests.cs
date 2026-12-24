@@ -254,9 +254,33 @@ public sealed class SandboxSmokeRunnerTests : IDisposable
         Assert.False(Directory.Exists(report.SandboxDataPath));
     }
 
+    [Theory]
+    [InlineData("client", "Client")]
+    [InlineData("multiplayer", "Universal")]
+    public void RunSmokeTest_FailsFastWithoutSpawning_WhenClientSettingsMissing(string mode, string side)
+    {
+        var modDir = CreateModDir($"nosess_{mode}", "Content", side);
+        bool invoked = false;
+        var fake = new FakeProcessRunner((_, _) =>
+        {
+            invoked = true;
+            return new SmokeProcessResult(0, false, false, "", "");
+        });
+
+        var runner = new SandboxSmokeRunnerService(_registry, new LogAnalyzerService(), fake);
+        var report = runner.RunSmokeTest(new SmokeRunRequest(modDir, Mode: mode));
+
+        Assert.False(invoked);
+        Assert.False(report.IsSuccess);
+        Assert.Equal(SmokeOutcome.ClientAuthRequired, report.Outcome);
+        Assert.Contains("--dataPath", report.SummaryMessage);
+        Assert.Contains($"{mode} smoke tests", report.SummaryMessage);
+    }
+
     [Fact]
     public void RunSmokeTest_ClientMode_HandlesAuthRequired_AndLevelFinalizeWithSaveCleanup()
     {
+        EnsureFakeClientSession();
         var modDir = CreateModDir("clienthud", "Content", "Client");
 
         // Case 1: Unauthenticated client sandbox -> ClientAuthRequired
@@ -308,6 +332,7 @@ public sealed class SandboxSmokeRunnerTests : IDisposable
     [Fact]
     public void RunSmokeTest_ClientMode_IgnoresEmbeddedServerDisableForClientMod_FailsOnClientDisable()
     {
+        EnsureFakeClientSession();
         var modDir = CreateModDir("clienthud", "Content", "Client");
 
         // Embedded singleplayer server-main.log disables Client-only mod on Server; client-main.log loads it -> PASS
@@ -354,6 +379,7 @@ public sealed class SandboxSmokeRunnerTests : IDisposable
     [Fact]
     public void RunSmokeTest_ClientMode_TreatsServerValidationResponseBadAsClientAuthRequired()
     {
+        EnsureFakeClientSession();
         var modDir = CreateModDir("clienthud", "Content", "Client");
         var badAuthFake = new FakeProcessRunner((spec, monitor) =>
         {
@@ -422,6 +448,7 @@ public sealed class SandboxSmokeRunnerTests : IDisposable
     [Fact]
     public void RunSmokeTest_MultiplayerMode_HappyPath_JoinsAndStopsBothSides()
     {
+        EnsureFakeClientSession();
         var modDir = CreateModDir("mpmod", "Content", "Universal");
         var seenModes = new List<string>();
         string? serverPort = null;
@@ -480,6 +507,7 @@ public sealed class SandboxSmokeRunnerTests : IDisposable
     [Fact]
     public void RunSmokeTest_MultiplayerMode_ServerFailsEarly_DoesNotLaunchClient()
     {
+        EnsureFakeClientSession();
         var modDir = CreateModDir("mpfail", "Content", "Universal");
         int callCount = 0;
 
@@ -504,6 +532,7 @@ public sealed class SandboxSmokeRunnerTests : IDisposable
     [Fact]
     public void RunSmokeTest_MultiplayerMode_ClientAuthRequired_TearsDownServerCleanly()
     {
+        EnsureFakeClientSession();
         var modDir = CreateModDir("mpauth", "Content", "Universal");
         SmokeSignal? serverSignal = null;
 
@@ -535,6 +564,7 @@ public sealed class SandboxSmokeRunnerTests : IDisposable
     [Fact]
     public void RunSmokeTest_MultiplayerMode_FailsOnClientTargetModError()
     {
+        EnsureFakeClientSession();
         var modDir = CreateModDir("mpcerr", "Content", "Universal");
 
         var fake = new FakeProcessRunner((spec, monitor) =>
@@ -571,6 +601,7 @@ public sealed class SandboxSmokeRunnerTests : IDisposable
     [Fact]
     public void RunSmokeTest_MultiplayerMode_FailsWhenServerNeverSeesPlayerJoin()
     {
+        EnsureFakeClientSession();
         var modDir = CreateModDir("mpnojoin", "Content", "Universal");
         SmokeSignal? clientSignal = null;
 
@@ -605,6 +636,7 @@ public sealed class SandboxSmokeRunnerTests : IDisposable
     [Fact]
     public void RunSmokeTest_MultiplayerMode_FailsWhenClientNeverFinalizes()
     {
+        EnsureFakeClientSession();
         var modDir = CreateModDir("mpnofin", "Content", "Universal");
 
         var fake = new FakeProcessRunner((spec, monitor) =>
@@ -632,6 +664,12 @@ public sealed class SandboxSmokeRunnerTests : IDisposable
 
         Assert.False(report.IsSuccess);
         Assert.Equal(SmokeOutcome.CrashedOrFailed, report.Outcome);
+    }
+
+    private void EnsureFakeClientSession()
+    {
+        Directory.CreateDirectory(_paths.SandboxClientDataDirectory);
+        File.WriteAllText(Path.Combine(_paths.SandboxClientDataDirectory, "clientsettings.json"), "{}");
     }
 
     private string CreateModDir(string modId, string type, string side)
