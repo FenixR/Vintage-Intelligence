@@ -1,5 +1,7 @@
 # VSModToolkit -- Vintage Story Modding Toolkit (`1.21.x`, `1.22.7` & `1.23.0`)
 
+> **Latest Release: `v0.2.0`** — Adds silent isolated Windows hidden-desktop client runs (`CreateDesktopW`, opt-out `VSMOD_HIDDEN_DESKTOP=0`) with CoreAudio/OpenAL audio mute, client GUI `interact` actions (`list_guis`, `close_guis`, `confirm_character`, `open_gui`, `trigger_hotkey`), and full GUI/HUD screenshot capture (`EnumRenderStage.Done`).
+
 `VSModToolkit` is a portable `.NET 10` stdio MCP server, reflection-parity CLI (`vsmod`), embedded Tier 1-6 mod scaffolder, and 4-skill cross-harness agent plugin for creating, maintaining, debugging, and porting **Vintage Story** mods across `1.21.x`, `1.22.7` (stable), and `1.23.0` (preview).
 
 It replaces fragile guesswork and blind log-grepping with engine-accurate inspection (`Newtonsoft.Json` relaxed JSON, `System.Reflection.Metadata` `PEReader`, `ICSharpCode.Decompiler`, `Tavis.JsonPatch` simulation), offline 1.23 CIL side-isolation analysis, isolated headless server & GUI client smoke testing, 6-source `modid` log attribution, and binary/asset cross-version diffing.
@@ -52,7 +54,7 @@ The repository (`VSModToolkit.slnx`) is organized into 4 `.NET 10.0` projects pl
 | `src/VSModToolkit.Core/` | Domain services: multi-version registry, 500 MB storage hygiene pruner, SQLite FTS5 asset & API indexers, `Newtonsoft.Json` relaxed JSON parser, `ICSharpCode.Decompiler`, embedded Tier 1-6 scaffolder, static & 1.23 CIL validator, clean `.zip` mod packager, `Tavis.JsonPatch` load-order simulator, post-load merged asset & runtime registry exporter (`diff` included), isolated sandbox smoke runner, 6-source log analyzer, `PEReader` version diff & porting auditor, and all 15 `[McpServerTool]` definitions. |
 | `src/VSModToolkit.MCP/` | Stdio MCP server (`ModelContextProtocol`). All logs route strictly to `stderr` so `stdout` remains pure JSON-RPC. |
 | `src/VSModToolkit.CLI/` | Reflection-driven CLI (`vsmod`) that automatically mirrors every `[McpServerTool]` in `Core` with exact `camelCase` parameter binding and non-zero exit codes on `"ERROR:"` responses. |
-| `tests/VSModToolkit.Tests/` | `175` `xUnit` + `FsCheck.Xunit` unit, property, packaging, storage hygiene, export, debug bridge, and optional live-install integration tests. |
+| `tests/VSModToolkit.Tests/` | `186` `xUnit` + `FsCheck.Xunit` unit, property, packaging, storage hygiene, export, debug bridge, and optional live-install integration tests. |
 | `templates/` | Embedded `theme`, `content`, and `code` (`.NET 10`, `<Private>false</Private>`) mod scaffolds. |
 | `skills/` | 4 TDD-verified cross-harness `SKILL.md` agent skills (`modding-vintage-story`, `authoring-vs-json-assets`, `building-vs-code-mods`, `porting-and-debugging-vs-mods`). |
 | `plugin.json`, `.claude-plugin/plugin.json`, `mcp_config.json`, `.mcp.json.example`, `assets/logo.svg` | Cross-harness plugin and MCP packaging manifests. |
@@ -97,7 +99,7 @@ dotnet .\publish\cli\vsmod.dll vs_register_install --gamePath "C:\Games\Vintages
 dotnet .\publish\cli\vsmod.dll vs_register_install --gamePath "C:\Games\Vintagestory1.22" --alias stable122 --setAsDefault false
 dotnet .\publish\cli\vsmod.dll vs_list_installs
 
-# 4. Run offline unit & packaging tests (175 tests)
+# 4. Run offline unit & packaging tests (186 tests)
 .\scripts\test.ps1
 
 # 5. Optional: run tests including live game integration tests against a local install
@@ -268,12 +270,15 @@ Launches a persistent isolated sandbox session (`server` default, `client`, or `
 
 - **Parameters:** `action` (`start|status|exec|inspect|probe_tooltip|interact|wait_ticks|screenshot|logs|stop`), `sessionId?`, `modPath?`, `version?`, `mode?` (`server`), `side?` (`auto|server|client`), `command?`, `target?`, `payloadJson?`, `includeInstalledModpack?`, `extraModPathsCsv?`, `buildCode?` (`true`), `keepLogs?` (`false`), `timeoutSeconds?` (`120`), `maxLifetimeSeconds?` (`600`).
 
-`action: "screenshot"` (client/multiplayer only; refused on headless `server`) captures a one-shot framebuffer PNG via `EnumRenderStage.AfterFinalComposition` with cross-version `GrabScreenshot` reflection (`1.22.7+` `IRenderAPI`, `1.21.x` `ScreenManager.Platform`), saves to `<cwd>/temp/vs-screenshots/` by default (or validated custom `.png` path), and returns path, dimensions, and byte size (never base64-inlined).
+- **Hidden Win32 desktop & audio mute (`BR-14`, Windows default):** Client launches run on an isolated `CreateDesktopW` desktop (opt-out with `VSMOD_HIDDEN_DESKTOP=0`) with CoreAudio per-PID `ISimpleAudioVolume` mute and in-mod OpenAL `MasterSoundLevel = 0f` mute/restore on `Dispose()` — no window stealing focus and no startup audio blast.
+- **Client GUI `interact` kinds:** `list_guis`, `close_guis`, `confirm_character` (`OnNext` + `OnConfirm`), `open_gui` (triggers lazy handbook registration, strips `game:` prefix to match `PageCodeForStack`, and waits up to 5s for async page loading), and `trigger_hotkey`.
+- **`action: "screenshot"`** (client/multiplayer only; refused on headless `server`) captures a one-shot full GUI/HUD framebuffer PNG via `EnumRenderStage.Done` with cross-version `GrabScreenshot` reflection (`1.22.7+` `IRenderAPI`, `1.21.x` `ScreenManager.Platform`), saves to `<cwd>/temp/vs-screenshots/` by default (or validated custom `.png` path), and returns path, dimensions, and byte size (never base64-inlined). Avoid occluding the client window with `HWND_BOTTOM` on the interactive desktop (yields black `6136`-byte PNGs).
 
 ```powershell
 dotnet .\publish\cli\vsmod.dll vs_debug_session --action start --version pre123 --mode server
 dotnet .\publish\cli\vsmod.dll vs_debug_session --action inspect --sessionId dbg_xxx --target world
 dotnet .\publish\cli\vsmod.dll vs_debug_session --action probe_tooltip --sessionId dbg_xxx --payloadJson '{"itemCode":"game:pickaxe-copper","withDebugInfo":true}'
+dotnet .\publish\cli\vsmod.dll vs_debug_session --action interact --sessionId dbg_xxx --payloadJson '{"kind":"open_gui","gui":"handbook","page":"game:pickaxe-copper"}'
 dotnet .\publish\cli\vsmod.dll vs_debug_session --action screenshot --sessionId dbg_xxx
 dotnet .\publish\cli\vsmod.dll vs_debug_session --action stop --sessionId dbg_xxx
 ```

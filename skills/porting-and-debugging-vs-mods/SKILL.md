@@ -26,7 +26,7 @@ Never raw-grep large modpack logs, edit live `VintagestoryData/Mods` (`BR-07`), 
 
 3. **Simulate Patches (`vs_simulate_patches`):** Use `includeInstalledModpack: true` (or `extraModPathsCsv`) to catch modpack load-order collisions and shifted indices.
 4. **Smoke Test (`vs_run_smoke_test`):** Layer modpacks via `extraModPathsCsv` in `sandbox/runs/` (`BR-07`). `mode: "server"` for server/universal; `mode: "client"` for `"side": "Client"` (`BR-08`).
-5. **Interactive Debug (`vs_debug_session`):** Loopback session (`127.0.0.1` + ephemeral token) for `exec`, `inspect`, `probe_tooltip`, `interact`, `wait_ticks`, `screenshot` (client PNG path), and `logs`; always `stop`.
+5. **Interactive Debug (`vs_debug_session`):** Loopback session (`127.0.0.1` + ephemeral token). Client launches on a muted hidden Win32 desktop (`VSMOD_HIDDEN_DESKTOP=0` opt-out); `interact` covers `list_guis`/`close_guis`/`confirm_character`/`open_gui`/`trigger_hotkey`; `screenshot` captures full HUD/GUI (`EnumRenderStage.Done`). Always `stop`.
 6. **Analyze Logs (`vs_analyze_logs`):** Pass `targetModId` across server/client logs to isolate mod errors from modpack noise.
 
 ## Runtime Traps & Manual Client Playtests
