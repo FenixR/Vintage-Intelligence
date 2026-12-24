@@ -552,6 +552,120 @@ public sealed class DebugBridgeTests : IDisposable
     }
 
     [Fact]
+    public async Task DebugBridgeModTemplate_AndSessionEdgeCases_KillBehaviorSurvivors()
+    {
+        var profile = _registry.ResolveInstall("test123");
+        PreSeedBridgeCache(profile);
+
+        // Non-.zip existing file must be rejected (kills && -> || on isZip check).
+        var txtFile = Path.Combine(_tempRoot, "notamod.txt");
+        File.WriteAllText(txtFile, "hi");
+        var http = new FakeBridgeHttpClient();
+        var launcher = new FakeProcessLauncher();
+        var service = new DebugBridgeSessionService(_registry, _logAnalyzer, _hygiene, http, launcher, _paths);
+        var txtRes = await service.StartSessionAsync(new DebugSessionStartRequest(ModPath: txtFile, Mode: "server"));
+        Assert.False(txtRes.IsSuccess);
+        Assert.Contains("does not exist", txtRes.Summary);
+
+        // Client mod allowed in client mode (kills BR-08 && -> ||).
+        Directory.CreateDirectory(_paths.SandboxClientDataDirectory);
+        File.WriteAllText(Path.Combine(_paths.SandboxClientDataDirectory, "clientsettings.json"), "{}");
+        var clientModDir = Path.Combine(_tempRoot, "clmod2");
+        Directory.CreateDirectory(clientModDir);
+        File.WriteAllText(Path.Combine(clientModDir, "modinfo.json"), """{"type":"code","modid":"clmod2","name":"Client Mod 2","version":"1.0.0","side":"Client"}""");
+        var clStart = await service.StartSessionAsync(new DebugSessionStartRequest(ModPath: clientModDir, Mode: "client", Version: "test123", TimeoutSeconds: 20));
+        Assert.True(clStart.IsSuccess, clStart.Summary);
+        var clDesc = JsonConvert.DeserializeObject<DebugSessionDescriptor>(
+            File.ReadAllText(Path.Combine(_paths.SandboxDebugSessionsDirectory, $"{clStart.SessionId}.json")))!;
+        Assert.Null(clDesc.ClientLogPath);
+        Assert.NotNull(clDesc.ClientWorldName);
+        Assert.False(Directory.Exists(Path.Combine(clDesc.RunDir, "client-logs") + "_unused"));
+        await service.StopSessionAsync(clStart.SessionId!);
+        Assert.Contains(launcher.Stopped, s => s.Pid == clDesc.Pid && s.IsClient);
+
+        // Server session descriptor assertions + WaitTicks clamp (0 -> 1) + dead-PID stop skips /shutdown.
+        http.Calls.Clear();
+        launcher.Stopped.Clear();
+        var srvStart = await service.StartSessionAsync(new DebugSessionStartRequest(Mode: "server", Version: "test123", TimeoutSeconds: 20));
+        Assert.True(srvStart.IsSuccess, srvStart.Summary);
+        var srvDesc = JsonConvert.DeserializeObject<DebugSessionDescriptor>(
+            File.ReadAllText(Path.Combine(_paths.SandboxDebugSessionsDirectory, $"{srvStart.SessionId}.json")))!;
+        Assert.Null(srvDesc.ClientLogPath);
+        Assert.Null(srvDesc.ClientWorldName);
+        Assert.EndsWith(Path.DirectorySeparatorChar + "data", srvDesc.DataPath);
+        Assert.EndsWith(Path.DirectorySeparatorChar + "logs", srvDesc.LogPath);
+        Assert.False(Directory.Exists(Path.Combine(srvDesc.RunDir, "client-logs")));
+
+        await service.WaitTicksAsync(srvStart.SessionId!, 0);
+        Assert.Contains(http.Calls, c => c.Path == "/wait_ticks" && c.Body?.Value<int>("ticks") == 1);
+
+        http.Calls.Clear();
+        launcher.AlivePids.Clear();
+        var stoppedDead = await service.StopSessionAsync(srvStart.SessionId!);
+        Assert.True(stoppedDead.IsSuccess);
+        Assert.DoesNotContain(http.Calls, c => c.Path == "/shutdown");
+        Assert.Contains(launcher.Stopped, s => s.Pid == srvDesc.Pid && !s.IsClient);
+
+        // Multiplayer descriptor assertions + CaptureScreenshot refuses client mode with missing ClientPort.
+        var mpStart = await service.StartSessionAsync(new DebugSessionStartRequest(Mode: "multiplayer", Version: "test123", TimeoutSeconds: 20));
+        Assert.True(mpStart.IsSuccess, mpStart.Summary);
+        var mpDesc = JsonConvert.DeserializeObject<DebugSessionDescriptor>(
+            File.ReadAllText(Path.Combine(_paths.SandboxDebugSessionsDirectory, $"{mpStart.SessionId}.json")))!;
+        Assert.NotNull(mpDesc.ClientLogPath);
+        Assert.Null(mpDesc.ClientWorldName);
+        Assert.EndsWith("server-data", mpDesc.DataPath);
+        Assert.EndsWith("server-logs", mpDesc.LogPath);
+        Assert.True(Directory.Exists(mpDesc.ClientLogPath!));
+
+        var noClientPortDesc = mpDesc with { Mode = "client", ClientPort = null };
+        File.WriteAllText(Path.Combine(_paths.SandboxDebugSessionsDirectory, $"{mpStart.SessionId}.json"), JsonConvert.SerializeObject(noClientPortDesc));
+        var noPortShot = await service.CaptureScreenshotAsync(mpStart.SessionId!);
+        Assert.False(noPortShot.IsSuccess);
+        Assert.Contains("client bridge", noPortShot.Summary);
+        await service.StopSessionAsync(mpStart.SessionId!);
+
+        // Client auth-expired detection during WaitForBridgeReadyAsync.
+        var authLauncher = new FakeProcessLauncher();
+        var authHttp = new FakeBridgeHttpClient
+        {
+            Handler = (_, _, _, _) =>
+            {
+                foreach (var runDir in Directory.EnumerateDirectories(_paths.SandboxRunsDirectory))
+                {
+                    var clLog = Path.Combine(runDir, "client-logs");
+                    Directory.CreateDirectory(clLog);
+                    File.WriteAllText(Path.Combine(clLog, "client-main.log"), "Server validation response: Bad\n");
+                }
+                return new DebugBridgeResponse(false, "client", null, "waiting", null, null);
+            }
+        };
+        var authService = new DebugBridgeSessionService(_registry, _logAnalyzer, _hygiene, authHttp, authLauncher, _paths);
+        var authFail = await authService.StartSessionAsync(new DebugSessionStartRequest(Mode: "client", Version: "test123", TimeoutSeconds: 15));
+        Assert.False(authFail.IsSuccess);
+        Assert.Contains("expired or requires sign-in", authFail.Summary);
+        Assert.Contains(authLauncher.Stopped, s => s.IsClient);
+
+        // StartDetached throwing immediately must NOT try to kill PID 0/1.
+        var throwLauncher = new ThrowingLauncher();
+        var throwService = new DebugBridgeSessionService(_registry, _logAnalyzer, _hygiene, http, throwLauncher, _paths);
+        var throwRes = await throwService.StartSessionAsync(new DebugSessionStartRequest(Mode: "server", Version: "test123", TimeoutSeconds: 15));
+        Assert.False(throwRes.IsSuccess);
+        Assert.Empty(throwLauncher.Stopped);
+    }
+
+    private sealed class ThrowingLauncher : IDebugProcessLauncher
+    {
+        public List<int> Stopped { get; } = [];
+        public int StartDetached(ProcessStartInfo psi) => throw new InvalidOperationException("spawn boom");
+        public bool IsProcessAlive(int pid) => false;
+        public bool TryCloseAndKill(int pid, bool isClientWindow, int gracefulWaitMs)
+        {
+            Stopped.Add(pid);
+            return true;
+        }
+    }
+
+    [Fact]
     public void DebugBridgeModTemplate_ContainsCrossVersionGrabScreenshotFallback()
     {
         var source = DebugBridgeModTemplate.BuildSourceCode();
