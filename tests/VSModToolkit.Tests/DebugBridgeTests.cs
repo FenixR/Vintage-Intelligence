@@ -789,6 +789,8 @@ public sealed class DebugBridgeTests : IDisposable
         Assert.Contains("OpenDetailPageFor", source);
         Assert.Contains("item-game:", source);
         Assert.Contains("block-game:", source);
+        Assert.Contains("MuteClientAudio", source);
+        Assert.Contains("RestoreClientAudio", source);
         Assert.Contains("RequireClientApi", source);
     }
 }

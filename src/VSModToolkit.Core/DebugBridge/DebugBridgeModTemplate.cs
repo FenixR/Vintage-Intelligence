@@ -108,6 +108,7 @@ public static class DebugBridgeModTemplate
                 private int _maxLifetimeSec;
                 private int _idleTimeoutSec;
                 private int _disposed;
+                private float? _savedMasterSoundLevel;
 
                 public override double ExecuteOrder()
                 {
@@ -142,17 +143,64 @@ public static class DebugBridgeModTemplate
                     _capiObj = api;
                     _sideName = "client";
                     _phase = "Starting";
+                    MuteClientAudio();
                     StartListener(api);
                     api.Event.LevelFinalize += () =>
                     {
                         _phase = "LevelFinalize";
                         _ready = true;
+                        MuteClientAudio();
                     };
+                }
+
+                private static object GetScreenManagerPlatform()
+                {
+                    Type smType = null;
+                    foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+                    {
+                        smType = asm.GetType("Vintagestory.Client.NoObf.ScreenManager", false);
+                        if (smType != null) break;
+                    }
+                    if (smType == null) return null;
+                    var platformProp = smType.GetProperty("Platform", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                    var platformField = smType.GetField("Platform", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                    return platformProp != null ? platformProp.GetValue(null) : platformField?.GetValue(null);
+                }
+
+                [MethodImpl(MethodImplOptions.NoInlining)]
+                private void MuteClientAudio()
+                {
+                    try
+                    {
+                        var platform = GetScreenManagerPlatform();
+                        var prop = platform?.GetType().GetProperty("MasterSoundLevel", BindingFlags.Instance | BindingFlags.Public);
+                        if (prop == null) return;
+                        if (!_savedMasterSoundLevel.HasValue && prop.GetValue(platform) is float current)
+                        {
+                            _savedMasterSoundLevel = current;
+                        }
+                        prop.SetValue(platform, 0f);
+                    }
+                    catch { }
+                }
+
+                [MethodImpl(MethodImplOptions.NoInlining)]
+                private void RestoreClientAudio()
+                {
+                    try
+                    {
+                        if (!_savedMasterSoundLevel.HasValue) return;
+                        var platform = GetScreenManagerPlatform();
+                        var prop = platform?.GetType().GetProperty("MasterSoundLevel", BindingFlags.Instance | BindingFlags.Public);
+                        prop?.SetValue(platform, _savedMasterSoundLevel.Value);
+                    }
+                    catch { }
                 }
 
                 public override void Dispose()
                 {
                     if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+                    RestoreClientAudio();
                     try { _cts?.Cancel(); } catch { }
                     try { _listener?.Stop(); } catch { }
                     try { _cts?.Dispose(); } catch { }
