@@ -1,9 +1,13 @@
 # Test Results — VSModToolkit
 
-Last updated: `2026-12-24` (`bugfix/screenshot-capture-gui` `25cfe8b`, merged `c66a5df`)
+Last updated: `2026-12-24` (`feature/client-gui-interact` merged `8a97627`)
 
 | Suite / Check | Result | Notes |
 | :--- | :--- | :--- |
+| Live `pre123` (`1.23.0-pre.3`) hidden desktop + GUI `interact` (`#26`, `f4f92b6`) | **`PASS`** (`31s`, `1920 × 1080`) | Isolated `CreateDesktopW` desktop (no window on active desktop) + CoreAudio/OpenAL mute. `confirm_character` → `confirmed: true`; cold-open `open_gui handbook game:pickaxe-copper` → `pageFound: true` (`item-pickaxe-copper`, `12338` pages); screenshot **`1,453,858` bytes** (Copper pickaxe Handbook page visually verified); `Crashes: 0, Target errors: 0, Background errors: 0`. |
+| `scripts/test.ps1` / `crapper` (`#26`) | **`186/186` passed** (`0` failed, `0` skipped, `22–24s`) | `+6` test cases in `DebugBridgeTests.cs` (5 routing `[Theory]` + handler/mute/normalization assertions). `BuildSourceCode` CRAP `1.0` (`100%` cov). |
+| `dryer` (`#26`) | Clean (`0` new dupes) | 1 pre-existing `1.00` dupe in `DebugBridgeSessionService.cs` (`InspectAsync`/`InteractAsync`, untouched). |
+| `mutator --max-workers 2 --reuse-coverage` (`#26`) | **`3/3` killed (`100.0%`, `0` survived)** | `DebugBridgeSessionService.cs:572,580,590` (`WaitForBridgeReadyAsync`): `3` killed, `0` survived, `1` uncovered. `DebugBridgeModTemplate.cs`: `0` changed sites. `.metrics/` and `target/` removed. |
 | Live `pre123` (`1.23.0-pre.3`) GUI `screenshot` (`25cfe8b`) | **`PASS`** (`27s`, `1920 × 1080`) | `EnumRenderStage.Done` captured full GUI/HUD (`1,530,342` bytes: chat, minimap, hotbar, bars, Customize Skin dialog); `Crashes: 0, Target errors: 0, Background errors: 0, Loaded mods: 4`. |
 | `ub-mode` (`DebugBridgeModTemplate.cs`, `25cfe8b`) | Clean (`100.0%`) | `crapper` max CRAP **`3.0`** (`100%` cov), `dryer` `0` duplicates, `mutator` **`2/2` (`100.0%`, `0` survived)**. `.metrics/` and `target/` removed. |
 | :--- | :--- | :--- |
