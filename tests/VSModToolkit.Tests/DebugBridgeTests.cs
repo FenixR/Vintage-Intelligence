@@ -666,6 +666,84 @@ public sealed class DebugBridgeTests : IDisposable
     }
 
     [Fact]
+    public async Task StartAndStop_KillRemainingFourBehavioralSurvivors()
+    {
+        var profile = _registry.ResolveInstall("test123");
+        PreSeedBridgeCache(profile);
+        Directory.CreateDirectory(_paths.SandboxClientDataDirectory);
+        File.WriteAllText(Path.Combine(_paths.SandboxClientDataDirectory, "clientsettings.json"), "{}");
+
+        // Line 449: multiplayer stop must close companion PID with isClientWindow: true.
+        var http = new FakeBridgeHttpClient();
+        var launcher = new FakeProcessLauncher();
+        var service = new DebugBridgeSessionService(_registry, _logAnalyzer, _hygiene, http, launcher, _paths);
+        var mp = await service.StartSessionAsync(new DebugSessionStartRequest(Mode: "multiplayer", Version: "test123", TimeoutSeconds: 20));
+        Assert.True(mp.IsSuccess, mp.Summary);
+        var mpDesc = JsonConvert.DeserializeObject<DebugSessionDescriptor>(
+            File.ReadAllText(Path.Combine(_paths.SandboxDebugSessionsDirectory, $"{mp.SessionId}.json")))!;
+        launcher.Stopped.Clear();
+        await service.StopSessionAsync(mp.SessionId!);
+        Assert.Contains(launcher.Stopped, s => s.Pid == mpDesc.CompanionPid!.Value && s.IsClient);
+
+        // Line 257: multiplayer rollback populates ClientLogReport when client-logs contains a log file.
+        var mpFailLauncher = new FakeProcessLauncher();
+        var mpFailHttp = new FakeBridgeHttpClient
+        {
+            Handler = (_, _, path, _) =>
+            {
+                if (path == "/health" && mpFailLauncher.Started.Count == 2)
+                {
+                    foreach (var runDir in Directory.EnumerateDirectories(_paths.SandboxRunsDirectory))
+                    {
+                        var clLog = Path.Combine(runDir, "client-logs");
+                        Directory.CreateDirectory(clLog);
+                        File.WriteAllText(Path.Combine(clLog, "client-main.log"), "24.12.2026 00:00:00 [Notification] Client started\n");
+                    }
+                    mpFailLauncher.AlivePids.Remove(mpFailLauncher.Started.Count - 1 + 1000);
+                    return new DebugBridgeResponse(false, "client", null, "exiting", null, null);
+                }
+                return new DebugBridgeResponse(true, "server", new JObject { ["ready"] = true }, null, null, null);
+            }
+        };
+        var mpFailService = new DebugBridgeSessionService(_registry, _logAnalyzer, _hygiene, mpFailHttp, mpFailLauncher, _paths);
+        var mpFailRes = await mpFailService.StartSessionAsync(new DebugSessionStartRequest(Mode: "multiplayer", Version: "test123", TimeoutSeconds: 15, KeepLogs: false));
+        Assert.False(mpFailRes.IsSuccess);
+        Assert.NotNull(mpFailRes.ClientLogReport);
+
+        // Line 583: WaitForBridgeReadyAsync must require BOTH resp.Ok AND ready == true.
+        var notReadyLauncher = new FakeProcessLauncher();
+        int healthCalls = 0;
+        var notReadyHttp = new FakeBridgeHttpClient
+        {
+            Handler = (_, _, _, _) =>
+            {
+                healthCalls++;
+                if (healthCalls == 1)
+                {
+                    return new DebugBridgeResponse(false, "server", new JObject { ["ready"] = true }, "err", null, null);
+                }
+                notReadyLauncher.AlivePids.Clear();
+                return new DebugBridgeResponse(true, "server", new JObject { ["ready"] = false }, null, null, null);
+            }
+        };
+        var notReadyService = new DebugBridgeSessionService(_registry, _logAnalyzer, _hygiene, notReadyHttp, notReadyLauncher, _paths);
+        var notReadyRes = await notReadyService.StartSessionAsync(new DebugSessionStartRequest(Mode: "server", Version: "test123", TimeoutSeconds: 15));
+        Assert.False(notReadyRes.IsSuccess);
+        Assert.Contains("exited before debug bridge became ready", notReadyRes.Summary);
+
+        // Line 624: bridge cache hit must require BOTH dllPath AND modInfoPath.
+        var tfm = string.IsNullOrWhiteSpace(profile.Tfm) ? "net8.0" : profile.Tfm.Trim();
+        var cacheKey = $"{ToolkitPaths.SanitizeVersionId(profile.VersionId)}_{ToolkitPaths.SanitizeVersionId(tfm)}_{DebugBridgeModTemplate.ComputeTemplateHash()}";
+        var modOutDir = Path.Combine(_paths.SandboxDebugBridgeCacheDirectory, cacheKey, "mods", DebugBridgeModTemplate.ModId);
+        File.Delete(Path.Combine(modOutDir, "modinfo.json"));
+        var cacheMissLauncher = new FakeProcessLauncher();
+        var cacheMissService = new DebugBridgeSessionService(_registry, _logAnalyzer, _hygiene, http, cacheMissLauncher, _paths);
+        var cacheMissRes = await cacheMissService.StartSessionAsync(new DebugSessionStartRequest(Mode: "server", Version: "test123", TimeoutSeconds: 15));
+        Assert.False(cacheMissRes.IsSuccess);
+        Assert.Empty(cacheMissLauncher.Started);
+    }
+
+    [Fact]
     public void DebugBridgeModTemplate_ContainsCrossVersionGrabScreenshotFallback()
     {
         var source = DebugBridgeModTemplate.BuildSourceCode();
