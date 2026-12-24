@@ -479,6 +479,87 @@ public sealed class ModPortingAuditorTests : IDisposable
         sw.Write(content);
     }
 
+    [Fact]
+    public void AuditMod_DetectsFieldTypeMismatch_AndSuppressesRequiredMembersCtorObsolete()
+    {
+        var v1ApiDll = CompileAssembly(Path.Combine(_tempRoot, "fld_v1"), "VintagestoryAPI", """
+            namespace Vintagestory.API.Common
+            {
+                public interface INatFloat { }
+                public class NatFloat : INatFloat { }
+                public class TransitionableProperties
+                {
+                    public NatFloat FreshHours = new NatFloat();
+                    public NatFloat TransitionHours = new NatFloat();
+                }
+                public class JsonItemStack
+                {
+                    public string Code { get; set; } = "";
+                }
+            }
+            """);
+
+        var v2ApiDll = CompileAssembly(Path.Combine(_tempRoot, "fld_v2"), "VintagestoryAPI", """
+            namespace Vintagestory.API.Common
+            {
+                public interface INatFloat { }
+                public class NatFloat : INatFloat { }
+                public class TransitionableProperties
+                {
+                    public INatFloat FreshHours = new NatFloat();
+                    public INatFloat TransitionHours = new NatFloat();
+                }
+                public class JsonItemStack
+                {
+                    public required string Code { get; set; }
+                }
+            }
+            """);
+
+        var v2Dir = Path.Combine(_tempRoot, "fld_vs_v2");
+        Directory.CreateDirectory(Path.Combine(v2Dir, "assets"));
+        File.Copy(v2ApiDll, Path.Combine(v2Dir, "VintagestoryAPI.dll"), overwrite: true);
+        WriteFile(Path.Combine(v2Dir, "assets", "version-1.23.0.txt"), "");
+        WriteFile(Path.Combine(v2Dir, "Vintagestory.runtimeconfig.json"), """{"runtimeOptions":{"tfm":"net10.0"}}""");
+        _registry.RegisterInstall(v2Dir, alias: "fld123", setAsDefault: true);
+
+        var modDir = Path.Combine(_tempRoot, "fldmod");
+        Directory.CreateDirectory(modDir);
+        WriteFile(Path.Combine(modDir, "modinfo.json"), """
+            { "type": "Code", "modid": "fldmod", "name": "Field Mod", "version": "1.0.0", "side": "Universal" }
+            """);
+
+        var modDll = CompileAssembly(Path.Combine(_tempRoot, "fld_build_mod"), "fldmod", """
+            using Vintagestory.API.Common;
+            namespace FldMod
+            {
+                public class Arrow
+                {
+                    public void Build()
+                    {
+                        var tp = new TransitionableProperties();
+                        tp.FreshHours = new NatFloat();
+                        var stack = new JsonItemStack { Code = "game:arrow" };
+                        _ = stack;
+                    }
+                }
+            }
+            """, referenceDll: v1ApiDll);
+        File.Copy(modDll, Path.Combine(modDir, "fldmod.dll"), overwrite: true);
+
+        var report = _diffService.DiffVersions(toVersion: "fld123", modPath: modDir);
+
+        Assert.Contains(report.PortingFindings, f =>
+            f.RuleId == "PORT-API-MISSING-MEMBER" &&
+            f.Severity == PortingSeverity.Error &&
+            f.Message.Contains("FreshHours", StringComparison.Ordinal) &&
+            f.Message.Contains("NatFloat", StringComparison.Ordinal) &&
+            f.Message.Contains("INatFloat", StringComparison.Ordinal));
+        Assert.DoesNotContain(report.PortingFindings, f =>
+            f.RuleId == "PORT-API-OBSOLETE" &&
+            f.Message.Contains("JsonItemStack..ctor", StringComparison.Ordinal));
+    }
+
     private static string CompileAssembly(string dir, string assemblyName, string sourceCode, string? referenceDll = null)
     {
         Directory.CreateDirectory(dir);
