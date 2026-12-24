@@ -1,6 +1,6 @@
 # VintageStoryModding (`VSModToolkit`) — Agent Instructions
 
-Last update-context: 26-12-23 19:07
+Last update-context: 26-12-23 21:52
 
 ## Stack & Layout
 - **Runtime:** `.NET 10.0` (`net10.0`, C#).
@@ -12,7 +12,7 @@ Last update-context: 26-12-23 19:07
   - `scripts/` — `build.ps1`, `test.ps1`, `publish.ps1`, `setup.ps1`.
   - `templates/` — Embedded Tier 1–6 mod scaffolds (`theme`, `content`, `code` targeting `net10.0`).
   - `skills/` — 4 TDD-verified cross-harness skills (`modding-vintage-story`, `authoring-vs-json-assets`, `building-vs-code-mods`, `porting-and-debugging-vs-mods`).
-  - `plugin.json`, `.claude-plugin/plugin.json`, `mcp_config.json`, `.mcp.json.example`, `assets/logo.svg`, `README.md` — Cross-harness plugin, MCP manifests & full documentation.
+  - `plugin.json`, `.claude-plugin/plugin.json`, `mcp_config.json`, `.mcp.json.example`, `assets/logo.svg`, `assets/logo.png`, `README.md` — Cross-harness plugin, MCP manifests & full documentation.
   - `Specs.MD` — Approved design specification.
   - `moddb/` — Official Vintage Story ModDB (`External Tool`) front-page description (`ModDBDescription.html`) and submission metadata (`ModDBMeta.html`).
 
@@ -31,7 +31,7 @@ Last update-context: 26-12-23 19:07
 | `vs_simulate_patches` | Dry-run VS-extended `JsonPatch` (`add`, `addmerge`, `addeach`, `remove`, `replace`, `copy`, `move`, wildcard `file`, `dependsOn`, `condition`, `compatibility/` remapping) with modpack load-order collision attribution and diffs. |
 | `vs_run_smoke_test` | Isolated `sandbox/` headless `VintagestoryServer.exe`, client `Vintagestory.exe`, and `multiplayer` (loopback server + connected client) smoke runner (`BR-07`), zero-copy `--addModPath` layering, `.csproj` staging, `BR-08` Client-on-Server refusal, and paired server+client log analysis. |
 | `vs_analyze_logs` | Multi-mod log parser (`server-main/debug/crash`, `client-main/debug/crash`) with 6-source `modid` attribution separating target-mod errors from background modpack noise. |
-| `vs_diff_versions` | Binary C# API signature & `[Obsolete]` diff (`PEReader`), vanilla relaxed-JSON path/schema diff, built-in `1.22.7 <-> 1.23.0` migration rules (`BR-09`), and mod folder/`.zip` porting auditor. |
+| `vs_diff_versions` | Binary C# API signature (`MethodRef` + `FieldRef` mismatch), `[Obsolete]` diff (suppressing .NET 10 `required`-member `.ctor` false positives), vanilla relaxed-JSON path/schema diff, built-in `1.22.7 <-> 1.23.0` migration rules (`BR-09`), and mod folder/`.zip` porting auditor. |
 | `vs_export_merged_assets` | Dump post-load merged assets + registry snapshots (rewritten per world in `<cwd>/merged-assets/<worldKey>` or custom `outputDir`, excluded from the 500 MB `cache/`+`sandbox/` hygiene cap). Default `server`/`client` runtime mode compiles & runs a zero-game-file dumper mod targeting the install's TFM (`1.21.x` `net8.0`, `1.22.7`/`1.23.0` `net10.0`) to capture C# `AssetsLoaded`/`AssetsFinalize`/`StartServerSide` mutations; `static` mode runs offline JSON patches only; `diff` mode compares `outputDir` vs `compareDir`. |
 | `vs_package_mod` | Optional validate-first & Release `.csproj` build, dev-file and game-DLL exclusion, root `modinfo.json` verification, and atomic `<modId>-<version>.zip` output with SHA-256 and file counts. |
 
