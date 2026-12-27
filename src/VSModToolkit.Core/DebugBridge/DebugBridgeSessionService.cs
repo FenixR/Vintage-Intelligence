@@ -281,23 +281,29 @@ public sealed class DebugBridgeSessionService
     public Task<DebugSessionActionResult> ExecuteCommandAsync(string sessionId, string command, string side = "auto", int waitMs = 0, CancellationToken cancellationToken = default) =>
         DispatchBridgePostAsync(sessionId, "exec", "/exec", side, new JObject { ["command"] = command, ["waitMs"] = waitMs }, cancellationToken);
 
-    public Task<DebugSessionActionResult> InspectAsync(string sessionId, string target, JObject? payload = null, string side = "auto", CancellationToken cancellationToken = default)
-    {
-        var body = payload is null ? new JObject() : (JObject)payload.DeepClone();
-        body["target"] = target;
-        var actionHint = $"inspect:{target.Trim().ToLowerInvariant()}";
-        return DispatchBridgePostAsync(sessionId, "inspect", "/inspect", side, body, cancellationToken, actionHint);
-    }
+    public Task<DebugSessionActionResult> InspectAsync(string sessionId, string target, JObject? payload = null, string side = "auto", CancellationToken cancellationToken = default) =>
+        DispatchTargetPostAsync(sessionId, "inspect", "/inspect", "target", target, payload, side, cancellationToken);
 
     public Task<DebugSessionActionResult> ProbeTooltipAsync(string sessionId, JObject? payload = null, string side = "auto", CancellationToken cancellationToken = default) =>
         DispatchBridgePostAsync(sessionId, "probe_tooltip", "/probe_tooltip", side, payload ?? new JObject(), cancellationToken);
 
-    public Task<DebugSessionActionResult> InteractAsync(string sessionId, string kind, JObject? payload = null, string side = "auto", CancellationToken cancellationToken = default)
+    public Task<DebugSessionActionResult> InteractAsync(string sessionId, string kind, JObject? payload = null, string side = "auto", CancellationToken cancellationToken = default) =>
+        DispatchTargetPostAsync(sessionId, "interact", "/interact", "kind", kind, payload, side, cancellationToken);
+
+    private Task<DebugSessionActionResult> DispatchTargetPostAsync(
+        string sessionId,
+        string action,
+        string route,
+        string fieldName,
+        string target,
+        JObject? payload,
+        string side,
+        CancellationToken cancellationToken)
     {
         var body = payload is null ? new JObject() : (JObject)payload.DeepClone();
-        body["kind"] = kind;
-        var actionHint = $"interact:{kind.Trim().ToLowerInvariant()}";
-        return DispatchBridgePostAsync(sessionId, "interact", "/interact", side, body, cancellationToken, actionHint);
+        body[fieldName] = target;
+        var actionHint = $"{action}:{target.Trim().ToLowerInvariant()}";
+        return DispatchBridgePostAsync(sessionId, action, route, side, body, cancellationToken, actionHint);
     }
 
     public Task<DebugSessionActionResult> WaitTicksAsync(string sessionId, int ticks = 10, string side = "auto", CancellationToken cancellationToken = default) =>
@@ -464,50 +470,52 @@ public sealed class DebugBridgeSessionService
         return new DebugSessionActionResult(true, "stop", sessionId, $"Stopped debug session '{sessionId}' and cleaned up artifacts.", null, logReport, clientReport);
     }
 
+    private static readonly HashSet<string> ClientPreferredActions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "probe_tooltip", "inspect:player", "inspect:inventory",
+        "interact:held_interact", "interact:set_active_slot", "interact:look_at",
+        "interact:list_guis", "interact:close_guis", "interact:read_gui",
+        "interact:click_button", "interact:confirm_character", "interact:open_gui",
+        "interact:trigger_hotkey"
+    };
+
     internal static int? ResolveTargetPort(DebugSessionDescriptor desc, string actionHint, string side, out string resolvedSide, out string? error)
     {
         var reqSide = (side ?? "auto").Trim().ToLowerInvariant();
-        if (reqSide is not ("auto" or "server" or "client"))
+        if (reqSide is "server" or "client")
+        {
+            return ResolveExplicitSide(desc, reqSide, out resolvedSide, out error);
+        }
+
+        if (reqSide != "auto")
         {
             resolvedSide = "";
             error = $"Invalid side '{side}'. Use 'auto', 'server', or 'client'.";
             return null;
         }
 
-        if (reqSide == "server")
-        {
-            resolvedSide = "server";
-            error = desc.ServerPort.HasValue ? null : $"Session '{desc.SessionId}' has no server bridge.";
-            return desc.ServerPort;
-        }
+        return ResolveAutoSide(desc, actionHint, out resolvedSide, out error);
+    }
 
-        if (reqSide == "client")
-        {
-            resolvedSide = "client";
-            error = desc.ClientPort.HasValue ? null : $"Session '{desc.SessionId}' has no client bridge.";
-            return desc.ClientPort;
-        }
+    private static int? ResolveExplicitSide(DebugSessionDescriptor desc, string reqSide, out string resolvedSide, out string? error)
+    {
+        resolvedSide = reqSide;
+        var port = reqSide == "server" ? desc.ServerPort : desc.ClientPort;
+        error = port.HasValue ? null : $"Session '{desc.SessionId}' has no {reqSide} bridge.";
+        return port;
+    }
 
-        // Auto routing: single-side sessions always use their only port; multiplayer picks side by action.
-        if (desc.ClientPort.HasValue && !desc.ServerPort.HasValue)
-        {
-            resolvedSide = "client";
-            error = null;
-            return desc.ClientPort;
-        }
-
-        if (desc.ServerPort.HasValue && !desc.ClientPort.HasValue)
-        {
-            resolvedSide = "server";
-            error = null;
-            return desc.ServerPort;
-        }
-
-        bool preferClient = actionHint is "probe_tooltip" or "inspect:player" or "inspect:inventory"
-            or "interact:held_interact" or "interact:list_guis" or "interact:close_guis"
-            or "interact:confirm_character" or "interact:open_gui" or "interact:trigger_hotkey";
-        resolvedSide = preferClient ? "client" : "server";
+    private static int? ResolveAutoSide(DebugSessionDescriptor desc, string actionHint, out string resolvedSide, out string? error)
+    {
         error = null;
+        if (desc.ClientPort.HasValue != desc.ServerPort.HasValue)
+        {
+            resolvedSide = desc.ClientPort.HasValue ? "client" : "server";
+            return desc.ClientPort ?? desc.ServerPort;
+        }
+
+        bool preferClient = ClientPreferredActions.Contains(actionHint);
+        resolvedSide = preferClient ? "client" : "server";
         return preferClient ? desc.ClientPort : desc.ServerPort;
     }
 

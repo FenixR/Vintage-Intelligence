@@ -34,7 +34,7 @@ public sealed class DebugBridgeTools
         string side = "auto",
         [Description("Slash command or chat message for action='exec'.")]
         string? command = null,
-        [Description("Target for action='inspect' (world, player, block, entities, weather, inventory) or kind for action='interact' (spawn_item, give_item, drop_active, held_interact, set_block, list_guis, close_guis, confirm_character, open_gui, trigger_hotkey).")]
+        [Description("Target for action='inspect' (world, player, block, entities, weather, inventory, recipes) or kind for action='interact' (spawn_item, give_item, drop_active, held_interact, set_block, break_block, insert_slot, set_active_slot, interact_block, teleport, look_at, set_block_entity_attr, list_guis, close_guis, read_gui, click_button, confirm_character, open_gui, trigger_hotkey).")]
         string? target = null,
         [Description("Optional JSON object string with action-specific parameters (e.g. coordinates, itemCode, stackSize, attributesJson, ticks, withDebugInfo).")]
         string? payloadJson = null,
@@ -54,94 +54,119 @@ public sealed class DebugBridgeTools
         CancellationToken cancellationToken = default)
     {
         var act = (action ?? "").Trim().ToLowerInvariant();
-        if (act is not ("start" or "status" or "exec" or "inspect" or "probe_tooltip" or "interact" or "wait_ticks" or "screenshot" or "logs" or "stop"))
+        if (!TryParsePayload(payloadJson, out var payload, out var parseError))
         {
-            return $"ERROR: Unsupported action '{action}'. Use start, status, exec, inspect, probe_tooltip, interact, wait_ticks, screenshot, logs, or stop.";
+            return parseError!;
         }
 
-        JObject? payload = null;
-        if (!string.IsNullOrWhiteSpace(payloadJson))
+        var result = await DispatchActionAsync(
+            act, sessionId, modPath, version, mode, side, command, target, payload,
+            includeInstalledModpack, extraModPathsCsv, buildCode, keepLogs, timeoutSeconds,
+            maxLifetimeSeconds, cancellationToken).ConfigureAwait(false);
+        return result is null
+            ? $"ERROR: Unsupported action '{action}'. Use start, status, exec, inspect, probe_tooltip, interact, wait_ticks, screenshot, logs, or stop."
+            : FormatResult(result);
+    }
+
+    private static bool TryParsePayload(string? payloadJson, out JObject? payload, out string? error)
+    {
+        payload = null;
+        error = null;
+        if (string.IsNullOrWhiteSpace(payloadJson))
         {
-            try
-            {
-                payload = JObject.Parse(payloadJson);
-            }
-            catch (JsonException ex)
-            {
-                return $"ERROR: Invalid payloadJson: {ex.Message}";
-            }
+            return true;
         }
 
-        DebugSessionActionResult result;
-        switch (act)
+        try
         {
-            case "start":
-                var extraMods = string.IsNullOrWhiteSpace(extraModPathsCsv)
-                    ? null
-                    : extraModPathsCsv.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-                result = await _service.StartSessionAsync(
-                    new DebugSessionStartRequest(
-                        modPath,
-                        version,
-                        mode,
-                        includeInstalledModpack,
-                        extraMods,
-                        buildCode,
-                        keepLogs,
-                        timeoutSeconds,
-                        maxLifetimeSeconds),
-                    cancellationToken).ConfigureAwait(false);
-                break;
+            payload = JObject.Parse(payloadJson);
+            return true;
+        }
+        catch (JsonException ex)
+        {
+            error = $"ERROR: Invalid payloadJson: {ex.Message}";
+            return false;
+        }
+    }
 
-            case "status":
-                result = await _service.GetStatusAsync(sessionId ?? "", side, cancellationToken).ConfigureAwait(false);
-                break;
+    private Task<DebugSessionActionResult?> DispatchActionAsync(
+        string act,
+        string? sessionId,
+        string? modPath,
+        string? version,
+        string mode,
+        string side,
+        string? command,
+        string? target,
+        JObject? payload,
+        bool includeInstalledModpack,
+        string? extraModPathsCsv,
+        bool buildCode,
+        bool keepLogs,
+        int timeoutSeconds,
+        int maxLifetimeSeconds,
+        CancellationToken cancellationToken)
+    {
+        var sid = sessionId ?? "";
+        return act switch
+        {
+            "start" => Wrap(_service.StartSessionAsync(
+                BuildStartRequest(modPath, version, mode, includeInstalledModpack, extraModPathsCsv, buildCode, keepLogs, timeoutSeconds, maxLifetimeSeconds),
+                cancellationToken)),
+            "status" => Wrap(_service.GetStatusAsync(sid, side, cancellationToken)),
+            "exec" => DispatchExecAsync(sid, command, side, payload, cancellationToken),
+            "inspect" => Wrap(_service.InspectAsync(sid, target ?? "world", payload, side, cancellationToken)),
+            "probe_tooltip" => Wrap(_service.ProbeTooltipAsync(sid, payload, side, cancellationToken)),
+            "interact" => DispatchInteractAsync(sid, target, payload, side, cancellationToken),
+            "wait_ticks" => Wrap(_service.WaitTicksAsync(sid, payload?.Value<int?>("ticks") ?? 10, side, cancellationToken)),
+            "screenshot" => Wrap(_service.CaptureScreenshotAsync(sid, payload?.Value<string>("outputPath"), payload, cancellationToken)),
+            "logs" => Task.FromResult<DebugSessionActionResult?>(_service.GetLogs(sid)),
+            "stop" => Wrap(_service.StopSessionAsync(sid, cancellationToken)),
+            _ => Task.FromResult<DebugSessionActionResult?>(null)
+        };
+    }
 
-            case "exec":
-                if (string.IsNullOrWhiteSpace(command))
-                {
-                    return "ERROR: 'command' is required for action='exec'.";
-                }
-                var waitMs = payload?.Value<int?>("waitMs") ?? 0;
-                result = await _service.ExecuteCommandAsync(sessionId ?? "", command, side, waitMs, cancellationToken).ConfigureAwait(false);
-                break;
+    private static async Task<DebugSessionActionResult?> Wrap(Task<DebugSessionActionResult> task) =>
+        await task.ConfigureAwait(false);
 
-            case "inspect":
-                result = await _service.InspectAsync(sessionId ?? "", target ?? "world", payload, side, cancellationToken).ConfigureAwait(false);
-                break;
+    private static DebugSessionStartRequest BuildStartRequest(
+        string? modPath,
+        string? version,
+        string mode,
+        bool includeInstalledModpack,
+        string? extraModPathsCsv,
+        bool buildCode,
+        bool keepLogs,
+        int timeoutSeconds,
+        int maxLifetimeSeconds)
+    {
+        var extraMods = string.IsNullOrWhiteSpace(extraModPathsCsv)
+            ? null
+            : extraModPathsCsv.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        return new DebugSessionStartRequest(
+            modPath, version, mode, includeInstalledModpack, extraMods, buildCode, keepLogs, timeoutSeconds, maxLifetimeSeconds);
+    }
 
-            case "probe_tooltip":
-                result = await _service.ProbeTooltipAsync(sessionId ?? "", payload, side, cancellationToken).ConfigureAwait(false);
-                break;
-
-            case "interact":
-                if (string.IsNullOrWhiteSpace(target))
-                {
-                    return "ERROR: 'target' (interaction kind) is required for action='interact'.";
-                }
-                result = await _service.InteractAsync(sessionId ?? "", target, payload, side, cancellationToken).ConfigureAwait(false);
-                break;
-
-            case "wait_ticks":
-                var ticks = payload?.Value<int?>("ticks") ?? 10;
-                result = await _service.WaitTicksAsync(sessionId ?? "", ticks, side, cancellationToken).ConfigureAwait(false);
-                break;
-
-            case "screenshot":
-                var outputPath = payload?.Value<string>("outputPath");
-                result = await _service.CaptureScreenshotAsync(sessionId ?? "", outputPath, payload, cancellationToken).ConfigureAwait(false);
-                break;
-
-            case "logs":
-                result = _service.GetLogs(sessionId ?? "");
-                break;
-
-            default:
-                result = await _service.StopSessionAsync(sessionId ?? "", cancellationToken).ConfigureAwait(false);
-                break;
+    private Task<DebugSessionActionResult?> DispatchExecAsync(string sid, string? command, string side, JObject? payload, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(command))
+        {
+            return Task.FromResult<DebugSessionActionResult?>(
+                new DebugSessionActionResult(false, "exec", sid, "'command' is required for action='exec'."));
         }
 
-        return FormatResult(result);
+        return Wrap(_service.ExecuteCommandAsync(sid, command, side, payload?.Value<int?>("waitMs") ?? 0, cancellationToken));
+    }
+
+    private Task<DebugSessionActionResult?> DispatchInteractAsync(string sid, string? target, JObject? payload, string side, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(target))
+        {
+            return Task.FromResult<DebugSessionActionResult?>(
+                new DebugSessionActionResult(false, "interact", sid, "'target' (interaction kind) is required for action='interact'."));
+        }
+
+        return Wrap(_service.InteractAsync(sid, target, payload, side, cancellationToken));
     }
 
     private static string FormatResult(DebugSessionActionResult result)
