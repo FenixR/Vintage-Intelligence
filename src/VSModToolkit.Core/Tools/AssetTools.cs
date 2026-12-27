@@ -85,7 +85,7 @@ public sealed class AssetTools
     [Description(
         "Read a Vintage Story vanilla or modpack asset (from folder or .zip archive) by domain:path (e.g. 'survival:patches/fallingblocks.json'). " +
         "Supports relaxed Newtonsoft.Json normalization for vanilla files with unquoted keys/comments and line-range slicing. " +
-        "Call vs_search_assets first if unsure of the exact domain:path.")]
+        "Call vs_search_assets first if unsure of the exact domain:path. Use parameter 'assetPath' (not 'path').")]
     public string ReadAsset(
         [Description("Asset location in 'domain:path' format (e.g. 'survival:patches/fallingblocks.json'). Defaults to 'game:' if domain omitted.")] string assetPath,
         [Description("Optional registered Vintage Story version or alias.")] string? version = null,

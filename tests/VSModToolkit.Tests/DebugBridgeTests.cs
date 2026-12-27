@@ -823,6 +823,16 @@ public sealed class DebugBridgeTests : IDisposable
         Assert.Contains("persistedKeys", source);
         Assert.Contains("droppedKeys", source);
         Assert.Contains("CollectKeyPersistence", source);
+        Assert.Contains("TreeValueMatches", source);
+        Assert.Contains("SetNumericAttribute", source);
+        Assert.Contains("existing is IntAttribute", source);
+        Assert.Contains("existing is FloatAttribute", source);
+        Assert.Contains("Math.PI - Math.Atan2", source);
+        Assert.Contains("DisplayText", source);
+        Assert.Contains("CollectTexts(interactive)", source);
+        Assert.Contains("\"codes\" => InspectCodes(body)", source);
+        Assert.Contains("FindSimilarCodes", source);
+        Assert.Contains("Did you mean:", source);
         Assert.Contains("\"recipes\" => InspectRecipes(body)", source);
         Assert.Contains("tintColorHex", source);
         Assert.Contains("GetBlockTintHexOnClient", source);
