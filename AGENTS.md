@@ -1,6 +1,6 @@
 # VintageStoryModding (`VSModToolkit`) — Agent Instructions
 
-Last update-context: 26-12-24 17:25
+Last update-context: 26-12-26 21:29
 
 ## Stack & Layout
 - **Runtime:** `.NET 10.0` (`net10.0`, C#).
@@ -40,7 +40,7 @@ Last update-context: 26-12-24 17:25
 1. **Relaxed JSON only for Vintage Story assets:** Vanilla VS `.json` files contain unquoted property names, `//` comments, and trailing commas. Always parse VS JSON via `VSModToolkit.Core.Assets.RelaxedJsonParser` (`Newtonsoft.Json`), never `System.Text.Json`.
 2. **Zero redistributed game files & zero hardcoded local paths:** Never commit `VintagestoryAPI.dll`, vanilla assets, `.db` caches, or user drive paths (`L:\`, `S:\`) in `src/`, `tests/`, or `scripts/`. Game installs live in `%LOCALAPPDATA%\VSModToolkit\installs.json` (overridable via `VSMODTOOLKIT_HOME` for tests).
 3. **Dual Non-Commercial License:** Code/tests/scripts (`src/`, `tests/`, `scripts/`) = PolyForm Noncommercial 1.0.0; Docs/skills/templates/assets/manifests (`moddb/`, `Specs.MD`, `skills/`, `templates/`, `assets/`, `plugin.json`, `.claude-plugin/plugin.json`, `mcp_config.json`, `.mcp.json.example`, `AGENTS.md`, `README.md`) = CC BY-NC-SA 4.0, plus an explicit **Anego Studios SIA / ModDB Hosting Permission** clause in `LICENSE` for `mods.vintagestory.at/terms` compatibility.
-4. **Gitflow:** `master` (releases, `v0.2.0` at `e800f7f`; docs PR #2 at `863decd`) + `dev` (integration) + `feature/*`/`chore/*` branches; remote `origin` = `https://github.com/FenixR/Vintage-Intelligence` (private, local author `FNXR <17206779+FenixR@users.noreply.github.com>`). Never commit directly to `master` or `dev`, and never merge/push without explicit user permission.
+4. **Gitflow:** `master` (releases, `v0.2.1` at `e7cce2b`; PR #3) + `dev` (integration) + `feature/*`/`chore/*` branches; remote `origin` = `https://github.com/FenixR/Vintage-Intelligence` (private, local author `FNXR <17206779+FenixR@users.noreply.github.com>`). Never commit directly to `master` or `dev`, and never merge/push without explicit user permission.
 5. **CLI Parameter Binding:** `vsmod` binds JSON `--args` and `--flag` arguments to exact C# `camelCase` parameter names (case-insensitive, not `snake_case`, e.g., `vs_decompile_type --fullTypeName`), preserves value-type defaults on JSON `null`, and exits `1` on `"ERROR:"` responses.
 6. **Anego Studios ToS & ModDB Compliance (`External Tool`):**
    - Decompilation (`ICSharpCode.Decompiler`) is local-only for modding per `anegostudios/vsapi` "read and learn" terms; never publish raw decompiled Anego code, game binaries, or vanilla/mod assets in git, docs, skills, releases, or ModDB listings.
