@@ -1,6 +1,6 @@
 # VintageStoryModding (`VSModToolkit`) — Agent Instructions
 
-Last update-context: 26-12-27 14:19
+Last update-context: 26-12-27 16:53
 
 ## Stack & Layout
 - **Runtime:** `.NET 10.0` (`net10.0`, C#).
@@ -9,7 +9,7 @@ Last update-context: 26-12-27 14:19
   - `src/VSModToolkit.MCP/` — Stdio MCP server (`ModelContextProtocol`). All console logging MUST route to `stderr` so `stdout` stays pure JSON-RPC.
   - `src/VSModToolkit.CLI/` — Reflection-driven CLI (`vsmod`) that auto-mirrors every `[McpServerTool]` in `Core`. Never add manual per-tool wiring in `CLI`.
   - `tests/VSModToolkit.Tests/` — `xUnit` + `FsCheck.Xunit` tests (`scripts/test.ps1`). Set `$env:VINTAGE_STORY` to a local VS folder to include live integration tests.
-  - `scripts/` — `build.ps1`, `test.ps1`, `publish.ps1`, `setup.ps1`.
+  - `scripts/` — `build.ps1`, `test.ps1`, `publish.ps1`, `setup.ps1` (plus local gitignored `scripts/localpublish.ps1` & `.agents/skills/local-vs-dev-workflow/`).
   - `templates/` — Embedded Tier 1–6 mod scaffolds (`theme`, `content`, `code` targeting `net10.0`).
   - `skills/` — 4 TDD-verified cross-harness skills (`modding-vintage-story`, `authoring-vs-json-assets`, `building-vs-code-mods`, `porting-and-debugging-vs-mods`).
   - `plugin.json`, `.claude-plugin/plugin.json`, `mcp_config.json`, `.mcp.json.example`, `assets/logo.svg`, `assets/logo.png`, `README.md` — Cross-harness plugin, MCP manifests & full documentation.
@@ -27,7 +27,7 @@ Last update-context: 26-12-27 14:19
 | `vs_search_api` | Search `PEReader`-indexed C# types (including nested `Outer+Inner`), `VintagestoryAPI.xml` docs, and 1.23 `$type` definitions. |
 | `vs_decompile_type` | Decompile any vanilla/mod C# type or member via `ICSharpCode.Decompiler` (supports short & case-insensitive type names). |
 | `vs_scaffold_mod` | Scaffold Tier 1–6 mods (`theme`, `content`, `code` `.NET 10`, optional `0Harmony` & `includeNetworking` config/channel sync) with `ModInfo.IsValidModID` validation and `<Private>false</Private>` refs. |
-| `vs_validate_mod` | Offline static & 1.23 CIL validator: `modinfo.json` (`MODINFO-REQUIRED-SIDE`), relaxed JSON (`BR-02`), `*byType` reachability (`BR-06`), variant explosion, 1.23 entity multiply & `$type`, missing asset refs, `dotnet build`, 1.23 CIL side-isolation (`BR-05`, allowlisting shared `INetworkChannel`), and `NetworkContractScanner` (`NET-CHANNEL-SIDE`, `NET-PROTO-CLIENT-TYPE`, `NET-PROTO-NO-MEMBERS`, `NET-REQUIRED-ON-MISMATCH`). *(Lang checks `LANG-EN-MISSING`/`LANG-TABNAME-MISSING` on branch `chore/skills-wildwildcrops-lessons` `4db2035`.)* |
+| `vs_validate_mod` | Offline static & 1.23 CIL validator: `modinfo.json` (`MODINFO-REQUIRED-SIDE`), relaxed JSON (`BR-02`), `*byType` reachability (`BR-06`), variant explosion, 1.23 entity multiply & `$type`, missing asset refs, `lang/en.json` & creative tab checks (`LANG-EN-MISSING`/`LANG-TABNAME-MISSING`), `dotnet build`, 1.23 CIL side-isolation (`BR-05`, allowlisting shared `INetworkChannel`), and `NetworkContractScanner` (`NET-CHANNEL-SIDE`, `NET-PROTO-CLIENT-TYPE`, `NET-PROTO-NO-MEMBERS`, `NET-REQUIRED-ON-MISMATCH`). |
 | `vs_simulate_patches` | Dry-run VS-extended `JsonPatch` (`add`, `addmerge`, `addeach`, `remove`, `replace`, `copy`, `move`, wildcard `file`, `dependsOn`, `condition`, `compatibility/` remapping) with modpack load-order collision attribution and diffs. |
 | `vs_run_smoke_test` | Isolated `sandbox/` headless `VintagestoryServer.exe`, client `Vintagestory.exe`, and `multiplayer` (loopback server + connected client) smoke runner (`BR-07`), existence-only `clientsettings.json` pre-check (`client`/`multiplayer`), `serverCommands` + `commandWaitSeconds` stdin dispatch, bounded `keepOpen` (`<= 600s` graceful stop), zero-copy `--addModPath` layering, `.csproj` staging, `BR-08` Client-on-Server refusal, and paired server+client log analysis. |
 | `vs_debug_session` | Persistent isolated sandbox debug session (`server` default, `client`, `multiplayer`) backed by on-demand TFM-matched `VSModToolkitBridge` (`127.0.0.1` loopback + CSPRNG bearer token, watchdog, `BR-05` side isolation, Windows `CreateProcessW` `bInheritHandles=false` detached launch; client defaults to isolated `CreateDesktopW` hidden desktop with opt-out `VSMOD_HIDDEN_DESKTOP=0` + CoreAudio/OpenAL mute). Actions: `start`, `status`, `exec`, `inspect` (incl. `recipes`, `block` render metadata, `codes`), `probe_tooltip`, `interact` (incl. `give_item` w/ `Did you mean:`, `break_block`, `insert_slot`, `set_active_slot`, `interact_block`, `held_interact`, `teleport`, `look_at`, `set_block_entity_attr` w/ typed `Int`/`Float` & dotted-path `persistedKeys`/`droppedKeys`, `list_guis`, `close_guis`, `read_gui` w/ `GuiElementRichtext`, `click_button`, `confirm_character`, `open_gui`, `trigger_hotkey`), `wait_ticks`, `screenshot`, `logs`, `stop`; descriptors persisted in `sandbox/debug-sessions/`. |
