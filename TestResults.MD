@@ -1,8 +1,13 @@
 # Test Results — VSModToolkit
 
-Last updated: `2026-12-24` (`feature/client-gui-interact` merged `8a97627`)
+Last updated: `2026-12-27` (`feature/debug-session-test-primitives` merged `5ad8f44`; PR #4 open for `v0.2.2`)
 
 | Suite / Check | Result | Notes |
+| :--- | :--- | :--- |
+| Live `pre123` (`1.23.0-pre.3`) `multiplayer` test primitives (`v0.2.2`, `636225a`) | **`PASS`** (`50–53s`, hidden desktop) | `confirm_character`, `set_block`, `insert_slot` (`2x flaxfibers`), `set_block_entity_attr` (`persistedKeys: ["sealed", "inventory.qslots"]`, `droppedKeys: ["inventory.customKey"]`), client `inspect:block` (`tintColorHex: "#446683"`, `shape`, `drawType`), `teleport`, `look_at`, `set_active_slot`, `interact_block`, `read_gui` (buttons deduped, `texts: []`), `click_button` (`"Overview"` → `clicked: true`), `inspect:recipes` (`grid` w/ `resolvedIngredients` + `barrel`), `break_block`; `Crashes: 0, Target errors: 0, Background errors: 0`. |
+| Live `v121` (`1.21.6`, `net8.0`) bridge compile/start/stop (`v0.2.2`) | **`PASS`** | Cross-version `GuiComposer` reflection verified; `0` crashes / `0` errors. |
+| `scripts/test.ps1` (`v0.2.2`) | **`196/196` passed** (`0` failed, `0` skipped, `22–23s`) | `+10` assertions across routing + template handlers (`DebugBridgeTests.cs`). |
+| `ub-mode` (`v0.2.2`, `0aaf3e7`, `61ee479`, `636225a`) | Clean (`100.0%` routing) | `dryer`: **`0` duplicates** (removed `InspectAsync`/`InteractAsync` dupe). `ResolveTargetPort` CC `13 → 4` (`100%` cov, CRAP `4.0`); `DebugSession` CC `30 → 4` (`100%` cov, CRAP `4.0`). `mutator --max-workers 2 --lines 475-520 --reuse-coverage`: **`3/3` killed (`100.0%`, `0` survived, `11` pre-existing equivalent uncovered)**. `.metrics/` and `target/` removed. |
 | :--- | :--- | :--- |
 | Live `pre123` (`1.23.0-pre.3`) hidden desktop + GUI `interact` (`#26`, `f4f92b6`) | **`PASS`** (`31s`, `1920 × 1080`) | Isolated `CreateDesktopW` desktop (no window on active desktop) + CoreAudio/OpenAL mute. `confirm_character` → `confirmed: true`; cold-open `open_gui handbook game:pickaxe-copper` → `pageFound: true` (`item-pickaxe-copper`, `12338` pages); screenshot **`1,453,858` bytes** (Copper pickaxe Handbook page visually verified); `Crashes: 0, Target errors: 0, Background errors: 0`. |
 | `scripts/test.ps1` / `crapper` (`#26`) | **`186/186` passed** (`0` failed, `0` skipped, `22–24s`) | `+6` test cases in `DebugBridgeTests.cs` (5 routing `[Theory]` + handler/mute/normalization assertions). `BuildSourceCode` CRAP `1.0` (`100%` cov). |
