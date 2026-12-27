@@ -9,6 +9,8 @@ using VSModToolkit.Core.InstallRegistry;
 using VSModToolkit.Core.Patches;
 using VSModToolkit.Core.Smoke;
 
+using VSModToolkit.Core.Shared;
+
 namespace VSModToolkit.Core.Export;
 
 public sealed record MergedAssetExportRequest(
@@ -40,24 +42,13 @@ public sealed record MergedAssetExportReport(
     double DurationSeconds,
     string SummaryMessage);
 
-public sealed class MergedAssetExportService
+public sealed class MergedAssetExportService(
+    InstallRegistryService _registry,
+    JsonPatchSimulatorService _simulator,
+    StorageHygieneService _hygiene)
 {
     public const string ManifestFileName = "_manifest.json";
     private const string DumperStatusFileName = "_dumper_status.json";
-
-    private readonly InstallRegistryService _registry;
-    private readonly JsonPatchSimulatorService _simulator;
-    private readonly StorageHygieneService _hygiene;
-
-    public MergedAssetExportService(
-        InstallRegistryService registry,
-        JsonPatchSimulatorService simulator,
-        StorageHygieneService hygiene)
-    {
-        _registry = registry;
-        _simulator = simulator;
-        _hygiene = hygiene;
-    }
 
     public MergedAssetExportReport ExportMergedAssets(MergedAssetExportRequest request)
     {
@@ -479,7 +470,7 @@ public sealed class MergedAssetExportService
         }
     }
 
-    private static ProcessStartInfo BuildRuntimeProcessStartInfo(
+    internal static ProcessStartInfo BuildRuntimeProcessStartInfo(
         string exePath,
         string workingDir,
         string mode,
@@ -503,7 +494,7 @@ public sealed class MergedAssetExportService
         return psi;
     }
 
-    private static (bool DumpDetected, string OutputTail) RunRuntimeProcessUntilDump(
+    internal static (bool DumpDetected, string OutputTail) RunRuntimeProcessUntilDump(
         ProcessStartInfo psi,
         string exePath,
         string mode,
@@ -526,6 +517,11 @@ public sealed class MergedAssetExportService
         {
             TryKillProcessTree(proc);
         }
+        else
+        {
+            // Flush async OutputDataReceived/ErrorDataReceived callbacks after fast exit.
+            proc.WaitForExit();
+        }
 
         lock (tailLock)
         {
@@ -547,7 +543,7 @@ public sealed class MergedAssetExportService
         return false;
     }
 
-    private static void AppendTail(StringBuilder buffer, object gate, string? line)
+    internal static void AppendTail(StringBuilder buffer, object gate, string? line)
     {
         if (string.IsNullOrEmpty(line)) return;
         lock (gate)
@@ -557,7 +553,7 @@ public sealed class MergedAssetExportService
         }
     }
 
-    private static void StopProcessGracefully(Process proc, string mode)
+    internal static void StopProcessGracefully(Process proc, string mode)
     {
         if (mode == "server")
         {
@@ -877,13 +873,7 @@ public sealed class MergedAssetExportService
         return ((IPEndPoint)listener.LocalEndpoint).Port;
     }
 
-    private static void TryDeleteDirectory(string path)
-    {
-        try { if (Directory.Exists(path)) Directory.Delete(path, recursive: true); } catch { }
-    }
+    private static void TryDeleteDirectory(string path) => FileSystemHelpers.TryDeleteDirectory(path);
 
-    private static void TryDeleteFile(string path)
-    {
-        try { if (File.Exists(path)) File.Delete(path); } catch { }
-    }
+    private static void TryDeleteFile(string path) => FileSystemHelpers.TryDeleteFile(path);
 }

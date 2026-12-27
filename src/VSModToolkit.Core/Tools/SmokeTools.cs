@@ -6,15 +6,8 @@ using VSModToolkit.Core.Smoke;
 namespace VSModToolkit.Core.Tools;
 
 [McpServerToolType]
-public sealed class SmokeTools
+public sealed class SmokeTools(SandboxSmokeRunnerService runner)
 {
-    private readonly SandboxSmokeRunnerService _runner;
-
-    public SmokeTools(SandboxSmokeRunnerService runner)
-    {
-        _runner = runner;
-    }
-
     [McpServerTool(Name = "vs_run_smoke_test", Title = "Run Isolated Vintage Story Sandbox Smoke Test")]
     [Description(
         "Launch a real Vintage Story headless server (VintagestoryServer.exe) or client test world (Vintagestory.exe) inside an isolated sandbox/ directory " +
@@ -39,9 +32,7 @@ public sealed class SmokeTools
                 ? null
                 : extraModPathsCsv.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
-            var parsedCommands = SandboxSmokeRunnerService.ParseServerCommands(serverCommands);
-
-            var report = _runner.RunSmokeTest(new SmokeRunRequest(
+            var report = runner.RunSmokeTest(new SmokeRunRequest(
                 ModPath: modPath,
                 Version: version,
                 Mode: mode,
@@ -51,67 +42,66 @@ public sealed class SmokeTools
                 BuildCode: buildCode,
                 KeepLogs: keepLogs,
                 FailOnBackgroundErrors: failOnBackgroundErrors,
-                ServerCommands: parsedCommands,
+                ServerCommands: SandboxSmokeRunnerService.ParseServerCommands(serverCommands),
                 CommandWaitSeconds: commandWaitSeconds,
                 KeepOpen: keepOpen));
 
-            var sb = new StringBuilder();
-            var status = report.Outcome switch
-            {
-                SmokeOutcome.Completed when report.IsSuccess => "PASS",
-                SmokeOutcome.ClientAuthRequired => "AUTH_REQUIRED",
-                _ => "FAIL"
-            };
-
-            sb.AppendLine(
-                $"[{status} | Outcome: {report.Outcome} | Mode: {report.Mode} | Mod: {report.ModId ?? "unknown"} (side={report.ModSide ?? "?"}) | " +
-                $"Target: {report.TargetVersion} | Duration: {report.DurationSeconds:F2}s | Exit: {report.ExitCode?.ToString() ?? "-"}]");
-            sb.AppendLine(report.SummaryMessage);
-
-            if (report.LogsRetained && !string.IsNullOrWhiteSpace(report.SandboxLogPath))
-            {
-                sb.AppendLine($"Retained logs: `{report.SandboxLogPath}`");
-            }
-
-            if (report.ExecutedCommands is { Count: > 0 })
-            {
-                sb.AppendLine();
-                sb.AppendLine("## Server Commands");
-                foreach (var cmd in report.ExecutedCommands)
-                {
-                    sb.AppendLine($"- `{cmd}`");
-                }
-                if (!string.IsNullOrWhiteSpace(report.CommandOutputExcerpt))
-                {
-                    sb.AppendLine();
-                    sb.AppendLine("```text");
-                    sb.AppendLine(report.CommandOutputExcerpt);
-                    sb.AppendLine("```");
-                }
-            }
-
-            if (report.LogReport is not null)
-            {
-                sb.AppendLine();
-                if (report.ClientLogReport is not null)
-                {
-                    sb.AppendLine("## Server Logs");
-                }
-                sb.AppendLine(LogTools.FormatReport(report.LogReport, onlyTargetMod: false, maxFindings: 50));
-            }
-
-            if (report.ClientLogReport is not null)
-            {
-                sb.AppendLine();
-                sb.AppendLine("## Client Logs");
-                sb.AppendLine(LogTools.FormatReport(report.ClientLogReport, onlyTargetMod: false, maxFindings: 50));
-            }
-
-            return sb.ToString().TrimEnd();
+            return FormatReport(report);
         }
         catch (Exception ex)
         {
             return $"ERROR: {ex.Message}";
         }
+    }
+
+    internal static string FormatReport(SmokeTestReport report)
+    {
+        var sb = new StringBuilder();
+        var status = report.Outcome switch
+        {
+            SmokeOutcome.Completed when report.IsSuccess => "PASS",
+            SmokeOutcome.ClientAuthRequired => "AUTH_REQUIRED",
+            _ => "FAIL"
+        };
+
+        sb.AppendLine(FormatHeaderLine(status, report));
+        sb.AppendLine(report.SummaryMessage);
+
+        if (report.LogsRetained && !string.IsNullOrWhiteSpace(report.SandboxLogPath))
+            sb.AppendLine($"Retained logs: `{report.SandboxLogPath}`");
+
+        AppendExecutedCommands(sb, report);
+        AppendLogSection(sb, report.ClientLogReport is not null ? "Server Logs" : null, report.LogReport);
+        AppendLogSection(sb, "Client Logs", report.ClientLogReport);
+        return sb.ToString().TrimEnd();
+    }
+
+    private static string FormatHeaderLine(string status, SmokeTestReport report) =>
+        $"[{status} | Outcome: {report.Outcome} | Mode: {report.Mode} | Mod: {report.ModId ?? "unknown"} (side={report.ModSide ?? "?"}) | " +
+        $"Target: {report.TargetVersion} | Duration: {report.DurationSeconds:F2}s | Exit: {report.ExitCode?.ToString() ?? "-"}]";
+
+    private static void AppendExecutedCommands(StringBuilder sb, SmokeTestReport report)
+    {
+        if (report.ExecutedCommands is not { Count: > 0 }) return;
+        sb.AppendLine();
+        sb.AppendLine("## Server Commands");
+        foreach (var cmd in report.ExecutedCommands)
+            sb.AppendLine($"- `{cmd}`");
+        if (!string.IsNullOrWhiteSpace(report.CommandOutputExcerpt))
+        {
+            sb.AppendLine();
+            sb.AppendLine("```text");
+            sb.AppendLine(report.CommandOutputExcerpt);
+            sb.AppendLine("```");
+        }
+    }
+
+    private static void AppendLogSection(StringBuilder sb, string? heading, Logging.LogAnalysisReport? report)
+    {
+        if (report is null) return;
+        sb.AppendLine();
+        if (heading is not null)
+            sb.AppendLine($"## {heading}");
+        sb.AppendLine(LogTools.FormatReport(report, onlyTargetMod: false, maxFindings: 50));
     }
 }

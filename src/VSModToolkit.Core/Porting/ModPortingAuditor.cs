@@ -11,6 +11,8 @@ using VSModToolkit.Core.Assets;
 using VSModToolkit.Core.InstallRegistry;
 using VSModToolkit.Core.Validation;
 
+using VSModToolkit.Core.Shared;
+
 namespace VSModToolkit.Core.Porting;
 
 public sealed record ModPortingAuditResult(
@@ -18,7 +20,7 @@ public sealed record ModPortingAuditResult(
     string ModSide,
     IReadOnlyList<PortingFinding> Findings);
 
-public sealed partial class ModPortingAuditor
+public sealed partial class ModPortingAuditor(AssetIndexService _assetIndex)
 {
     private static readonly HashSet<string> IgnoredDirNames = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -58,13 +60,6 @@ public sealed partial class ModPortingAuditor
         "perTierRelativeProtectionLoss",
         "perTierFlatDamageReductionLoss"
     };
-
-    private readonly AssetIndexService _assetIndex;
-
-    public ModPortingAuditor(AssetIndexService assetIndex)
-    {
-        _assetIndex = assetIndex;
-    }
 
     public ModPortingAuditResult AuditMod(
         string modPath,
@@ -109,65 +104,16 @@ public sealed partial class ModPortingAuditor
         try
         {
             if (isZip)
-            {
                 LoadFromZip(fullPath, jsonEntries, csEntries, csprojEntries, dllFiles, tempFiles, ref modInfoContent);
-            }
             else
-            {
                 LoadFromDirectory(fullPath, jsonEntries, csEntries, csprojEntries, dllFiles, ref modInfoContent);
-            }
 
             var (modId, modSide) = ReadModInfo(modInfoContent);
             var isTarget123 = IsTarget123OrNewer(toProfile, targetVersionHint);
-            var requiresNet10 = TargetRequiresNet10(toProfile, targetVersionHint);
 
-            // 1. Check .csproj target frameworks (PORT-123-TFM-NET10 when target requires .NET 10)
-            if (requiresNet10)
-            {
-                foreach (var (relPath, _, content) in csprojEntries)
-                {
-                    AuditCsproj(relPath, content, AddFinding);
-                }
-            }
-
-            // 2. Audit JSON assets & patches
-            var patchedVanillaTargets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var (relPath, content) in jsonEntries)
-            {
-                AuditJsonFile(relPath, content, fromProfile, toProfile, isTarget123, patchedVanillaTargets, AddFinding);
-            }
-
-            // 3. Optional C# build (never aborts remaining audit on compile break)
-            var builtDlls = new List<(string DisplayPath, string DiskPath)>();
-            if (isDir && buildCode && csprojEntries.Count > 0 && toProfile is not null)
-            {
-                foreach (var (relPath, diskPath, _) in csprojEntries)
-                {
-                    if (string.IsNullOrEmpty(diskPath)) continue;
-                    var buildOut = Path.Combine(Path.GetTempPath(), "vsmodtoolkit_portbuild_" + Guid.NewGuid().ToString("N"));
-                    tempDirs.Add(buildOut);
-                    TryBuildCsproj(relPath, diskPath, toProfile.GamePath, buildOut, builtDlls, AddFinding);
-                }
-            }
-
-            // 4. Audit compiled DLLs (BR-05 side isolation + static 1.23 patterns + live target binary MemberRef/TypeRef)
-            var scannedDllNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var (displayPath, diskPath) in builtDlls.Concat(dllFiles))
-            {
-                var fileName = Path.GetFileName(displayPath);
-                if (GameProvidedDlls.Contains(fileName) || !scannedDllNames.Add(fileName)) continue;
-
-                AuditDll(displayPath, diskPath, modSide, isTarget123, toSnapshot, AddFinding);
-            }
-
-            // 5. Audit C# source files (.cs) for static 1.23 patterns (critical when mod has not compiled on 1.23 yet)
-            if (isTarget123)
-            {
-                foreach (var (relPath, content) in csEntries)
-                {
-                    AuditCSharpSource(relPath, content, modSide, AddFinding);
-                }
-            }
+            RunStaticModChecks(csprojEntries, jsonEntries, fromProfile, toProfile, targetVersionHint, isTarget123, AddFinding);
+            var builtDlls = BuildModProjectsIfRequested(isDir, buildCode, csprojEntries, toProfile, tempDirs, AddFinding);
+            AuditCompiledAndSourceFiles(builtDlls, dllFiles, csEntries, modSide, isTarget123, toSnapshot, AddFinding);
 
             return new ModPortingAuditResult(
                 modId,
@@ -181,18 +127,75 @@ public sealed partial class ModPortingAuditor
         }
         finally
         {
-            foreach (var f in tempFiles)
-            {
-                try { if (File.Exists(f)) File.Delete(f); } catch { }
-            }
-            foreach (var d in tempDirs)
-            {
-                try { if (Directory.Exists(d)) Directory.Delete(d, recursive: true); } catch { }
-            }
+            foreach (var f in tempFiles) FileSystemHelpers.TryDeleteFile(f);
+            foreach (var d in tempDirs) FileSystemHelpers.TryDeleteDirectory(d);
         }
     }
 
-    private static (string? ModId, string Side) ReadModInfo(string? modInfoContent)
+    private void RunStaticModChecks(
+        List<(string RelPath, string DiskPath, string Content)> csprojEntries,
+        List<(string RelPath, string Content)> jsonEntries,
+        VsInstallProfile? fromProfile,
+        VsInstallProfile? toProfile,
+        string? targetVersionHint,
+        bool isTarget123,
+        Action<string, PortingSeverity, string, int?, string, string?> addFinding)
+    {
+        if (TargetRequiresNet10(toProfile, targetVersionHint))
+        {
+            foreach (var (relPath, _, content) in csprojEntries)
+                AuditCsproj(relPath, content, addFinding);
+        }
+
+        var patchedVanillaTargets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (relPath, content) in jsonEntries)
+            AuditJsonFile(relPath, content, fromProfile, toProfile, isTarget123, patchedVanillaTargets, addFinding);
+    }
+
+    internal static List<(string DisplayPath, string DiskPath)> BuildModProjectsIfRequested(
+        bool isDir,
+        bool buildCode,
+        List<(string RelPath, string DiskPath, string Content)> csprojEntries,
+        VsInstallProfile? toProfile,
+        List<string> tempDirs,
+        Action<string, PortingSeverity, string, int?, string, string?> addFinding)
+    {
+        var builtDlls = new List<(string DisplayPath, string DiskPath)>();
+        if (!isDir || !buildCode || csprojEntries.Count == 0 || toProfile is null) return builtDlls;
+
+        foreach (var (relPath, diskPath, _) in csprojEntries)
+        {
+            if (string.IsNullOrEmpty(diskPath)) continue;
+            var buildOut = Path.Combine(Path.GetTempPath(), "vsmodtoolkit_portbuild_" + Guid.NewGuid().ToString("N"));
+            tempDirs.Add(buildOut);
+            TryBuildCsproj(relPath, diskPath, toProfile.GamePath, buildOut, builtDlls, addFinding);
+        }
+        return builtDlls;
+    }
+
+    private static void AuditCompiledAndSourceFiles(
+        List<(string DisplayPath, string DiskPath)> builtDlls,
+        List<(string DisplayPath, string DiskPath)> dllFiles,
+        List<(string RelPath, string Content)> csEntries,
+        string modSide,
+        bool isTarget123,
+        BinaryApiSnapshot? toSnapshot,
+        Action<string, PortingSeverity, string, int?, string, string?> addFinding)
+    {
+        var scannedDllNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (displayPath, diskPath) in builtDlls.Concat(dllFiles))
+        {
+            var fileName = Path.GetFileName(displayPath);
+            if (GameProvidedDlls.Contains(fileName) || !scannedDllNames.Add(fileName)) continue;
+            AuditDll(displayPath, diskPath, modSide, isTarget123, toSnapshot, addFinding);
+        }
+
+        if (!isTarget123) return;
+        foreach (var (relPath, content) in csEntries)
+            AuditCSharpSource(relPath, content, modSide, addFinding);
+    }
+
+    internal static (string? ModId, string Side) ReadModInfo(string? modInfoContent)
     {
         if (string.IsNullOrWhiteSpace(modInfoContent))
         {
@@ -358,31 +361,8 @@ public sealed partial class ModPortingAuditor
     private static void AuditEntityMultiplyJson(
         string relPath,
         JToken token,
-        Action<string, PortingSeverity, string, int?, string, string?> addFinding)
-    {
-        if (token is JObject obj)
-        {
-            var code = obj.Properties().FirstOrDefault(p => p.Name.Equals("code", StringComparison.OrdinalIgnoreCase))?.Value?.ToString();
-            if (string.Equals(code, "multiply", StringComparison.OrdinalIgnoreCase))
-            {
-                CheckMultiplyCodeField(relPath, obj, "requiresNearbyEntityCodes", addFinding);
-                CheckMultiplyCodeField(relPath, obj, "spawnEntityCodes", addFinding);
-                CheckMultiplyCodeField(relPath, obj, "spawnEntityCode", addFinding);
-            }
-
-            foreach (var p in obj.Properties())
-            {
-                AuditEntityMultiplyJson(relPath, p.Value, addFinding);
-            }
-        }
-        else if (token is JArray arr)
-        {
-            foreach (var item in arr)
-            {
-                AuditEntityMultiplyJson(relPath, item, addFinding);
-            }
-        }
-    }
+        Action<string, PortingSeverity, string, int?, string, string?> addFinding) =>
+        EntityMultiplyWalker.Walk(token, (obj, field) => CheckMultiplyCodeField(relPath, obj, field, addFinding));
 
     private static void CheckMultiplyCodeField(
         string relPath,
@@ -457,105 +437,122 @@ public sealed partial class ModPortingAuditor
         Action<string, PortingSeverity, string, int?, string, string?> addFinding)
     {
         var patches = root is JArray arr ? arr.OfType<JObject>() : root is JObject single ? [single] : Enumerable.Empty<JObject>();
-
         foreach (var patch in patches)
+            AuditSingleJsonPatch(relPath, patch, fromProfile, toProfile, isTarget123, checkedVanillaTargets, addFinding);
+    }
+
+    private void AuditSingleJsonPatch(
+        string relPath,
+        JObject patch,
+        VsInstallProfile? fromProfile,
+        VsInstallProfile? toProfile,
+        bool isTarget123,
+        HashSet<string> checkedVanillaTargets,
+        Action<string, PortingSeverity, string, int?, string, string?> addFinding)
+    {
+        var fileProp = patch.Properties().FirstOrDefault(p => p.Name.Equals("file", StringComparison.OrdinalIgnoreCase));
+        var rawFile = fileProp?.Value?.ToString()?.Trim();
+        if (string.IsNullOrWhiteSpace(rawFile)) return;
+
+        var line = GetLineNumber(fileProp);
+        var normalizedTarget = NormalizePatchTarget(rawFile);
+
+        if (isTarget123)
+            AuditJsonPatch123Rules(relPath, patch, normalizedTarget, line, addFinding);
+
+        if (toProfile is not null && !normalizedTarget.Contains('*'))
+            AuditJsonPatchTargetAgainstInstalls(relPath, normalizedTarget, line, fromProfile, toProfile, checkedVanillaTargets, addFinding);
+    }
+
+    private static void AuditJsonPatch123Rules(
+        string relPath,
+        JObject patch,
+        string normalizedTarget,
+        int? line,
+        Action<string, PortingSeverity, string, int?, string, string?> addFinding)
+    {
+        if (normalizedTarget.Contains("itemtypes/wearable/", StringComparison.OrdinalIgnoreCase) ||
+            normalizedTarget.Contains("recipes/grid/armor", StringComparison.OrdinalIgnoreCase))
         {
-            var fileProp = patch.Properties().FirstOrDefault(p => p.Name.Equals("file", StringComparison.OrdinalIgnoreCase));
-            var rawFile = fileProp?.Value?.ToString()?.Trim();
-            if (string.IsNullOrWhiteSpace(rawFile)) continue;
+            addFinding(
+                "PORT-123-ARMOR-OVERHAUL", PortingSeverity.Warning, relPath, line,
+                $"Patch targets `{normalizedTarget}`, which was overhauled in 1.23 (`ItemWearable` -> `Wearable`/`ArmorBitStats` behaviors and modular `armorparts-*` recipes).",
+                "Simulate this patch with `vs_simulate_patches` against the 1.23 install to verify JSON Pointer paths.");
+        }
 
-            var line = GetLineNumber(fileProp);
-            var normalizedTarget = NormalizePatchTarget(rawFile);
+        if (normalizedTarget.Contains("shapes/", StringComparison.OrdinalIgnoreCase))
+            AuditShapePatchShadeFalse(relPath, patch, normalizedTarget, line, addFinding);
 
-            if (isTarget123)
-            {
-                // Armor / wearable patch targets
-                if (normalizedTarget.Contains("itemtypes/wearable/", StringComparison.OrdinalIgnoreCase) ||
-                    normalizedTarget.Contains("recipes/grid/armor", StringComparison.OrdinalIgnoreCase))
-                {
-                    addFinding(
-                        "PORT-123-ARMOR-OVERHAUL",
-                        PortingSeverity.Warning,
-                        relPath,
-                        line,
-                        $"Patch targets `{normalizedTarget}`, which was overhauled in 1.23 (`ItemWearable` -> `Wearable`/`ArmorBitStats` behaviors and modular `armorparts-*` recipes).",
-                        "Simulate this patch with `vs_simulate_patches` against the 1.23 install to verify JSON Pointer paths.");
-                }
+        if (normalizedTarget.Contains("entities/", StringComparison.OrdinalIgnoreCase))
+        {
+            var valTok = patch.Properties().FirstOrDefault(p => p.Name.Equals("value", StringComparison.OrdinalIgnoreCase))?.Value;
+            if (valTok is not null)
+                AuditEntityMultiplyJson(relPath, valTok, addFinding);
+        }
+    }
 
-                // Shape patch introducing shade: false
-                if (normalizedTarget.Contains("shapes/", StringComparison.OrdinalIgnoreCase))
-                {
-                    var pathVal = patch.Properties().FirstOrDefault(p => p.Name.Equals("path", StringComparison.OrdinalIgnoreCase))?.Value?.ToString() ?? "";
-                    var valTok = patch.Properties().FirstOrDefault(p => p.Name.Equals("value", StringComparison.OrdinalIgnoreCase))?.Value;
-                    if (pathVal.EndsWith("/shade", StringComparison.OrdinalIgnoreCase) && valTok is JValue { Type: JTokenType.Boolean } b && !b.Value<bool>())
-                    {
-                        addFinding(
-                            "PORT-123-SHAPE-SHADE-FALSE",
-                            PortingSeverity.Warning,
-                            relPath,
-                            line,
-                            $"Shape patch sets `shade: false` on `{normalizedTarget}` (renders truly unshaded in 1.23).",
-                            "Verify visual appearance in 1.23.");
-                    }
-                    else if (valTok is not null)
-                    {
-                        AuditShapeShadeFalse(relPath, valTok, addFinding);
-                    }
-                }
+    private static void AuditShapePatchShadeFalse(
+        string relPath,
+        JObject patch,
+        string normalizedTarget,
+        int? line,
+        Action<string, PortingSeverity, string, int?, string, string?> addFinding)
+    {
+        var pathVal = patch.Properties().FirstOrDefault(p => p.Name.Equals("path", StringComparison.OrdinalIgnoreCase))?.Value?.ToString() ?? "";
+        var valTok = patch.Properties().FirstOrDefault(p => p.Name.Equals("value", StringComparison.OrdinalIgnoreCase))?.Value;
+        if (pathVal.EndsWith("/shade", StringComparison.OrdinalIgnoreCase) && valTok is JValue { Type: JTokenType.Boolean } b && !b.Value<bool>())
+        {
+            addFinding(
+                "PORT-123-SHAPE-SHADE-FALSE", PortingSeverity.Warning, relPath, line,
+                $"Shape patch sets `shade: false` on `{normalizedTarget}` (renders truly unshaded in 1.23).",
+                "Verify visual appearance in 1.23.");
+        }
+        else if (valTok is not null)
+        {
+            AuditShapeShadeFalse(relPath, valTok, addFinding);
+        }
+    }
 
-                // Entity multiply patch
-                if (normalizedTarget.Contains("entities/", StringComparison.OrdinalIgnoreCase))
-                {
-                    var valTok = patch.Properties().FirstOrDefault(p => p.Name.Equals("value", StringComparison.OrdinalIgnoreCase))?.Value;
-                    if (valTok is not null)
-                    {
-                        AuditEntityMultiplyJson(relPath, valTok, addFinding);
-                    }
-                }
-            }
+    private void AuditJsonPatchTargetAgainstInstalls(
+        string relPath,
+        string normalizedTarget,
+        int? line,
+        VsInstallProfile? fromProfile,
+        VsInstallProfile toProfile,
+        HashSet<string> checkedVanillaTargets,
+        Action<string, PortingSeverity, string, int?, string, string?> addFinding)
+    {
+        var colon = normalizedTarget.IndexOf(':');
+        var domain = colon > 0 ? normalizedTarget[..colon] : "game";
+        if (domain is not ("game" or "survival" or "creative")) return;
+        if (!checkedVanillaTargets.Add($"{relPath}|{normalizedTarget}")) return;
 
-            // Live target-install verification for non-wildcard vanilla targets
-            if (toProfile is null || normalizedTarget.Contains('*')) continue;
+        if (!_assetIndex.AssetExists(toProfile, normalizedTarget, sourceModId: "vanilla"))
+        {
+            addFinding(
+                "PORT-PATCH-TARGET-REMOVED", PortingSeverity.Warning, relPath, line,
+                $"Patched vanilla asset `{normalizedTarget}` does not exist in VS {toProfile.VersionId}.",
+                "Use `vs_search_assets` on the target install to find the renamed or replaced asset path.");
+            return;
+        }
 
-            var colon = normalizedTarget.IndexOf(':');
-            var domain = colon > 0 ? normalizedTarget[..colon] : "game";
-            if (domain is not ("game" or "survival" or "creative")) continue;
-
-            if (!checkedVanillaTargets.Add($"{relPath}|{normalizedTarget}")) continue;
-
-            if (!_assetIndex.AssetExists(toProfile, normalizedTarget, sourceModId: "vanilla"))
+        if (fromProfile is null || !_assetIndex.AssetExists(fromProfile, normalizedTarget, sourceModId: "vanilla")) return;
+        try
+        {
+            var fromAsset = _assetIndex.ReadAsset(fromProfile, normalizedTarget, sourceModId: "vanilla", startLine: 1, endLine: int.MaxValue);
+            var toAsset = _assetIndex.ReadAsset(toProfile, normalizedTarget, sourceModId: "vanilla", startLine: 1, endLine: int.MaxValue);
+            var schemaSummary = VersionDiffService.SummarizeJsonSchemaDiff(fromAsset.Content, toAsset.Content);
+            if (!string.IsNullOrWhiteSpace(schemaSummary))
             {
                 addFinding(
-                    "PORT-PATCH-TARGET-REMOVED",
-                    PortingSeverity.Warning,
-                    relPath,
-                    line,
-                    $"Patched vanilla asset `{normalizedTarget}` does not exist in VS {toProfile.VersionId}.",
-                    "Use `vs_search_assets` on the target install to find the renamed or replaced asset path.");
+                    "PORT-PATCH-TARGET-CHANGED", PortingSeverity.Warning, relPath, line,
+                    $"Patched vanilla asset `{normalizedTarget}` changed schema between {fromProfile.VersionId} and {toProfile.VersionId}: {schemaSummary}.",
+                    "Run `vs_simulate_patches` against the target install to confirm patch pointers still resolve.");
             }
-            else if (fromProfile is not null && _assetIndex.AssetExists(fromProfile, normalizedTarget, sourceModId: "vanilla"))
-            {
-                try
-                {
-                    var fromAsset = _assetIndex.ReadAsset(fromProfile, normalizedTarget, sourceModId: "vanilla", startLine: 1, endLine: int.MaxValue);
-                    var toAsset = _assetIndex.ReadAsset(toProfile, normalizedTarget, sourceModId: "vanilla", startLine: 1, endLine: int.MaxValue);
-                    var schemaSummary = VersionDiffService.SummarizeJsonSchemaDiff(fromAsset.Content, toAsset.Content);
-                    if (!string.IsNullOrWhiteSpace(schemaSummary))
-                    {
-                        addFinding(
-                            "PORT-PATCH-TARGET-CHANGED",
-                            PortingSeverity.Warning,
-                            relPath,
-                            line,
-                            $"Patched vanilla asset `{normalizedTarget}` changed schema between {fromProfile.VersionId} and {toProfile.VersionId}: {schemaSummary}.",
-                            "Run `vs_simulate_patches` against the target install to confirm patch pointers still resolve.");
-                    }
-                }
-                catch
-                {
-                    // Skip unreadable asset diffs gracefully
-                }
-            }
+        }
+        catch
+        {
+            // Skip unreadable asset diffs gracefully
         }
     }
 
@@ -567,23 +564,9 @@ public sealed partial class ModPortingAuditor
         BinaryApiSnapshot? toSnapshot,
         Action<string, PortingSeverity, string, int?, string, string?> addFinding)
     {
-        // 1. Reuse BR-05 CIL side-isolation scanner (1.23+ strict server isolation)
         if (isTarget123)
-        {
-            try
-            {
-                foreach (var diag in CilSideIsolationScanner.ScanAssembly(diskPath, displayPath, modSide))
-                {
-                    addFinding("PORT-123-SIDE-ISOLATION", PortingSeverity.Error, displayPath, null, diag.Message, diag.Suggestion);
-                }
-            }
-            catch
-            {
-                // Continue metadata inspection even if IL scan fails on an unusual assembly
-            }
-        }
+            RunSideIsolationScan(diskPath, displayPath, modSide, addFinding);
 
-        // 2. Inspect PEReader metadata (TypeRef, MemberRef, MethodDef overrides)
         try
         {
             using var fs = File.OpenRead(diskPath);
@@ -591,320 +574,356 @@ public sealed partial class ModPortingAuditor
             if (!pe.HasMetadata) return;
 
             var mr = pe.GetMetadataReader();
-            var sigProvider = BinaryApiSnapshotBuilder.SignatureProvider;
+            var asmRefNames = mr.AssemblyReferences.ToDictionary(
+                arh => arh,
+                arh => mr.GetString(mr.GetAssemblyReference(arh).Name));
 
-            // Map AssemblyReferenceHandle -> assembly name
-            var asmRefNames = new Dictionary<AssemblyReferenceHandle, string>();
-            foreach (var arh in mr.AssemblyReferences)
-            {
-                asmRefNames[arh] = mr.GetString(mr.GetAssemblyReference(arh).Name);
-            }
-
-            // Check mod's own TypeDefinitions for FromBytes(BinaryReader) overrides, ItemWearable subclasses, and TagRegistry in AssetsFinalize
-            foreach (var tdh in mr.TypeDefinitions)
-            {
-                var td = mr.GetTypeDefinition(tdh);
-                var typeName = BinaryApiSnapshotBuilder.GetTypeFullName(mr, td);
-                if (typeName == "<Module>" || typeName.StartsWith('<')) continue;
-
-                var baseName = BinaryApiSnapshotBuilder.ResolveHandleTypeName(mr, td.BaseType);
-                if (isTarget123 && baseName.Equals("Vintagestory.GameContent.ItemWearable", StringComparison.Ordinal))
-                {
-                    addFinding(
-                        "PORT-123-ARMOR-OVERHAUL",
-                        PortingSeverity.Warning,
-                        displayPath,
-                        null,
-                        $"Type `{typeName}` subclasses obsolete `Vintagestory.GameContent.ItemWearable`.",
-                        "Migrate to `CollectibleBehaviorWearable` / `IWearableStatsSupplier`.");
-                }
-
-                var externalBaseInTarget = toSnapshot is not null
-                    ? ResolveNearestExternalBaseInSnapshot(mr, tdh, toSnapshot)
-                    : null;
-
-                foreach (var mdh in td.GetMethods())
-                {
-                    var md = mr.GetMethodDefinition(mdh);
-                    var mName = mr.GetString(md.Name);
-
-                    if (isTarget123 && mName == "FromBytes")
-                    {
-                        try
-                        {
-                            var sig = md.DecodeSignature(sigProvider, genericContext: null);
-                            if (sig.ParameterTypes.Length > 0 && sig.ParameterTypes[0] == "System.IO.BinaryReader")
-                            {
-                                addFinding(
-                                    "PORT-123-FROMBYTES-SPANREADER",
-                                    PortingSeverity.Error,
-                                    displayPath,
-                                    null,
-                                    $"Method `{typeName}.FromBytes(System.IO.BinaryReader, ...)` uses the 1.23 `[Obsolete(..., true)]` overload (`CS0619`).",
-                                    "Migrate signature to `FromBytes(ref BinarySpanReader reader, ...)`.");
-                            }
-                        }
-                        catch { }
-                    }
-
-                    // Scan AssetsFinalize IL body for TagRegistry mutations (PORT-123-TAGREGISTRY-LOCK)
-                    if (isTarget123 && mName == "AssetsFinalize" && md.RelativeVirtualAddress != 0)
-                    {
-                        ScanAssetsFinalizeForTagRegistry(pe, mr, md, displayPath, typeName, addFinding);
-                    }
-
-                    // Verify C# virtual overrides against target install snapshot
-                    if (externalBaseInTarget is not null &&
-                        (md.Attributes & MethodAttributes.Virtual) != 0 &&
-                        (md.Attributes & MethodAttributes.NewSlot) == 0 &&
-                        mName is not ("ToString" or "Equals" or "GetHashCode" or "Finalize" or ".ctor"))
-                    {
-                        try
-                        {
-                            var ovSig = md.DecodeSignature(sigProvider, genericContext: null);
-                            var ovParams = ovSig.ParameterTypes.ToArray();
-                            var baseMethod = ResolveMethodInHierarchy(
-                                toSnapshot!,
-                                externalBaseInTarget,
-                                mName,
-                                ovSig.GenericParameterCount,
-                                ovParams,
-                                ovSig.ReturnType);
-                            if (baseMethod is null)
-                            {
-                                addFinding(
-                                    "PORT-API-MISSING-MEMBER",
-                                    PortingSeverity.Error,
-                                    displayPath,
-                                    null,
-                                    $"Override `{typeName}.{mName}({string.Join(", ", ovParams)})` has no matching base method on `{externalBaseInTarget}` in VS {toSnapshot!.VersionId}.",
-                                    $"Inspect `{externalBaseInTarget}` with `vs_decompile_type` on VS {toSnapshot.VersionId} for updated virtual signatures.");
-                            }
-                            else if (!baseMethod.IsVirtual)
-                            {
-                                addFinding(
-                                    "PORT-API-MISSING-MEMBER",
-                                    PortingSeverity.Error,
-                                    displayPath,
-                                    null,
-                                    $"Override `{typeName}.{mName}({string.Join(", ", ovParams)})` targets non-virtual method on `{externalBaseInTarget}` in VS {toSnapshot!.VersionId}.",
-                                    $"Remove the override or check `{externalBaseInTarget}` in VS {toSnapshot.VersionId}.");
-                            }
-                            else if (baseMethod.Obsolete is not null)
-                            {
-                                var sev = baseMethod.Obsolete.IsError ? PortingSeverity.Error : PortingSeverity.Warning;
-                                var msg = string.IsNullOrWhiteSpace(baseMethod.Obsolete.Message) ? "" : $": \"{baseMethod.Obsolete.Message}\"";
-                                addFinding(
-                                    "PORT-API-OBSOLETE",
-                                    sev,
-                                    displayPath,
-                                    null,
-                                    $"Override `{typeName}.{mName}` targets `[Obsolete]` base method `{externalBaseInTarget}.{baseMethod.Signature}` in VS {toSnapshot!.VersionId}{msg}.",
-                                    null);
-                            }
-                        }
-                        catch { }
-                    }
-                }
-            }
-
-            // Check TypeReferences targeting VS core assemblies
-            var missingTypes = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var trh in mr.TypeReferences)
-            {
-                var tr = mr.GetTypeReference(trh);
-                var targetAsm = ResolveRootAssemblyName(mr, tr.ResolutionScope, asmRefNames);
-                if (targetAsm is null || !VsCoreAssemblyNames.Contains(targetAsm)) continue;
-
-                var fullName = BinaryApiSnapshotBuilder.GetTypeRefFullName(mr, tr);
-                var uninstName = BinaryApiSnapshotBuilder.StripGenericArguments(fullName);
-
-                if (isTarget123 && uninstName.Equals("Vintagestory.GameContent.ItemWearable", StringComparison.Ordinal))
-                {
-                    addFinding(
-                        "PORT-123-ARMOR-OVERHAUL",
-                        PortingSeverity.Warning,
-                        displayPath,
-                        null,
-                        $"Assembly references obsolete `Vintagestory.GameContent.ItemWearable`.",
-                        "Migrate to `CollectibleBehaviorWearable` / `IWearableStatsSupplier`.");
-                }
-
-                if (toSnapshot is null) continue;
-
-                if (!toSnapshot.TypesByFullName.TryGetValue(uninstName, out var targetType))
-                {
-                    if (!toSnapshot.HasTypeForwarder(targetAsm, uninstName))
-                    {
-                        missingTypes.Add(uninstName);
-                        addFinding(
-                            "PORT-API-MISSING-TYPE",
-                            PortingSeverity.Error,
-                            displayPath,
-                            null,
-                            $"Referenced type `{uninstName}` ({targetAsm}) was not found in VS {toSnapshot.VersionId}.",
-                            "Use `vs_search_api` on the target install to locate the renamed or replacement type.");
-                    }
-                }
-                else
-                {
-                    if (!string.Equals(targetAsm, targetType.AssemblyName, StringComparison.OrdinalIgnoreCase) &&
-                        !toSnapshot.HasTypeForwarder(targetAsm, uninstName))
-                    {
-                        addFinding(
-                            "PORT-API-TYPE-MOVED-ASSEMBLY",
-                            PortingSeverity.Error,
-                            displayPath,
-                            null,
-                            $"Referenced type `{uninstName}` moved from `{targetAsm}` to `{targetType.AssemblyName}` in VS {toSnapshot.VersionId} without `[TypeForwardedTo]`.",
-                            $"Recompile the mod against VS {toSnapshot.VersionId} (`{targetType.AssemblyName}.dll`).");
-                    }
-
-                    if (targetType.Obsolete is not null)
-                    {
-                        var sev = targetType.Obsolete.IsError ? PortingSeverity.Error : PortingSeverity.Warning;
-                        var msg = string.IsNullOrWhiteSpace(targetType.Obsolete.Message) ? "" : $": \"{targetType.Obsolete.Message}\"";
-                        addFinding(
-                            "PORT-API-OBSOLETE",
-                            sev,
-                            displayPath,
-                            null,
-                            $"Referenced type `{uninstName}` is `[Obsolete]` in VS {toSnapshot.VersionId}{msg}.",
-                            null);
-                    }
-                }
-            }
-
-            // Check MemberReferences targeting VS core assemblies
-            foreach (var mrh in mr.MemberReferences)
-            {
-                var mref = mr.GetMemberReference(mrh);
-                var (parentTypeName, targetAsm) = ResolveMemberRefParent(mr, mref.Parent, asmRefNames);
-                if (targetAsm is null || !VsCoreAssemblyNames.Contains(targetAsm) || string.IsNullOrEmpty(parentTypeName))
-                {
-                    continue;
-                }
-
-                var uninstParent = BinaryApiSnapshotBuilder.StripGenericArguments(parentTypeName);
-                var memberName = mr.GetString(mref.Name);
-                var kind = mref.GetKind();
-
-                if (isTarget123 && kind == MemberReferenceKind.Method && memberName == "FromBytes")
-                {
-                    try
-                    {
-                        var msig = mref.DecodeMethodSignature(sigProvider, genericContext: null);
-                        if (msig.ParameterTypes.Length > 0 && msig.ParameterTypes[0] == "System.IO.BinaryReader")
-                        {
-                            addFinding(
-                                "PORT-123-FROMBYTES-SPANREADER",
-                                PortingSeverity.Error,
-                                displayPath,
-                                null,
-                                $"Call to `{uninstParent}.FromBytes(System.IO.BinaryReader, ...)` targets the 1.23 `[Obsolete(..., true)]` overload (`CS0619`).",
-                                "Switch call site to `FromBytes(ref BinarySpanReader, ...)`.");
-                        }
-                    }
-                    catch { }
-                }
-
-                if (toSnapshot is null || missingTypes.Contains(uninstParent)) continue;
-                if (!toSnapshot.TypesByFullName.ContainsKey(uninstParent)) continue;
-
-                if (kind == MemberReferenceKind.Method)
-                {
-                    MethodSignature<string> msig;
-                    try
-                    {
-                        msig = mref.DecodeMethodSignature(sigProvider, genericContext: null);
-                    }
-                    catch
-                    {
-                        continue;
-                    }
-
-                    var pTypes = msig.ParameterTypes.ToArray();
-                    var resolved = ResolveMethodInHierarchy(toSnapshot, uninstParent, memberName, msig.GenericParameterCount, pTypes, msig.ReturnType);
-                    if (resolved is null)
-                    {
-                        addFinding(
-                            "PORT-API-MISSING-MEMBER",
-                            PortingSeverity.Error,
-                            displayPath,
-                            null,
-                            $"Referenced method `{uninstParent}.{memberName}({string.Join(", ", pTypes)})` was not found in VS {toSnapshot.VersionId}.",
-                            $"Inspect `{uninstParent}` with `vs_decompile_type` on VS {toSnapshot.VersionId} for updated overloads.");
-                    }
-                    else if (resolved.Obsolete is not null && !IsRequiredMembersCtorObsolete(resolved))
-                    {
-                        var sev = resolved.Obsolete.IsError ? PortingSeverity.Error : PortingSeverity.Warning;
-                        var msg = string.IsNullOrWhiteSpace(resolved.Obsolete.Message) ? "" : $": \"{resolved.Obsolete.Message}\"";
-                        addFinding(
-                            "PORT-API-OBSOLETE",
-                            sev,
-                            displayPath,
-                            null,
-                            $"Referenced method `{uninstParent}.{resolved.Signature}` is `[Obsolete]` in VS {toSnapshot.VersionId}{msg}.",
-                            null);
-                    }
-                }
-                else if (kind == MemberReferenceKind.Field)
-                {
-                    var resolvedField = ResolveFieldInHierarchy(toSnapshot, uninstParent, memberName);
-                    if (resolvedField is null)
-                    {
-                        addFinding(
-                            "PORT-API-MISSING-MEMBER",
-                            PortingSeverity.Error,
-                            displayPath,
-                            null,
-                            $"Referenced field `{uninstParent}.{memberName}` was not found in VS {toSnapshot.VersionId}.",
-                            null);
-                    }
-                    else
-                    {
-                        string refFieldType;
-                        try
-                        {
-                            refFieldType = mref.DecodeFieldSignature(sigProvider, genericContext: null);
-                        }
-                        catch
-                        {
-                            continue;
-                        }
-
-                        if (!refFieldType.Contains('!') &&
-                            !resolvedField.ReturnOrFieldType.Contains('!') &&
-                            !string.Equals(refFieldType, resolvedField.ReturnOrFieldType, StringComparison.Ordinal))
-                        {
-                            addFinding(
-                                "PORT-API-MISSING-MEMBER",
-                                PortingSeverity.Error,
-                                displayPath,
-                                null,
-                                $"Referenced field `{uninstParent}.{memberName}` changed type from `{refFieldType}` to `{resolvedField.ReturnOrFieldType}` in VS {toSnapshot.VersionId} (`MissingFieldException` at runtime).",
-                                $"Recompile against VS {toSnapshot.VersionId}, or assign via cached `FieldInfo.SetValue` for single-DLL compatibility.");
-                        }
-                        else if (resolvedField.Obsolete is not null)
-                        {
-                            var sev = resolvedField.Obsolete.IsError ? PortingSeverity.Error : PortingSeverity.Warning;
-                            var msg = string.IsNullOrWhiteSpace(resolvedField.Obsolete.Message) ? "" : $": \"{resolvedField.Obsolete.Message}\"";
-                            addFinding(
-                                "PORT-API-OBSOLETE",
-                                sev,
-                                displayPath,
-                                null,
-                                $"Referenced field `{uninstParent}.{memberName}` is `[Obsolete]` in VS {toSnapshot.VersionId}{msg}.",
-                                null);
-                        }
-                    }
-                }
-            }
+            AuditDllTypeDefinitions(pe, mr, displayPath, isTarget123, toSnapshot, addFinding);
+            var missingTypes = AuditDllTypeReferences(mr, asmRefNames, displayPath, isTarget123, toSnapshot, addFinding);
+            AuditDllMemberReferences(mr, asmRefNames, missingTypes, displayPath, isTarget123, toSnapshot, addFinding);
         }
         catch
         {
             // Skip unreadable DLLs gracefully
         }
+    }
+
+    private static void RunSideIsolationScan(
+        string diskPath,
+        string displayPath,
+        string modSide,
+        Action<string, PortingSeverity, string, int?, string, string?> addFinding)
+    {
+        try
+        {
+            foreach (var diag in CilSideIsolationScanner.ScanAssembly(diskPath, displayPath, modSide))
+                addFinding("PORT-123-SIDE-ISOLATION", PortingSeverity.Error, displayPath, null, diag.Message, diag.Suggestion);
+        }
+        catch
+        {
+            // Continue metadata inspection even if IL scan fails on an unusual assembly
+        }
+    }
+
+    private static void AuditDllTypeDefinitions(
+        PEReader pe,
+        MetadataReader mr,
+        string displayPath,
+        bool isTarget123,
+        BinaryApiSnapshot? toSnapshot,
+        Action<string, PortingSeverity, string, int?, string, string?> addFinding)
+    {
+        foreach (var tdh in mr.TypeDefinitions)
+        {
+            var td = mr.GetTypeDefinition(tdh);
+            var typeName = BinaryApiSnapshotBuilder.GetTypeFullName(mr, td);
+            if (typeName == "<Module>" || typeName.StartsWith('<')) continue;
+
+            CheckLegacyItemWearable(mr, td, typeName, displayPath, isTarget123, addFinding);
+            var externalBase = toSnapshot is not null ? ResolveNearestExternalBaseInSnapshot(mr, tdh, toSnapshot) : null;
+            foreach (var mdh in td.GetMethods())
+                AuditDllMethodDef(pe, mr, mr.GetMethodDefinition(mdh), displayPath, typeName, isTarget123, toSnapshot, externalBase, addFinding);
+        }
+    }
+
+    private static void CheckLegacyItemWearable(
+        MetadataReader mr,
+        TypeDefinition td,
+        string typeName,
+        string displayPath,
+        bool isTarget123,
+        Action<string, PortingSeverity, string, int?, string, string?> addFinding)
+    {
+        if (!isTarget123) return;
+        var baseName = BinaryApiSnapshotBuilder.ResolveHandleTypeName(mr, td.BaseType);
+        if (!baseName.Equals("Vintagestory.GameContent.ItemWearable", StringComparison.Ordinal)) return;
+        addFinding(
+            "PORT-123-ARMOR-OVERHAUL", PortingSeverity.Warning, displayPath, null,
+            $"Type `{typeName}` subclasses obsolete `Vintagestory.GameContent.ItemWearable`.",
+            "Migrate to `CollectibleBehaviorWearable` / `IWearableStatsSupplier`.");
+    }
+
+    private static void AuditDllMethodDef(
+        PEReader pe,
+        MetadataReader mr,
+        MethodDefinition md,
+        string displayPath,
+        string typeName,
+        bool isTarget123,
+        BinaryApiSnapshot? toSnapshot,
+        string? externalBase,
+        Action<string, PortingSeverity, string, int?, string, string?> addFinding)
+    {
+        var mName = mr.GetString(md.Name);
+        if (isTarget123 && mName == "FromBytes")
+            CheckFromBytesBinaryReader(md, displayPath, $"Method `{typeName}.FromBytes(System.IO.BinaryReader, ...)` uses the 1.23 `[Obsolete(..., true)]` overload (`CS0619`).", "Migrate signature to `FromBytes(ref BinarySpanReader reader, ...)`.", addFinding);
+
+        if (isTarget123 && mName == "AssetsFinalize" && md.RelativeVirtualAddress != 0)
+            ScanAssetsFinalizeForTagRegistry(pe, mr, md, displayPath, typeName, addFinding);
+
+        if (externalBase is not null && IsUserVirtualOverride(md, mName))
+            AuditVirtualOverride(md, displayPath, typeName, mName, toSnapshot!, externalBase, addFinding);
+    }
+
+    private static bool IsUserVirtualOverride(MethodDefinition md, string mName) =>
+        (md.Attributes & MethodAttributes.Virtual) != 0 &&
+        (md.Attributes & MethodAttributes.NewSlot) == 0 &&
+        mName is not ("ToString" or "Equals" or "GetHashCode" or "Finalize" or ".ctor");
+
+    internal static void CheckFromBytesBinaryReader(
+        MethodDefinition md,
+        string displayPath,
+        string message,
+        string suggestion,
+        Action<string, PortingSeverity, string, int?, string, string?> addFinding)
+    {
+        try
+        {
+            var sig = md.DecodeSignature(BinaryApiSnapshotBuilder.SignatureProvider, genericContext: null);
+            if (sig.ParameterTypes.Length > 0 && sig.ParameterTypes[0] == "System.IO.BinaryReader")
+                addFinding("PORT-123-FROMBYTES-SPANREADER", PortingSeverity.Error, displayPath, null, message, suggestion);
+        }
+        catch { }
+    }
+
+    private static void AuditVirtualOverride(
+        MethodDefinition md,
+        string displayPath,
+        string typeName,
+        string mName,
+        BinaryApiSnapshot toSnapshot,
+        string externalBase,
+        Action<string, PortingSeverity, string, int?, string, string?> addFinding)
+    {
+        try
+        {
+            var ovSig = md.DecodeSignature(BinaryApiSnapshotBuilder.SignatureProvider, genericContext: null);
+            var ovParams = ovSig.ParameterTypes.ToArray();
+            var baseMethod = ResolveMethodInHierarchy(toSnapshot, externalBase, mName, ovSig.GenericParameterCount, ovParams, ovSig.ReturnType);
+            if (baseMethod is null)
+            {
+                addFinding(
+                    "PORT-API-MISSING-MEMBER", PortingSeverity.Error, displayPath, null,
+                    $"Override `{typeName}.{mName}({string.Join(", ", ovParams)})` has no matching base method on `{externalBase}` in VS {toSnapshot.VersionId}.",
+                    $"Inspect `{externalBase}` with `vs_decompile_type` on VS {toSnapshot.VersionId} for updated virtual signatures.");
+            }
+            else if (!baseMethod.IsVirtual)
+            {
+                addFinding(
+                    "PORT-API-MISSING-MEMBER", PortingSeverity.Error, displayPath, null,
+                    $"Override `{typeName}.{mName}({string.Join(", ", ovParams)})` targets non-virtual method on `{externalBase}` in VS {toSnapshot.VersionId}.",
+                    $"Remove the override or check `{externalBase}` in VS {toSnapshot.VersionId}.");
+            }
+            else if (baseMethod.Obsolete is not null)
+            {
+                AddObsoleteFinding(displayPath, $"Override `{typeName}.{mName}` targets `[Obsolete]` base method `{externalBase}.{baseMethod.Signature}` in VS {toSnapshot.VersionId}", baseMethod.Obsolete, addFinding);
+            }
+        }
+        catch { }
+    }
+
+    private static HashSet<string> AuditDllTypeReferences(
+        MetadataReader mr,
+        Dictionary<AssemblyReferenceHandle, string> asmRefNames,
+        string displayPath,
+        bool isTarget123,
+        BinaryApiSnapshot? toSnapshot,
+        Action<string, PortingSeverity, string, int?, string, string?> addFinding)
+    {
+        var missingTypes = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var trh in mr.TypeReferences)
+        {
+            var tr = mr.GetTypeReference(trh);
+            var targetAsm = ResolveRootAssemblyName(mr, tr.ResolutionScope, asmRefNames);
+            if (targetAsm is null || !VsCoreAssemblyNames.Contains(targetAsm)) continue;
+
+            var uninstName = BinaryApiSnapshotBuilder.StripGenericArguments(BinaryApiSnapshotBuilder.GetTypeRefFullName(mr, tr));
+            if (isTarget123 && uninstName.Equals("Vintagestory.GameContent.ItemWearable", StringComparison.Ordinal))
+            {
+                addFinding(
+                    "PORT-123-ARMOR-OVERHAUL", PortingSeverity.Warning, displayPath, null,
+                    "Assembly references obsolete `Vintagestory.GameContent.ItemWearable`.",
+                    "Migrate to `CollectibleBehaviorWearable` / `IWearableStatsSupplier`.");
+            }
+
+            if (toSnapshot is not null)
+                AuditTypeRefAgainstSnapshot(targetAsm, uninstName, displayPath, toSnapshot, missingTypes, addFinding);
+        }
+        return missingTypes;
+    }
+
+    private static void AuditTypeRefAgainstSnapshot(
+        string targetAsm,
+        string uninstName,
+        string displayPath,
+        BinaryApiSnapshot toSnapshot,
+        HashSet<string> missingTypes,
+        Action<string, PortingSeverity, string, int?, string, string?> addFinding)
+    {
+        if (!toSnapshot.TypesByFullName.TryGetValue(uninstName, out var targetType))
+        {
+            if (toSnapshot.HasTypeForwarder(targetAsm, uninstName)) return;
+            missingTypes.Add(uninstName);
+            addFinding(
+                "PORT-API-MISSING-TYPE", PortingSeverity.Error, displayPath, null,
+                $"Referenced type `{uninstName}` ({targetAsm}) was not found in VS {toSnapshot.VersionId}.",
+                "Use `vs_search_api` on the target install to locate the renamed or replacement type.");
+            return;
+        }
+
+        if (!string.Equals(targetAsm, targetType.AssemblyName, StringComparison.OrdinalIgnoreCase) &&
+            !toSnapshot.HasTypeForwarder(targetAsm, uninstName))
+        {
+            addFinding(
+                "PORT-API-TYPE-MOVED-ASSEMBLY", PortingSeverity.Error, displayPath, null,
+                $"Referenced type `{uninstName}` moved from `{targetAsm}` to `{targetType.AssemblyName}` in VS {toSnapshot.VersionId} without `[TypeForwardedTo]`.",
+                $"Recompile the mod against VS {toSnapshot.VersionId} (`{targetType.AssemblyName}.dll`).");
+        }
+
+        if (targetType.Obsolete is not null)
+            AddObsoleteFinding(displayPath, $"Referenced type `{uninstName}` is `[Obsolete]` in VS {toSnapshot.VersionId}", targetType.Obsolete, addFinding);
+    }
+
+    private static void AuditDllMemberReferences(
+        MetadataReader mr,
+        Dictionary<AssemblyReferenceHandle, string> asmRefNames,
+        HashSet<string> missingTypes,
+        string displayPath,
+        bool isTarget123,
+        BinaryApiSnapshot? toSnapshot,
+        Action<string, PortingSeverity, string, int?, string, string?> addFinding)
+    {
+        foreach (var mrh in mr.MemberReferences)
+        {
+            var mref = mr.GetMemberReference(mrh);
+            AuditSingleMemberReference(mr, mref, asmRefNames, missingTypes, displayPath, isTarget123, toSnapshot, addFinding);
+        }
+    }
+
+    private static void AuditSingleMemberReference(
+        MetadataReader mr,
+        MemberReference mref,
+        Dictionary<AssemblyReferenceHandle, string> asmRefNames,
+        HashSet<string> missingTypes,
+        string displayPath,
+        bool isTarget123,
+        BinaryApiSnapshot? toSnapshot,
+        Action<string, PortingSeverity, string, int?, string, string?> addFinding)
+    {
+        var (parentTypeName, targetAsm) = ResolveMemberRefParent(mr, mref.Parent, asmRefNames);
+        if (targetAsm is null || !VsCoreAssemblyNames.Contains(targetAsm) || string.IsNullOrEmpty(parentTypeName))
+            return;
+
+        var uninstParent = BinaryApiSnapshotBuilder.StripGenericArguments(parentTypeName);
+        var memberName = mr.GetString(mref.Name);
+        var kind = mref.GetKind();
+
+        if (isTarget123 && kind == MemberReferenceKind.Method && memberName == "FromBytes")
+            CheckFromBytesMemberRef(mref, displayPath, uninstParent, addFinding);
+
+        if (ShouldSkipSnapshotAudit(toSnapshot, missingTypes, uninstParent))
+            return;
+
+        if (kind == MemberReferenceKind.Method)
+            AuditMemberRefMethod(mref, displayPath, uninstParent, memberName, toSnapshot!, addFinding);
+        else if (kind == MemberReferenceKind.Field)
+            AuditMemberRefField(mref, displayPath, uninstParent, memberName, toSnapshot!, addFinding);
+    }
+
+    private static bool ShouldSkipSnapshotAudit(BinaryApiSnapshot? toSnapshot, HashSet<string> missingTypes, string uninstParent) =>
+        toSnapshot is null || missingTypes.Contains(uninstParent) || !toSnapshot.TypesByFullName.ContainsKey(uninstParent);
+
+    private static void CheckFromBytesMemberRef(
+        MemberReference mref,
+        string displayPath,
+        string uninstParent,
+        Action<string, PortingSeverity, string, int?, string, string?> addFinding)
+    {
+        try
+        {
+            var msig = mref.DecodeMethodSignature(BinaryApiSnapshotBuilder.SignatureProvider, genericContext: null);
+            if (msig.ParameterTypes.Length > 0 && msig.ParameterTypes[0] == "System.IO.BinaryReader")
+            {
+                addFinding(
+                    "PORT-123-FROMBYTES-SPANREADER", PortingSeverity.Error, displayPath, null,
+                    $"Call to `{uninstParent}.FromBytes(System.IO.BinaryReader, ...)` targets the 1.23 `[Obsolete(..., true)]` overload (`CS0619`).",
+                    "Switch call site to `FromBytes(ref BinarySpanReader, ...)`.");
+            }
+        }
+        catch { }
+    }
+
+    private static void AuditMemberRefMethod(
+        MemberReference mref,
+        string displayPath,
+        string uninstParent,
+        string memberName,
+        BinaryApiSnapshot toSnapshot,
+        Action<string, PortingSeverity, string, int?, string, string?> addFinding)
+    {
+        MethodSignature<string> msig;
+        try { msig = mref.DecodeMethodSignature(BinaryApiSnapshotBuilder.SignatureProvider, genericContext: null); }
+        catch { return; }
+
+        var pTypes = msig.ParameterTypes.ToArray();
+        var resolved = ResolveMethodInHierarchy(toSnapshot, uninstParent, memberName, msig.GenericParameterCount, pTypes, msig.ReturnType);
+        if (resolved is null)
+        {
+            addFinding(
+                "PORT-API-MISSING-MEMBER", PortingSeverity.Error, displayPath, null,
+                $"Referenced method `{uninstParent}.{memberName}({string.Join(", ", pTypes)})` was not found in VS {toSnapshot.VersionId}.",
+                $"Inspect `{uninstParent}` with `vs_decompile_type` on VS {toSnapshot.VersionId} for updated overloads.");
+        }
+        else if (resolved.Obsolete is not null && !IsRequiredMembersCtorObsolete(resolved))
+        {
+            AddObsoleteFinding(displayPath, $"Referenced method `{uninstParent}.{resolved.Signature}` is `[Obsolete]` in VS {toSnapshot.VersionId}", resolved.Obsolete, addFinding);
+        }
+    }
+
+    private static void AuditMemberRefField(
+        MemberReference mref,
+        string displayPath,
+        string uninstParent,
+        string memberName,
+        BinaryApiSnapshot toSnapshot,
+        Action<string, PortingSeverity, string, int?, string, string?> addFinding)
+    {
+        var resolvedField = ResolveFieldInHierarchy(toSnapshot, uninstParent, memberName);
+        if (resolvedField is null)
+        {
+            addFinding("PORT-API-MISSING-MEMBER", PortingSeverity.Error, displayPath, null,
+                $"Referenced field `{uninstParent}.{memberName}` was not found in VS {toSnapshot.VersionId}.", null);
+            return;
+        }
+
+        string refFieldType;
+        try { refFieldType = mref.DecodeFieldSignature(BinaryApiSnapshotBuilder.SignatureProvider, genericContext: null); }
+        catch { return; }
+
+        if (!refFieldType.Contains('!') &&
+            !resolvedField.ReturnOrFieldType.Contains('!') &&
+            !string.Equals(refFieldType, resolvedField.ReturnOrFieldType, StringComparison.Ordinal))
+        {
+            addFinding(
+                "PORT-API-MISSING-MEMBER", PortingSeverity.Error, displayPath, null,
+                $"Referenced field `{uninstParent}.{memberName}` changed type from `{refFieldType}` to `{resolvedField.ReturnOrFieldType}` in VS {toSnapshot.VersionId} (`MissingFieldException` at runtime).",
+                $"Recompile against VS {toSnapshot.VersionId}, or assign via cached `FieldInfo.SetValue` for single-DLL compatibility.");
+        }
+        else if (resolvedField.Obsolete is not null)
+        {
+            AddObsoleteFinding(displayPath, $"Referenced field `{uninstParent}.{memberName}` is `[Obsolete]` in VS {toSnapshot.VersionId}", resolvedField.Obsolete, addFinding);
+        }
+    }
+
+    private static void AddObsoleteFinding(
+        string displayPath,
+        string prefix,
+        ObsoleteInfo obsolete,
+        Action<string, PortingSeverity, string, int?, string, string?> addFinding)
+    {
+        var sev = obsolete.IsError ? PortingSeverity.Error : PortingSeverity.Warning;
+        var msg = string.IsNullOrWhiteSpace(obsolete.Message) ? "" : $": \"{obsolete.Message}\"";
+        addFinding("PORT-API-OBSOLETE", sev, displayPath, null, $"{prefix}{msg}.", null);
     }
 
     private static string? ResolveNearestExternalBaseInSnapshot(
@@ -945,31 +964,36 @@ public sealed partial class ModPortingAuditor
 
             foreach (var token in CilSideIsolationScanner.ExtractCilMetadataTokens(il))
             {
-                EntityHandle handle;
-                try { handle = System.Reflection.Metadata.Ecma335.MetadataTokens.EntityHandle(token); }
-                catch { continue; }
-
-                if (handle.Kind != HandleKind.MemberReference) continue;
-                var mref = mr.GetMemberReference((MemberReferenceHandle)handle);
-                var mName = mr.GetString(mref.Name);
-                var parentName = BinaryApiSnapshotBuilder.ResolveHandleTypeName(mr, mref.Parent);
-                if (parentName.Contains("TagRegistry", StringComparison.OrdinalIgnoreCase) &&
-                    (mName.StartsWith("Register", StringComparison.OrdinalIgnoreCase) ||
-                     mName.StartsWith("Add", StringComparison.OrdinalIgnoreCase) ||
-                     mName.StartsWith("TryRegister", StringComparison.OrdinalIgnoreCase)))
-                {
-                    addFinding(
-                        "PORT-123-TAGREGISTRY-LOCK",
-                        PortingSeverity.Error,
-                        displayPath,
-                        null,
-                        $"Method `{typeName}.AssetsFinalize` calls `{parentName}.{mName}`; Vintage Story 1.23 locks `TagRegistry` after recipe loading.",
-                        "Move tag registration into `Start` or `AssetsLoaded`.");
-                    return;
-                }
+                if (!IsTagRegistryMutationCall(mr, token, out var parentName, out var mName)) continue;
+                addFinding(
+                    "PORT-123-TAGREGISTRY-LOCK",
+                    PortingSeverity.Error,
+                    displayPath,
+                    null,
+                    $"Method `{typeName}.AssetsFinalize` calls `{parentName}.{mName}`; Vintage Story 1.23 locks `TagRegistry` after recipe loading.",
+                    "Move tag registration into `Start` or `AssetsLoaded`.");
+                return;
             }
         }
         catch { }
+    }
+
+    private static bool IsTagRegistryMutationCall(MetadataReader mr, int token, out string parentName, out string memberName)
+    {
+        parentName = "";
+        memberName = "";
+        EntityHandle handle;
+        try { handle = System.Reflection.Metadata.Ecma335.MetadataTokens.EntityHandle(token); }
+        catch { return false; }
+
+        if (handle.Kind != HandleKind.MemberReference) return false;
+        var mref = mr.GetMemberReference((MemberReferenceHandle)handle);
+        memberName = mr.GetString(mref.Name);
+        parentName = BinaryApiSnapshotBuilder.ResolveHandleTypeName(mr, mref.Parent);
+        return parentName.Contains("TagRegistry", StringComparison.OrdinalIgnoreCase) &&
+               (memberName.StartsWith("Register", StringComparison.OrdinalIgnoreCase) ||
+                memberName.StartsWith("Add", StringComparison.OrdinalIgnoreCase) ||
+                memberName.StartsWith("TryRegister", StringComparison.OrdinalIgnoreCase));
     }
 
     private static ApiMemberSnapshot? ResolveMethodInHierarchy(
@@ -991,30 +1015,30 @@ public sealed partial class ModPortingAuditor
             if (!visited.Add(curName)) continue;
             if (!snapshot.TypesByFullName.TryGetValue(curName, out var typeSnap)) continue;
 
-            // 1. Exact canonical signature match
-            var exact = typeSnap.AllCallableMethods.FirstOrDefault(m => m.CanonicalKey == exactKey);
-            if (exact is not null) return exact;
-
-            // 2. Generic-parameter compatible match (!0 / !!0 placeholders in base generic types)
-            var genMatch = typeSnap.AllCallableMethods.FirstOrDefault(m =>
-                m.Name == methodName &&
-                m.GenericArity == genericArity &&
-                m.ParameterCount == paramTypes.Length &&
-                ParametersCompatibleWithGenerics(m.ParameterTypes, paramTypes));
-            if (genMatch is not null) return genMatch;
+            var match = FindMatchingMethodOnType(typeSnap, exactKey, methodName, genericArity, paramTypes);
+            if (match is not null) return match;
 
             if (!string.IsNullOrEmpty(typeSnap.BaseTypeUninstantiated))
-            {
                 queue.Enqueue(typeSnap.BaseTypeUninstantiated);
-            }
             foreach (var iface in typeSnap.Interfaces)
-            {
                 queue.Enqueue(BinaryApiSnapshotBuilder.StripGenericArguments(iface));
-            }
         }
 
         return null;
     }
+
+    private static ApiMemberSnapshot? FindMatchingMethodOnType(
+        ApiTypeSnapshot typeSnap,
+        string exactKey,
+        string methodName,
+        int genericArity,
+        string[] paramTypes) =>
+        typeSnap.AllCallableMethods.FirstOrDefault(m => m.CanonicalKey == exactKey)
+        ?? typeSnap.AllCallableMethods.FirstOrDefault(m =>
+            m.Name == methodName &&
+            m.GenericArity == genericArity &&
+            m.ParameterCount == paramTypes.Length &&
+            ParametersCompatibleWithGenerics(m.ParameterTypes, paramTypes));
 
     private static bool IsRequiredMembersCtorObsolete(ApiMemberSnapshot member)
         => member.Name == ".ctor" &&
@@ -1038,7 +1062,7 @@ public sealed partial class ModPortingAuditor
         return null;
     }
 
-    private static bool ParametersCompatibleWithGenerics(IReadOnlyList<string> defParams, string[] refParams)
+    internal static bool ParametersCompatibleWithGenerics(IReadOnlyList<string> defParams, string[] refParams)
     {
         for (int i = 0; i < defParams.Count; i++)
         {
@@ -1236,7 +1260,7 @@ public sealed partial class ModPortingAuditor
         }
     }
 
-    private static void LoadFromZip(
+    internal static void LoadFromZip(
         string zipPath,
         List<(string RelPath, string Content)> jsonEntries,
         List<(string RelPath, string Content)> csEntries,
@@ -1312,7 +1336,7 @@ public sealed partial class ModPortingAuditor
         return false;
     }
 
-    private static void TryBuildCsproj(
+    internal static void TryBuildCsproj(
         string relPath,
         string csprojPath,
         string gamePath,

@@ -2,19 +2,13 @@ using System.ComponentModel;
 using System.Text;
 using ModelContextProtocol.Server;
 using VSModToolkit.Core.Porting;
+using VSModToolkit.Core.Shared;
 
 namespace VSModToolkit.Core.Tools;
 
 [McpServerToolType]
-public sealed class PortingTools
+public sealed class PortingTools(VersionDiffService diffService)
 {
-    private readonly VersionDiffService _diffService;
-
-    public PortingTools(VersionDiffService diffService)
-    {
-        _diffService = diffService;
-    }
-
     [McpServerTool(Name = "vs_diff_versions", Title = "Diff Vintage Story Versions & Audit Mod Porting (1.22.7 <-> 1.23.0)")]
     [Description(
         "Diff C# public/protected API signatures (including [Obsolete] & ref BinarySpanReader changes) and vanilla relaxed-JSON asset paths/schemas " +
@@ -35,106 +29,9 @@ public sealed class PortingTools
     {
         try
         {
-            var report = _diffService.DiffVersions(
-                fromVersion,
-                toVersion,
-                modPath,
-                scope,
-                query,
-                assemblyName,
-                domain,
-                category,
-                breakingOnly,
-                buildCode,
-                limit);
-
-            var sb = new StringBuilder();
-            sb.AppendLine($"[Diff: {report.FromVersionResolved ?? report.FromVersionRequested ?? "?"} -> {report.ToVersionResolved ?? report.ToVersionRequested ?? "?"} | Scope: {scope} | LiveAPI: {(report.LiveBinaryDiffExecuted ? "yes" : "no")} | LiveAssets: {(report.LiveAssetDiffExecuted ? "yes" : "no")}]");
-
-            if (!string.IsNullOrWhiteSpace(report.FallbackNotice))
-            {
-                sb.AppendLine($"> **Note:** {report.FallbackNotice}");
-            }
-
-            if (!string.IsNullOrWhiteSpace(report.AuditedModPath))
-            {
-                sb.AppendLine();
-                sb.AppendLine($"### Mod Porting Audit (`{report.AuditedModId ?? "unknown"}`, side=`{report.AuditedModSide}`, Errors: {report.PortingErrorCount}, Warnings: {report.PortingWarningCount})");
-                if (report.PortingFindings.Count == 0)
-                {
-                    sb.AppendLine("No porting issues detected.");
-                }
-                else
-                {
-                    sb.AppendLine("| Severity | Rule | File | Line | Message |");
-                    sb.AppendLine("| :--- | :--- | :--- | ---: | :--- |");
-                    foreach (var f in report.PortingFindings)
-                    {
-                        var lineStr = f.Line?.ToString() ?? "-";
-                        var msg = f.Suggestion is null ? f.Message : $"{f.Message} Suggestion: {f.Suggestion}";
-                        sb.AppendLine($"| {f.Severity} | `{f.RuleId}` | `{f.FilePath}` | {lineStr} | {EscapeCell(msg)} |");
-                    }
-                }
-            }
-
-            if (report.LiveBinaryDiffExecuted)
-            {
-                sb.AppendLine();
-                sb.AppendLine($"### C# API Diff (Total: {report.TotalApiChanges} | Breaking: {report.BreakingApiChanges} | Returned: {report.ApiChanges.Count})");
-                if (report.ApiChanges.Count > 0)
-                {
-                    sb.AppendLine("| Kind | Breaking | Assembly | Type | Member / Detail |");
-                    sb.AppendLine("| :--- | :--- | :--- | :--- | :--- |");
-                    foreach (var a in report.ApiChanges)
-                    {
-                        var detail = BuildApiDetail(a);
-                        sb.AppendLine($"| {a.Kind} | {(a.IsBreaking ? "YES" : "no")} | `{a.AssemblyName}` | `{a.FullTypeName}` | {EscapeCell(detail)} |");
-                    }
-                }
-            }
-
-            if (report.LiveAssetDiffExecuted)
-            {
-                sb.AppendLine();
-                sb.AppendLine($"### Vanilla Asset Diff (Total: {report.TotalAssetChanges} | +{report.TotalAssetAdded} / -{report.TotalAssetRemoved} / ~{report.TotalAssetSchemaChanged} | Returned: {report.AssetChanges.Count})");
-                if (report.AssetChanges.Count > 0)
-                {
-                    sb.AppendLine("| Kind | Asset Path | Category | Schema Summary |");
-                    sb.AppendLine("| :--- | :--- | :--- | :--- |");
-                    foreach (var a in report.AssetChanges)
-                    {
-                        sb.AppendLine($"| {a.Kind} | `{a.FullAssetPath}` | {a.Category} | {EscapeCell(a.ChangeSummary ?? "-")} |");
-                    }
-                }
-            }
-
-            if (report.Suggestions.Count > 0)
-            {
-                sb.AppendLine();
-                sb.AppendLine($"0 matches for query `{query}` (scope: `{scope}`, assembly: `{assemblyName ?? "all"}`, domain: `{domain ?? "all"}`, category: `{category ?? "all"}`). Did you mean: {string.Join(", ", report.Suggestions.Select(s => $"`{s}`"))}");
-            }
-            else if (!string.IsNullOrWhiteSpace(query) &&
-                     (report.LiveBinaryDiffExecuted || report.LiveAssetDiffExecuted) &&
-                     report.TotalApiChanges == 0 &&
-                     report.TotalAssetChanges == 0)
-            {
-                sb.AppendLine();
-                sb.AppendLine($"0 matches for query `{query}` (scope: `{scope}`, assembly: `{assemblyName ?? "all"}`, domain: `{domain ?? "all"}`, category: `{category ?? "all"}`).");
-            }
-
-            if (report.BuiltInMigrationRules.Count > 0)
-            {
-                sb.AppendLine();
-                sb.AppendLine("### Built-In 1.22.7 <-> 1.23.0 Migration Rules");
-                sb.AppendLine("| Rule | Title | Summary | Remediation |");
-                sb.AppendLine("| :--- | :--- | :--- | :--- |");
-                foreach (var r in report.BuiltInMigrationRules)
-                {
-                    sb.AppendLine($"| `{r.RuleId}` | {EscapeCell(r.Title)} | {EscapeCell(r.Summary)} | {EscapeCell(r.Remediation)} |");
-                }
-            }
-
-            return sb.ToString().TrimEnd();
+            var report = diffService.DiffVersions(
+                fromVersion, toVersion, modPath, scope, query, assemblyName, domain, category, breakingOnly, buildCode, limit);
+            return FormatDiffReport(report, scope, query, assemblyName, domain, category);
         }
         catch (Exception ex)
         {
@@ -142,18 +39,134 @@ public sealed class PortingTools
         }
     }
 
-    private static string BuildApiDetail(ApiDiffEntry a) => a.Kind switch
+    internal static string FormatDiffReport(
+        VersionDiffReport report,
+        string scope,
+        string? query = null,
+        string? assemblyName = null,
+        string? domain = null,
+        string? category = null)
     {
-        ApiDiffKind.TypeAdded => a.AfterDetail ?? "",
-        ApiDiffKind.TypeRemoved => a.BeforeDetail ?? "",
-        ApiDiffKind.TypeChanged => a.AfterDetail ?? "",
-        ApiDiffKind.MemberAdded => a.MemberSignature ?? a.AfterDetail ?? "",
-        ApiDiffKind.MemberRemoved => a.MemberSignature ?? a.BeforeDetail ?? "",
-        ApiDiffKind.MemberObsoleted => $"{a.MemberSignature} -> {a.AfterDetail}",
-        ApiDiffKind.MemberChanged => $"{a.BeforeDetail} -> {a.AfterDetail}",
-        _ => a.MemberSignature ?? a.AfterDetail ?? ""
+        var sb = new StringBuilder();
+        var fromLabel = report.FromVersionResolved ?? report.FromVersionRequested ?? "?";
+        var toLabel = report.ToVersionResolved ?? report.ToVersionRequested ?? "?";
+        sb.AppendLine($"[Diff: {fromLabel} -> {toLabel} | Scope: {scope} | LiveAPI: {YesNo(report.LiveBinaryDiffExecuted)} | LiveAssets: {YesNo(report.LiveAssetDiffExecuted)}]");
+
+        if (!string.IsNullOrWhiteSpace(report.FallbackNotice))
+            sb.AppendLine($"> **Note:** {report.FallbackNotice}");
+
+        AppendPortingAuditSection(sb, report);
+        AppendApiDiffSection(sb, report);
+        AppendAssetDiffSection(sb, report);
+        AppendEmptyQueryHint(sb, report, scope, query, assemblyName, domain, category);
+        AppendMigrationRulesSection(sb, report);
+        return sb.ToString().TrimEnd();
+    }
+
+    private static void AppendPortingAuditSection(StringBuilder sb, VersionDiffReport report)
+    {
+        if (string.IsNullOrWhiteSpace(report.AuditedModPath)) return;
+        sb.AppendLine();
+        sb.AppendLine($"### Mod Porting Audit (`{report.AuditedModId ?? "unknown"}`, side=`{report.AuditedModSide}`, Errors: {report.PortingErrorCount}, Warnings: {report.PortingWarningCount})");
+        if (report.PortingFindings.Count == 0)
+        {
+            sb.AppendLine("No porting issues detected.");
+            return;
+        }
+
+        sb.AppendLine("| Severity | Rule | File | Line | Message |");
+        sb.AppendLine("| :--- | :--- | :--- | ---: | :--- |");
+        foreach (var f in report.PortingFindings)
+        {
+            var msg = f.Suggestion is null ? f.Message : $"{f.Message} Suggestion: {f.Suggestion}";
+            sb.AppendLine($"| {f.Severity} | `{f.RuleId}` | `{f.FilePath}` | {f.Line?.ToString() ?? "-"} | {ModTemplateHelpers.EscapeMarkdownCell(msg)} |");
+        }
+    }
+
+    private static void AppendApiDiffSection(StringBuilder sb, VersionDiffReport report)
+    {
+        if (!report.LiveBinaryDiffExecuted) return;
+        sb.AppendLine();
+        sb.AppendLine($"### C# API Diff (Total: {report.TotalApiChanges} | Breaking: {report.BreakingApiChanges} | Returned: {report.ApiChanges.Count})");
+        if (report.ApiChanges.Count == 0) return;
+
+        sb.AppendLine("| Kind | Breaking | Assembly | Type | Member / Detail |");
+        sb.AppendLine("| :--- | :--- | :--- | :--- | :--- |");
+        foreach (var a in report.ApiChanges)
+        {
+            sb.AppendLine($"| {a.Kind} | {(a.IsBreaking ? "YES" : "no")} | `{a.AssemblyName}` | `{a.FullTypeName}` | {ModTemplateHelpers.EscapeMarkdownCell(BuildApiDetail(a))} |");
+        }
+    }
+
+    private static void AppendAssetDiffSection(StringBuilder sb, VersionDiffReport report)
+    {
+        if (!report.LiveAssetDiffExecuted) return;
+        sb.AppendLine();
+        sb.AppendLine($"### Vanilla Asset Diff (Total: {report.TotalAssetChanges} | +{report.TotalAssetAdded} / -{report.TotalAssetRemoved} / ~{report.TotalAssetSchemaChanged} | Returned: {report.AssetChanges.Count})");
+        if (report.AssetChanges.Count == 0) return;
+
+        sb.AppendLine("| Kind | Asset Path | Category | Schema Summary |");
+        sb.AppendLine("| :--- | :--- | :--- | :--- |");
+        foreach (var a in report.AssetChanges)
+        {
+            sb.AppendLine($"| {a.Kind} | `{a.FullAssetPath}` | {a.Category} | {ModTemplateHelpers.EscapeMarkdownCell(a.ChangeSummary ?? "-")} |");
+        }
+    }
+
+    private static void AppendEmptyQueryHint(
+        StringBuilder sb,
+        VersionDiffReport report,
+        string scope,
+        string? query,
+        string? assemblyName,
+        string? domain,
+        string? category)
+    {
+        if (string.IsNullOrWhiteSpace(query) && report.Suggestions.Count == 0) return;
+        var filterCtx = $"scope: `{scope}`, assembly: `{assemblyName ?? "all"}`, domain: `{domain ?? "all"}`, category: `{category ?? "all"}`";
+        if (report.Suggestions.Count > 0)
+        {
+            sb.AppendLine();
+            sb.AppendLine($"0 matches for query `{query}` ({filterCtx}). Did you mean: {string.Join(", ", report.Suggestions.Select(s => $"`{s}`"))}");
+            return;
+        }
+        if (IsEmptyLiveQueryResult(report))
+        {
+            sb.AppendLine();
+            sb.AppendLine($"0 matches for query `{query}` ({filterCtx}).");
+        }
+    }
+
+    private static bool IsEmptyLiveQueryResult(VersionDiffReport report) =>
+        (report.LiveBinaryDiffExecuted || report.LiveAssetDiffExecuted) &&
+        report.TotalApiChanges == 0 &&
+        report.TotalAssetChanges == 0;
+
+    private static void AppendMigrationRulesSection(StringBuilder sb, VersionDiffReport report)
+    {
+        if (report.BuiltInMigrationRules.Count == 0) return;
+        sb.AppendLine();
+        sb.AppendLine("### Built-In 1.22.7 <-> 1.23.0 Migration Rules");
+        sb.AppendLine("| Rule | Title | Summary | Remediation |");
+        sb.AppendLine("| :--- | :--- | :--- | :--- |");
+        foreach (var r in report.BuiltInMigrationRules)
+        {
+            sb.AppendLine($"| `{r.RuleId}` | {ModTemplateHelpers.EscapeMarkdownCell(r.Title)} | {ModTemplateHelpers.EscapeMarkdownCell(r.Summary)} | {ModTemplateHelpers.EscapeMarkdownCell(r.Remediation)} |");
+        }
+    }
+
+    private static readonly Dictionary<ApiDiffKind, Func<ApiDiffEntry, string>> ApiDetailFormatters = new()
+    {
+        [ApiDiffKind.TypeAdded] = static a => a.AfterDetail ?? "",
+        [ApiDiffKind.TypeChanged] = static a => a.AfterDetail ?? "",
+        [ApiDiffKind.TypeRemoved] = static a => a.BeforeDetail ?? "",
+        [ApiDiffKind.MemberRemoved] = static a => a.MemberSignature ?? a.BeforeDetail ?? "",
+        [ApiDiffKind.MemberObsoleted] = static a => $"{a.MemberSignature} -> {a.AfterDetail}",
+        [ApiDiffKind.MemberChanged] = static a => $"{a.BeforeDetail} -> {a.AfterDetail}"
     };
 
-    private static string EscapeCell(string text) =>
-        text.Replace("|", "\\|").Replace("\r", "").Replace("\n", " ");
+    internal static string BuildApiDetail(ApiDiffEntry a) =>
+        ApiDetailFormatters.TryGetValue(a.Kind, out var fmt) ? fmt(a) : a.MemberSignature ?? a.AfterDetail ?? "";
+
+    private static string YesNo(bool flag) => flag ? "yes" : "no";
 }

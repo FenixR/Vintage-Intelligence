@@ -26,30 +26,13 @@ public static partial class XmlDocReader
 
             while (reader.Read())
             {
-                if (reader.NodeType != XmlNodeType.Element || reader.Name != "member")
-                {
-                    continue;
-                }
-
+                if (reader.NodeType != XmlNodeType.Element || reader.Name != "member") continue;
                 var name = reader.GetAttribute("name");
-                if (string.IsNullOrWhiteSpace(name))
-                {
-                    continue;
-                }
+                if (string.IsNullOrWhiteSpace(name)) continue;
 
-                using var sub = reader.ReadSubtree();
-                while (sub.Read())
-                {
-                    if (sub.NodeType == XmlNodeType.Element && sub.Name == "summary")
-                    {
-                        var text = NormalizeWhitespace(sub.ReadInnerXml());
-                        if (!string.IsNullOrWhiteSpace(text))
-                        {
-                            map[name] = text;
-                        }
-                        break;
-                    }
-                }
+                var summary = ReadMemberSummary(reader);
+                if (!string.IsNullOrWhiteSpace(summary))
+                    map[name] = summary;
             }
         }
         catch (Exception ex) when (ex is XmlException or IOException or UnauthorizedAccessException)
@@ -58,6 +41,17 @@ public static partial class XmlDocReader
         }
 
         return map;
+    }
+
+    private static string? ReadMemberSummary(XmlReader reader)
+    {
+        using var sub = reader.ReadSubtree();
+        while (sub.Read())
+        {
+            if (sub.NodeType == XmlNodeType.Element && sub.Name == "summary")
+                return NormalizeWhitespace(sub.ReadInnerXml());
+        }
+        return null;
     }
 
     private static string NormalizeWhitespace(string xmlInner)

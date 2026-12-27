@@ -180,18 +180,25 @@ public static class NetworkContractScanner
 
         if (protoMemberCount == 0 && !hasImplicitFields)
         {
-            var key = $"NET-PROTO-NO-MEMBERS|{typeName}";
-            if (emitted.Add(key))
-            {
-                diagnostics.Add(new ValidationDiagnostic(
-                    "NET-PROTO-NO-MEMBERS",
-                    ValidationSeverity.Warning,
-                    displayPath,
-                    null,
-                    $"[ProtoContract] type '{typeName}' has zero [ProtoMember] fields or properties and no ImplicitFields setting.",
-                    "Add [ProtoMember(n)] attributes with stable tags, or set ImplicitFields on [ProtoContract]."));
-            }
+            EmitProtoNoMembers(typeName, displayPath, emitted, diagnostics);
         }
+    }
+
+    private static void EmitProtoNoMembers(
+        string typeName,
+        string displayPath,
+        HashSet<string> emitted,
+        List<ValidationDiagnostic> diagnostics)
+    {
+        var key = $"NET-PROTO-NO-MEMBERS|{typeName}";
+        if (!emitted.Add(key)) return;
+        diagnostics.Add(new ValidationDiagnostic(
+            "NET-PROTO-NO-MEMBERS",
+            ValidationSeverity.Warning,
+            displayPath,
+            null,
+            $"[ProtoContract] type '{typeName}' has zero [ProtoMember] fields or properties and no ImplicitFields setting.",
+            "Add [ProtoMember(n)] attributes with stable tags, or set ImplicitFields on [ProtoContract]."));
     }
 
     private static void EmitProtoClientTypes(
@@ -242,24 +249,22 @@ public static class NetworkContractScanner
 
         foreach (var token in CilSideIsolationScanner.ExtractCilMetadataTokens(il))
         {
-            EntityHandle handle;
-            try
-            {
-                handle = MetadataTokens.EntityHandle(token);
-            }
-            catch
-            {
-                continue;
-            }
-
-            var name = ResolveInvokedMethodName(mr, handle);
-            if (name is not null && ChannelRegistrationMethods.Contains(name))
-            {
+            var name = TryResolveChannelRegistrationName(mr, token);
+            if (name is not null)
                 found.Add(name);
-            }
         }
 
         return found;
+    }
+
+    private static string? TryResolveChannelRegistrationName(MetadataReader mr, int token)
+    {
+        EntityHandle handle;
+        try { handle = MetadataTokens.EntityHandle(token); }
+        catch { return null; }
+
+        var name = ResolveInvokedMethodName(mr, handle);
+        return name is not null && ChannelRegistrationMethods.Contains(name) ? name : null;
     }
 
     private static string? ResolveInvokedMethodName(MetadataReader mr, EntityHandle handle) =>
@@ -342,7 +347,7 @@ public static class NetworkContractScanner
         return false;
     }
 
-    private static bool TrySkipNamedArgValue(ref BlobReader reader, byte typeCode)
+    internal static bool TrySkipNamedArgValue(ref BlobReader reader, byte typeCode)
     {
         switch (typeCode)
         {

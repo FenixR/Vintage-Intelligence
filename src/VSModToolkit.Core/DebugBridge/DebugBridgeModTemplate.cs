@@ -2,6 +2,7 @@ using System.Security;
 using System.Security.Cryptography;
 using System.Text;
 using VSModToolkit.Core.InstallRegistry;
+using VSModToolkit.Core.Shared;
 
 namespace VSModToolkit.Core.DebugBridge;
 
@@ -29,40 +30,8 @@ public static class DebugBridgeModTemplate
         return Convert.ToHexString(hash)[..12].ToLowerInvariant();
     }
 
-    public static string BuildCsproj(VsInstallProfile profile)
-    {
-        var tfm = string.IsNullOrWhiteSpace(profile.Tfm) ? "net8.0" : profile.Tfm.Trim();
-        var gamePath = EscapeXml(profile.GamePath);
-        var newtonsoftPath = Path.Combine(profile.GamePath, "Lib", "Newtonsoft.Json.dll");
-        var newtonsoftRef = File.Exists(newtonsoftPath)
-            ? $"""
-                <Reference Include="Newtonsoft.Json">
-                  <HintPath>{EscapeXml(newtonsoftPath)}</HintPath>
-                  <Private>false</Private>
-                </Reference>
-              """
-            : "";
-
-        return $"""
-            <Project Sdk="Microsoft.NET.Sdk">
-              <PropertyGroup>
-                <TargetFramework>{EscapeXml(tfm)}</TargetFramework>
-                <LangVersion>latest</LangVersion>
-                <Nullable>disable</Nullable>
-                <ImplicitUsings>false</ImplicitUsings>
-                <AssemblyName>{AssemblyName}</AssemblyName>
-                <EnableDynamicLoading>true</EnableDynamicLoading>
-              </PropertyGroup>
-              <ItemGroup>
-                <Reference Include="VintagestoryAPI">
-                  <HintPath>{gamePath}\VintagestoryAPI.dll</HintPath>
-                  <Private>false</Private>
-                </Reference>
-            {newtonsoftRef}
-              </ItemGroup>
-            </Project>
-            """;
-    }
+    public static string BuildCsproj(VsInstallProfile profile) =>
+        ModTemplateHelpers.BuildCsproj(profile, AssemblyName);
 
     public static string BuildSourceCode() => """
         using System;

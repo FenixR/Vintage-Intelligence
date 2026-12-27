@@ -613,4 +613,104 @@ public sealed class ModValidatorTests : IDisposable
         using var sw = new StreamWriter(entry.Open());
         sw.Write(content);
     }
+
+    [Fact]
+    public void WildcardReachability_CoversRegexLiterals_AddCombine_WorldProps_AndOverflow()
+    {
+        Assert.False(WildcardReachabilityAnalyzer.DoesPatternSubsume("", "a"));
+        Assert.False(WildcardReachabilityAnalyzer.DoesPatternSubsume("a", ""));
+        Assert.True(WildcardReachabilityAnalyzer.DoesPatternSubsume("***", "anything"));
+        Assert.True(WildcardReachabilityAnalyzer.DoesPatternSubsume("@exact", "@exact"));
+        Assert.False(WildcardReachabilityAnalyzer.DoesPatternSubsume("@exact", "@other"));
+        Assert.False(WildcardReachabilityAnalyzer.DoesPatternSubsume("a", "@a"));
+        Assert.True(WildcardReachabilityAnalyzer.DoesPatternSubsume("ab*cd", "abXYZcd"));
+        Assert.False(WildcardReachabilityAnalyzer.DoesPatternSubsume("ab*cd", "abXYZce"));
+        Assert.True(WildcardReachabilityAnalyzer.DoesPatternSubsume("foo**", "fooBAR"));
+        Assert.True(WildcardReachabilityAnalyzer.DoesPatternSubsume("foo*", "FOObar"));
+        Assert.True(WildcardReachabilityAnalyzer.DoesPatternSubsume("a*b*c", "axxbxxbxxc"));
+        Assert.False(WildcardReachabilityAnalyzer.DoesPatternSubsume("a*b*c", "axxbxxd"));
+
+        // Variant explosion with Add combine, overflow, allowedVariants/skipVariants hint, and loadFromPropertiesCombine
+        var diags = new List<ValidationDiagnostic>();
+        var json = Newtonsoft.Json.Linq.JObject.Parse("""
+        {
+          "variantgroups": [
+            { "code": "a", "states": ["1","2"], "loadFromProperties": "game:block/wood", "loadFromPropertiesCombine": ["mod:extra", " "] },
+            { "code": "b", "combine": "Add", "states": ["x","y","z"] },
+            { "code": "c", "states": ["1","2","3","4","5","6","7","8","9","10"] },
+            { "code": "d", "states": ["1","2","3","4","5","6","7","8","9","10"] },
+            { "code": "e", "states": ["1","2","3","4","5","6","7","8","9","10"] },
+            { "code": "f", "states": ["1","2","3","4","5","6","7","8","9","10"] }
+          ],
+          "allowedVariants": ["a-1"]
+        }
+        """);
+        WildcardReachabilityAnalyzer.AnalyzeAsset("assets/m/blocktypes/big.json", json, diags, key => key == "game:block/wood" ? 3 : 2);
+        var exp = Assert.Single(diags, d => d.RuleId == "VARIANT-EXPLOSION");
+        Assert.Contains($">{10_000:N0}", exp.Message);
+        Assert.Contains("still expands before filtering", exp.Suggestion);
+
+        // CountVariantGroupStates returns states count when resolver is null
+        var vgObj = (Newtonsoft.Json.Linq.JObject)((Newtonsoft.Json.Linq.JArray)json["variantgroups"]!)[0];
+        Assert.Equal(2, WildcardReachabilityAnalyzer.CountVariantGroupStates(vgObj, null));
+        Assert.Equal(7, WildcardReachabilityAnalyzer.CountVariantGroupStates(vgObj, key => key == "game:block/wood" ? 3 : 2));
+
+        // Exact threshold boundary (10,000 does NOT warn; 10,001 DOES warn)
+        var exactDiags = new List<ValidationDiagnostic>();
+        var exactJson = Newtonsoft.Json.Linq.JObject.Parse($$"""
+        { "variantgroups": [ { "code": "a", "states": [{{string.Join(",", Enumerable.Range(0, 100).Select(i => $"\"{i}\""))}}] }, { "code": "b", "states": [{{string.Join(",", Enumerable.Range(0, 100).Select(i => $"\"{i}\""))}}] } ] }
+        """);
+        WildcardReachabilityAnalyzer.AnalyzeAsset("assets/m/blocktypes/ok.json", exactJson, exactDiags);
+        Assert.Empty(exactDiags);
+    }
+
+    [Fact]
+    public void Validate_SideFlags_EntityMultiplyArrays_AndAssetRefEdgeCases()
+    {
+        var dir = Path.Combine(_tempRoot, "edge_mod");
+        Directory.CreateDirectory(Path.Combine(dir, "assets", "edgemod", "entities"));
+        Directory.CreateDirectory(Path.Combine(dir, "assets", "edgemod", "blocktypes"));
+        File.WriteAllText(Path.Combine(dir, "modinfo.json"), """
+        {
+          "type": "Content",
+          "modid": "edgemod",
+          "name": "Edge Mod",
+          "version": "1.0.0",
+          "side": "Server",
+          "requiredOnClient": false,
+          "requiredOnServer": true,
+          "dependencies": { "game": "*" }
+        }
+        """);
+        File.WriteAllText(Path.Combine(dir, "assets", "edgemod", "entities", "e.json"), """
+        {
+          "code": "e",
+          "server": {
+            "behaviors": [
+              {
+                "code": "multiply",
+                "requiresNearbyEntityCodes": ["", "game:ok", "mod:{var}", "bare-code", 123]
+              }
+            ]
+          }
+        }
+        """);
+        File.WriteAllText(Path.Combine(dir, "assets", "edgemod", "blocktypes", "b.json"), """
+        {
+          "code": "b",
+          "textures": {
+            "a": { "base": "edgemod:block/missing1" },
+            "b": { "base": "game:block/skipped" },
+            "c": { "base": "edgemod:block/{dynamic}" }
+          }
+        }
+        """);
+
+        var report = _validator.ValidateMod(dir, buildCode: false);
+        Assert.Contains(report.Diagnostics, d => d.RuleId == "1.23-ENTITY-MULTIPLY-DOMAIN" && d.Message.Contains("bare-code"));
+        Assert.DoesNotContain(report.Diagnostics, d => d.RuleId == "1.23-ENTITY-MULTIPLY-DOMAIN" && d.Message.Contains("game:ok"));
+        Assert.DoesNotContain(report.Diagnostics, d => d.RuleId == "1.23-ENTITY-MULTIPLY-DOMAIN" && d.Message.Contains("{var}"));
+        Assert.Contains(report.Diagnostics, d => d.RuleId == "MISSING-ASSET-REF" && d.Message.Contains("missing1"));
+        Assert.DoesNotContain(report.Diagnostics, d => d.RuleId == "MISSING-ASSET-REF" && d.Message.Contains("{dynamic}"));
+    }
 }

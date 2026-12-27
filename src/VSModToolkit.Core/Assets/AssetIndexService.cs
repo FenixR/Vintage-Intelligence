@@ -6,9 +6,11 @@ using Microsoft.Data.Sqlite;
 using Newtonsoft.Json.Linq;
 using VSModToolkit.Core.InstallRegistry;
 
+using VSModToolkit.Core.Shared;
+
 namespace VSModToolkit.Core.Assets;
 
-public sealed class AssetIndexService
+public sealed class AssetIndexService(InstallRegistryService _registry)
 {
     private const int MaxJsonSnippetBytes = 128 * 1024;
     private const int MaxSnippetChars = 4000;
@@ -20,12 +22,6 @@ public sealed class AssetIndexService
         ".dll", ".exe", ".pdb", ".zip", ".vcdbs"
     };
     private static readonly ConcurrentDictionary<string, object> CacheLocks = new(StringComparer.OrdinalIgnoreCase);
-    private readonly InstallRegistryService _registry;
-
-    public AssetIndexService(InstallRegistryService registry)
-    {
-        _registry = registry;
-    }
 
     public AssetIndexStats BuildOrRefreshIndex(VsInstallProfile profile, bool includeModPaths = false)
     {
@@ -45,7 +41,7 @@ public sealed class AssetIndexService
 
             using (var conn = OpenConnection(tmpDbPath))
             {
-                CreateSchema(conn);
+                SqliteHelper.ExecuteNonQuery(conn, SchemaSql);
                 using var tx = conn.BeginTransaction();
                 using var insertAsset = conn.CreateCommand();
                 insertAsset.Transaction = tx;
@@ -738,54 +734,30 @@ public sealed class AssetIndexService
         return list;
     }
 
-    private static SqliteConnection OpenConnection(string dbPath, bool readOnly = false)
-    {
-        var csb = new SqliteConnectionStringBuilder
-        {
-            DataSource = dbPath,
-            Mode = readOnly ? SqliteOpenMode.ReadOnly : SqliteOpenMode.ReadWriteCreate,
-            Pooling = false
-        };
-        var conn = new SqliteConnection(csb.ConnectionString);
-        conn.Open();
-        if (!readOnly)
-        {
-            using var pragma = conn.CreateCommand();
-            pragma.CommandText = "PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA temp_store=MEMORY;";
-            pragma.ExecuteNonQuery();
-        }
-        return conn;
-    }
+    private static SqliteConnection OpenConnection(string dbPath, bool readOnly = false) =>
+        SqliteHelper.OpenConnection(dbPath, readOnly);
 
-    private static void CreateSchema(SqliteConnection conn)
-    {
-        using var cmd = conn.CreateCommand();
-        cmd.CommandText = """
-            CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-            CREATE TABLE assets (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                domain TEXT NOT NULL,
-                category TEXT NOT NULL,
-                rel_path TEXT NOT NULL,
-                full_asset_path TEXT NOT NULL,
-                source_mod_id TEXT NOT NULL,
-                origin_type TEXT NOT NULL,
-                origin_path TEXT NOT NULL,
-                entry_path TEXT NOT NULL,
-                extension TEXT NOT NULL,
-                size_bytes INTEGER NOT NULL,
-                snippet TEXT NOT NULL
-            );
-            CREATE INDEX idx_assets_domain_cat ON assets(domain, category);
-            CREATE INDEX idx_assets_full_path ON assets(lower(full_asset_path));
-            CREATE INDEX idx_assets_mod ON assets(source_mod_id);
-            CREATE VIRTUAL TABLE assets_fts USING fts5(full_asset_path, snippet, content='');
-            """;
-        cmd.ExecuteNonQuery();
-    }
+    private const string SchemaSql = """
+        CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE assets (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            domain TEXT NOT NULL,
+            category TEXT NOT NULL,
+            rel_path TEXT NOT NULL,
+            full_asset_path TEXT NOT NULL,
+            source_mod_id TEXT NOT NULL,
+            origin_type TEXT NOT NULL,
+            origin_path TEXT NOT NULL,
+            entry_path TEXT NOT NULL,
+            extension TEXT NOT NULL,
+            size_bytes INTEGER NOT NULL,
+            snippet TEXT NOT NULL
+        );
+        CREATE INDEX idx_assets_domain_cat ON assets(domain, category);
+        CREATE INDEX idx_assets_full_path ON assets(lower(full_asset_path));
+        CREATE INDEX idx_assets_mod ON assets(source_mod_id);
+        CREATE VIRTUAL TABLE assets_fts USING fts5(full_asset_path, snippet, content='');
+        """;
 
-    private static void TryDeleteFile(string path)
-    {
-        try { if (File.Exists(path)) File.Delete(path); } catch { }
-    }
+    private static void TryDeleteFile(string path) => FileSystemHelpers.TryDeleteFile(path);
 }

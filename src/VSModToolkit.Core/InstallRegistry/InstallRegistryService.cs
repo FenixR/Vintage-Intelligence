@@ -51,10 +51,7 @@ public sealed class InstallRegistryService
             string.Equals(i.GamePath, profile.GamePath, StringComparison.OrdinalIgnoreCase));
         doc.Installs.Add(profile);
 
-        if (setAsDefault ||
-            replacedDefaultByPath ||
-            string.IsNullOrWhiteSpace(doc.DefaultVersionId) ||
-            !doc.Installs.Any(i => string.Equals(i.VersionId, doc.DefaultVersionId, StringComparison.OrdinalIgnoreCase)))
+        if (ShouldSetAsDefault(doc, profile, setAsDefault, replacedDefaultByPath))
         {
             doc.DefaultVersionId = profile.VersionId;
         }
@@ -62,6 +59,16 @@ public sealed class InstallRegistryService
         SaveDocumentAtomically(doc);
         return profile;
     }
+
+    private static bool ShouldSetAsDefault(
+        InstallRegistryDocument doc,
+        VsInstallProfile profile,
+        bool setAsDefault,
+        bool replacedDefaultByPath) =>
+        setAsDefault ||
+        replacedDefaultByPath ||
+        string.IsNullOrWhiteSpace(doc.DefaultVersionId) ||
+        !doc.Installs.Any(i => string.Equals(i.VersionId, doc.DefaultVersionId, StringComparison.OrdinalIgnoreCase));
 
     public IReadOnlyList<VsInstallProfile> ListInstalls()
     {
@@ -156,24 +163,8 @@ public sealed class InstallRegistryService
         var versionId = DetectVersionMarker(fullGamePath) ?? apiVersion;
         var tfm = ReadRuntimeTfm(fullGamePath) ?? "unknown";
 
-        var resolvedDataPath = !string.IsNullOrWhiteSpace(defaultDataPath)
-            ? Path.GetFullPath(defaultDataPath.Trim())
-            : Directory.Exists(Path.Combine(fullGamePath, "Data"))
-                ? Path.Combine(fullGamePath, "Data")
-                : null;
-
-        var resolvedModPaths = new List<string>();
-        if (modPaths is not null)
-        {
-            foreach (var mp in modPaths.Where(p => !string.IsNullOrWhiteSpace(p)))
-            {
-                resolvedModPaths.Add(Path.GetFullPath(mp.Trim()));
-            }
-        }
-        else if (resolvedDataPath is not null && Directory.Exists(Path.Combine(resolvedDataPath, "Mods")))
-        {
-            resolvedModPaths.Add(Path.Combine(resolvedDataPath, "Mods"));
-        }
+        var resolvedDataPath = ResolveDefaultDataPath(fullGamePath, defaultDataPath);
+        var resolvedModPaths = ResolveModPaths(modPaths, resolvedDataPath);
 
         return new VsInstallProfile(
             VersionId: versionId,
@@ -184,6 +175,22 @@ public sealed class InstallRegistryService
             DefaultDataPath: resolvedDataPath,
             ModPaths: resolvedModPaths,
             IndexedAtUtc: null);
+    }
+
+    private static string? ResolveDefaultDataPath(string fullGamePath, string? defaultDataPath) =>
+        !string.IsNullOrWhiteSpace(defaultDataPath)
+            ? Path.GetFullPath(defaultDataPath.Trim())
+            : Directory.Exists(Path.Combine(fullGamePath, "Data"))
+                ? Path.Combine(fullGamePath, "Data")
+                : null;
+
+    private static List<string> ResolveModPaths(IEnumerable<string>? modPaths, string? resolvedDataPath)
+    {
+        if (modPaths is not null)
+            return modPaths.Where(p => !string.IsNullOrWhiteSpace(p)).Select(p => Path.GetFullPath(p.Trim())).ToList();
+        if (resolvedDataPath is not null && Directory.Exists(Path.Combine(resolvedDataPath, "Mods")))
+            return [Path.Combine(resolvedDataPath, "Mods")];
+        return [];
     }
 
     private static string? DetectVersionMarker(string gamePath)

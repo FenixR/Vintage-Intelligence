@@ -2,19 +2,13 @@ using System.ComponentModel;
 using System.Text;
 using ModelContextProtocol.Server;
 using VSModToolkit.Core.Logging;
+using VSModToolkit.Core.Shared;
 
 namespace VSModToolkit.Core.Tools;
 
 [McpServerToolType]
-public sealed class LogTools
+public sealed class LogTools(LogAnalyzerService analyzer)
 {
-    private readonly LogAnalyzerService _analyzer;
-
-    public LogTools(LogAnalyzerService analyzer)
-    {
-        _analyzer = analyzer;
-    }
-
     [McpServerTool(Name = "vs_analyze_logs", Title = "Analyze Vintage Story Logs with ModID Attribution")]
     [Description(
         "Parse Vintage Story server/client logs (server-main.log, server-debug.log, server-crash.log, client-main.log, client-debug.log, client-crash.log) " +
@@ -29,7 +23,7 @@ public sealed class LogTools
     {
         try
         {
-            var report = _analyzer.AnalyzeLogs(logPath, targetModId, includeWarnings);
+            var report = analyzer.AnalyzeLogs(logPath, targetModId, includeWarnings);
             return FormatReport(report, onlyTargetMod, Math.Clamp(maxFindings, 1, 500));
         }
         catch (Exception ex)
@@ -41,57 +35,56 @@ public sealed class LogTools
     internal static string FormatReport(LogAnalysisReport report, bool onlyTargetMod, int maxFindings)
     {
         var sb = new StringBuilder();
-        var hasIssues = report.TargetModId is not null
-            ? (report.TargetModErrorCount > 0 || report.CrashCount > 0)
-            : (report.TotalErrorCount > 0 || report.CrashCount > 0);
-        var status = hasIssues ? "ISSUES" : "CLEAN";
-
-        sb.AppendLine(
-            $"[{status} | Version: {report.GameVersion ?? "unknown"} | TargetMod: {report.TargetModId ?? "all"} | " +
-            $"TargetErrors: {report.TargetModErrorCount} | TargetWarnings: {report.TargetModWarningCount} | " +
-            $"BackgroundErrors: {report.BackgroundErrorCount} | BackgroundWarnings: {report.BackgroundWarningCount} | " +
-            $"Crashes: {report.CrashCount} | Files: {report.FilesParsed.Count}]");
-
-        if (report.LoadedModIds.Count > 0)
-        {
-            sb.AppendLine($"Loaded mods ({report.LoadedModIds.Count}): {string.Join(", ", report.LoadedModIds.Take(30))}{(report.LoadedModIds.Count > 30 ? $" ... (+{report.LoadedModIds.Count - 30} more)" : "")}");
-        }
-
-        if (report.DisabledMods.Count > 0)
-        {
-            sb.AppendLine($"Side-disabled mods ({report.DisabledMods.Count}): {string.Join(", ", report.DisabledMods.Select(d => $"{d.ModId} ({d.Side})"))}");
-        }
-
-        if (report.PatchSummary is not null)
-        {
-            sb.AppendLine($"JsonPatch Loader: {report.PatchSummary.RawSummary}");
-        }
+        AppendHeader(sb, report);
 
         var display = onlyTargetMod && report.TargetModId is not null
             ? report.Findings.Where(f => f.IsTargetMod || f.Severity == LogFindingSeverity.Fatal).ToList()
             : report.Findings.ToList();
 
         if (display.Count == 0)
-        {
-            sb.Append("No matching warnings or errors found.");
-            return sb.ToString();
-        }
+            return sb.Append("No matching warnings or errors found.").ToString();
 
+        AppendFindingsTable(sb, display, maxFindings);
+        return sb.ToString().TrimEnd();
+    }
+
+    private static void AppendHeader(StringBuilder sb, LogAnalysisReport report)
+    {
+        var hasIssues = report.CrashCount > 0 || (report.TargetModId is not null ? report.TargetModErrorCount : report.TotalErrorCount) > 0;
+        sb.AppendLine(
+            $"[{(hasIssues ? "ISSUES" : "CLEAN")} | Version: {report.GameVersion ?? "unknown"} | TargetMod: {report.TargetModId ?? "all"} | " +
+            $"TargetErrors: {report.TargetModErrorCount} | TargetWarnings: {report.TargetModWarningCount} | " +
+            $"BackgroundErrors: {report.BackgroundErrorCount} | BackgroundWarnings: {report.BackgroundWarningCount} | " +
+            $"Crashes: {report.CrashCount} | Files: {report.FilesParsed.Count}]");
+
+        AppendModSummaryLines(sb, report);
+    }
+
+    private static void AppendModSummaryLines(StringBuilder sb, LogAnalysisReport report)
+    {
+        if (report.LoadedModIds.Count > 0)
+        {
+            var extra = report.LoadedModIds.Count > 30 ? $" ... (+{report.LoadedModIds.Count - 30} more)" : "";
+            sb.AppendLine($"Loaded mods ({report.LoadedModIds.Count}): {string.Join(", ", report.LoadedModIds.Take(30))}{extra}");
+        }
+        if (report.DisabledMods.Count > 0)
+            sb.AppendLine($"Side-disabled mods ({report.DisabledMods.Count}): {string.Join(", ", report.DisabledMods.Select(d => $"{d.ModId} ({d.Side})"))}");
+        if (report.PatchSummary is not null)
+            sb.AppendLine($"JsonPatch Loader: {report.PatchSummary.RawSummary}");
+    }
+
+    private static void AppendFindingsTable(StringBuilder sb, List<LogFinding> display, int maxFindings)
+    {
         sb.AppendLine("| Severity | Category | ModID | File | Line | Message |");
         sb.AppendLine("| :--- | :--- | :--- | :--- | ---: | :--- |");
         foreach (var f in display.Take(maxFindings))
         {
             var modLabel = f.AttributedModId ?? "engine/unattributed";
             if (f.IsTargetMod) modLabel = $"**{modLabel}**";
-            var safeMsg = f.Message.Replace("|", "\\|").Replace("\r", "").Replace("\n", " ");
-            sb.AppendLine($"| {f.Severity} | `{f.Category}` | {modLabel} | `{f.LogFile}` | {f.Line} | {safeMsg} |");
+            sb.AppendLine($"| {f.Severity} | `{f.Category}` | {modLabel} | `{f.LogFile}` | {f.Line} | {ModTemplateHelpers.EscapeMarkdownCell(f.Message)} |");
         }
 
         if (display.Count > maxFindings)
-        {
             sb.AppendLine($"... ({display.Count - maxFindings} additional findings truncated)");
-        }
-
-        return sb.ToString().TrimEnd();
     }
 }

@@ -3,21 +3,13 @@ using System.Text;
 using ModelContextProtocol.Server;
 using VSModToolkit.Core.Assets;
 using VSModToolkit.Core.InstallRegistry;
+using VSModToolkit.Core.Shared;
 
 namespace VSModToolkit.Core.Tools;
 
 [McpServerToolType]
-public sealed class AssetTools
+public sealed class AssetTools(InstallRegistryService registry, AssetIndexService assets)
 {
-    private readonly InstallRegistryService _registry;
-    private readonly AssetIndexService _assets;
-
-    public AssetTools(InstallRegistryService registry, AssetIndexService assets)
-    {
-        _registry = registry;
-        _assets = assets;
-    }
-
     [McpServerTool(Name = "vs_search_assets", Title = "Search Vintage Story Vanilla and Modpack Assets")]
     [Description(
         "Search indexed Vintage Story assets (blocktypes, itemtypes, patches, recipes, entities, abilities, statetrees, shapes, textures, lang, compatibility) " +
@@ -37,48 +29,65 @@ public sealed class AssetTools
     {
         try
         {
-            var profile = _registry.ResolveInstall(version);
+            var profile = registry.ResolveInstall(version);
             if (reindex)
-            {
-                _assets.BuildOrRefreshIndex(profile, includeModPaths);
-            }
+                assets.BuildOrRefreshIndex(profile, includeModPaths);
 
-            var res = _assets.SearchAssets(profile, query, domain, category, sourceModId, limit, countOnly, includeModPaths);
-            var sb = new StringBuilder();
-            if (res.TotalMatches == 0)
-            {
-                sb.AppendLine($"[Version: {res.VersionId} | Total: 0 | Returned: 0]");
-                sb.AppendLine($"No assets matched query='{query ?? "*"}', domain='{domain ?? "*"}', category='{category ?? "*"}', sourceModId='{sourceModId ?? "*"}'.");
-                if (res.Suggestions.Count > 0)
-                    sb.AppendLine($"Did you mean: {string.Join(", ", res.Suggestions)}");
-                if (res.AvailableDomains.Count > 0)
-                    sb.AppendLine($"Available domains: {string.Join(", ", res.AvailableDomains)}");
-                if (res.AvailableCategories.Count > 0)
-                    sb.AppendLine($"Available categories: {string.Join(", ", res.AvailableCategories)}");
-                if (!includeModPaths && profile.ModPaths.Count > 0)
-                    sb.AppendLine("Tip: Pass reindex=true and includeModPaths=true to also index installed modpack .zip archives.");
-                return sb.ToString().TrimEnd();
-            }
-
-            if (countOnly)
-            {
-                return $"[Version: {res.VersionId} | Total: {res.TotalMatches}]";
-            }
-
-            sb.AppendLine("| Asset Path | Category | Source | Origin | Size |");
-            sb.AppendLine("| :--- | :--- | :--- | :--- | ---: |");
-            foreach (var item in res.Items)
-            {
-                sb.AppendLine($"| `{item.FullAssetPath}` | {item.Category} | {item.SourceModId} | {item.OriginType} | {item.SizeBytes} |");
-            }
-            var truncated = res.TotalMatches > res.Items.Count ? " | TRUNCATED" : "";
-            sb.Append($"[Version: {res.VersionId} | Total: {res.TotalMatches} | Returned: {res.Items.Count}{truncated}]");
-            return sb.ToString();
+            var res = assets.SearchAssets(profile, query, domain, category, sourceModId, limit, countOnly, includeModPaths);
+            return FormatSearchResult(res, profile, query, domain, category, sourceModId, countOnly, includeModPaths);
         }
         catch (Exception ex)
         {
             return $"ERROR: {ex.Message}";
         }
+    }
+
+    internal static string FormatSearchResult(
+        AssetSearchResult res,
+        VsInstallProfile profile,
+        string? query,
+        string? domain,
+        string? category,
+        string? sourceModId,
+        bool countOnly,
+        bool includeModPaths)
+    {
+        if (res.TotalMatches == 0)
+            return FormatEmptySearch(res, profile, query, domain, category, sourceModId, includeModPaths);
+
+        if (countOnly)
+            return $"[Version: {res.VersionId} | Total: {res.TotalMatches}]";
+
+        var sb = new StringBuilder();
+        sb.AppendLine("| Asset Path | Category | Source | Origin | Size |");
+        sb.AppendLine("| :--- | :--- | :--- | :--- | ---: |");
+        foreach (var item in res.Items)
+        {
+            sb.AppendLine($"| `{item.FullAssetPath}` | {item.Category} | {item.SourceModId} | {item.OriginType} | {item.SizeBytes} |");
+        }
+        var truncated = res.TotalMatches > res.Items.Count ? " | TRUNCATED" : "";
+        sb.Append($"[Version: {res.VersionId} | Total: {res.TotalMatches} | Returned: {res.Items.Count}{truncated}]");
+        return sb.ToString();
+    }
+
+    private static string FormatEmptySearch(
+        AssetSearchResult res,
+        VsInstallProfile profile,
+        string? query,
+        string? domain,
+        string? category,
+        string? sourceModId,
+        bool includeModPaths)
+    {
+        var body = ModTemplateHelpers.FormatEmptySearch(
+            res.VersionId,
+            $"No assets matched query='{query ?? "*"}', domain='{domain ?? "*"}', category='{category ?? "*"}', sourceModId='{sourceModId ?? "*"}'.",
+            res.Suggestions,
+            ("Available domains", res.AvailableDomains),
+            ("Available categories", res.AvailableCategories));
+        return !includeModPaths && profile.ModPaths.Count > 0
+            ? $"{body}\nTip: Pass reindex=true and includeModPaths=true to also index installed modpack .zip archives."
+            : body;
     }
 
     [McpServerTool(Name = "vs_read_asset", Title = "Read Vintage Story Asset File")]
@@ -96,8 +105,8 @@ public sealed class AssetTools
     {
         try
         {
-            var profile = _registry.ResolveInstall(version);
-            var res = _assets.ReadAsset(profile, assetPath, sourceModId, startLine, endLine, normalizeJson);
+            var profile = registry.ResolveInstall(version);
+            var res = assets.ReadAsset(profile, assetPath, sourceModId, startLine, endLine, normalizeJson);
             return $"# {res.FullAssetPath} ({res.VersionId} | source: {res.SourceModId} | {res.OriginType} | lines {res.StartLine}-{res.EndLine} of {res.TotalLines})\n" +
                    res.Content;
         }

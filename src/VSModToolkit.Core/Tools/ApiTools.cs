@@ -3,23 +3,13 @@ using System.Text;
 using ModelContextProtocol.Server;
 using VSModToolkit.Core.ApiIndex;
 using VSModToolkit.Core.InstallRegistry;
+using VSModToolkit.Core.Shared;
 
 namespace VSModToolkit.Core.Tools;
 
 [McpServerToolType]
-public sealed class ApiTools
+public sealed class ApiTools(InstallRegistryService registry, ApiIndexService apiIndex, DecompilerService decompiler)
 {
-    private readonly InstallRegistryService _registry;
-    private readonly ApiIndexService _apiIndex;
-    private readonly DecompilerService _decompiler;
-
-    public ApiTools(InstallRegistryService registry, ApiIndexService apiIndex, DecompilerService decompiler)
-    {
-        _registry = registry;
-        _apiIndex = apiIndex;
-        _decompiler = decompiler;
-    }
-
     [McpServerTool(Name = "vs_search_api", Title = "Search Vintage Story C# API & Vanilla Mod Types")]
     [Description(
         "Search indexed C# types, base classes, XML doc summaries (VintagestoryAPI.xml), members, and 1.23 polymorphic $type definitions " +
@@ -37,47 +27,57 @@ public sealed class ApiTools
     {
         try
         {
-            var profile = _registry.ResolveInstall(version);
+            var profile = registry.ResolveInstall(version);
             if (reindex)
-            {
-                _apiIndex.BuildOrRefreshIndex(profile);
-            }
+                apiIndex.BuildOrRefreshIndex(profile);
 
-            var res = _apiIndex.SearchApi(profile, query, assemblyName, baseType, kind, limit, countOnly);
-            if (res.TotalMatches == 0)
-            {
-                var sbZero = new StringBuilder();
-                sbZero.AppendLine($"[Version: {res.VersionId} | Total: 0 | Returned: 0]");
-                sbZero.AppendLine($"No API types matched query='{query ?? "*"}', assembly='{assemblyName ?? "*"}', baseType='{baseType ?? "*"}', kind='{kind ?? "*"}'.");
-                if (res.Suggestions.Count > 0)
-                    sbZero.AppendLine($"Did you mean: {string.Join(", ", res.Suggestions)}");
-                if (res.AvailableAssemblies.Count > 0)
-                    sbZero.AppendLine($"Available assemblies: {string.Join(", ", res.AvailableAssemblies)}");
-                return sbZero.ToString().TrimEnd();
-            }
-
-            if (countOnly)
-            {
-                return $"[Version: {res.VersionId} | Total: {res.TotalMatches}]";
-            }
-
-            var sb = new StringBuilder();
-            sb.AppendLine("| Full Type | Kind | Assembly | Base | Summary |");
-            sb.AppendLine("| :--- | :--- | :--- | :--- | :--- |");
-            foreach (var item in res.Items)
-            {
-                var summary = item.Summary.Length > 120 ? item.Summary[..117] + "..." : item.Summary;
-                sb.AppendLine($"| `{item.FullTypeName}` | {item.Kind} | {item.AssemblyName} | {item.BaseType} | {summary.Replace("|", "\\|")} |");
-            }
-            var truncated = res.TotalMatches > res.Items.Count ? " | TRUNCATED" : "";
-            sb.Append($"[Version: {res.VersionId} | Total: {res.TotalMatches} | Returned: {res.Items.Count}{truncated}]");
-            return sb.ToString();
+            var res = apiIndex.SearchApi(profile, query, assemblyName, baseType, kind, limit, countOnly);
+            return FormatSearchResult(res, query, assemblyName, baseType, kind, countOnly);
         }
         catch (Exception ex)
         {
             return $"ERROR: {ex.Message}";
         }
     }
+
+    internal static string FormatSearchResult(
+        ApiSearchResult res,
+        string? query,
+        string? assemblyName,
+        string? baseType,
+        string? kind,
+        bool countOnly)
+    {
+        if (res.TotalMatches == 0)
+            return FormatEmptySearch(res, query, assemblyName, baseType, kind);
+
+        if (countOnly)
+            return $"[Version: {res.VersionId} | Total: {res.TotalMatches}]";
+
+        var sb = new StringBuilder();
+        sb.AppendLine("| Full Type | Kind | Assembly | Base | Summary |");
+        sb.AppendLine("| :--- | :--- | :--- | :--- | :--- |");
+        foreach (var item in res.Items)
+        {
+            var summary = item.Summary.Length > 120 ? item.Summary[..117] + "..." : item.Summary;
+            sb.AppendLine($"| `{item.FullTypeName}` | {item.Kind} | {item.AssemblyName} | {item.BaseType} | {summary.Replace("|", "\\|")} |");
+        }
+        var truncated = res.TotalMatches > res.Items.Count ? " | TRUNCATED" : "";
+        sb.Append($"[Version: {res.VersionId} | Total: {res.TotalMatches} | Returned: {res.Items.Count}{truncated}]");
+        return sb.ToString();
+    }
+
+    private static string FormatEmptySearch(
+        ApiSearchResult res,
+        string? query,
+        string? assemblyName,
+        string? baseType,
+        string? kind) =>
+        ModTemplateHelpers.FormatEmptySearch(
+            res.VersionId,
+            $"No API types matched query='{query ?? "*"}', assembly='{assemblyName ?? "*"}', baseType='{baseType ?? "*"}', kind='{kind ?? "*"}'.",
+            res.Suggestions,
+            ("Available assemblies", res.AvailableAssemblies));
 
     [McpServerTool(Name = "vs_decompile_type", Title = "Decompile Vintage Story C# Type or Member")]
     [Description(
@@ -92,10 +92,10 @@ public sealed class ApiTools
     {
         try
         {
-            var profile = _registry.ResolveInstall(version);
-            var location = _apiIndex.FindTypeLocation(profile, fullTypeName);
+            var profile = registry.ResolveInstall(version);
+            var location = apiIndex.FindTypeLocation(profile, fullTypeName);
             var canonicalName = location?.CanonicalFullTypeName ?? fullTypeName;
-            var code = _decompiler.DecompileType(profile, canonicalName, memberName, location?.AssemblyPath);
+            var code = decompiler.DecompileType(profile, canonicalName, memberName, location?.AssemblyPath);
 
             var lines = code.Replace("\r\n", "\n").Split('\n');
             var totalLines = lines.Length;

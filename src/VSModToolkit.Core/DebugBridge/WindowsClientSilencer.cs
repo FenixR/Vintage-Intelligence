@@ -46,19 +46,7 @@ internal static class WindowsClientSilencer
             IntPtr fg = GetForegroundWindow();
             EnumWindows((hWnd, _) =>
             {
-                GetWindowThreadProcessId(hWnd, out uint winPid);
-                if (winPid != (uint)pid || !IsWindowVisible(hWnd))
-                {
-                    return true;
-                }
-
-                SetWindowPos(hWnd, HwndBottom, 0, 0, 0, 0, SwpNoSize | SwpNoMove | SwpNoActivate);
-                any = true;
-
-                if (hWnd == fg && previousForeground != IntPtr.Zero && previousForeground != hWnd && IsWindow(previousForeground))
-                {
-                    SetForegroundWindow(previousForeground);
-                }
+                any |= PushWindowBehindIfOwnedByPid(hWnd, (uint)pid, fg, previousForeground);
                 return true;
             }, IntPtr.Zero);
             return any;
@@ -69,82 +57,34 @@ internal static class WindowsClientSilencer
         }
     }
 
+    private static bool PushWindowBehindIfOwnedByPid(IntPtr hWnd, uint targetPid, IntPtr fg, IntPtr previousForeground)
+    {
+        GetWindowThreadProcessId(hWnd, out uint winPid);
+        if (winPid != targetPid || !IsWindowVisible(hWnd))
+            return false;
+
+        SetWindowPos(hWnd, HwndBottom, 0, 0, 0, 0, SwpNoSize | SwpNoMove | SwpNoActivate);
+        if (ShouldRestoreForeground(hWnd, fg, previousForeground))
+            SetForegroundWindow(previousForeground);
+        return true;
+    }
+
+    internal static bool ShouldRestoreForeground(IntPtr hWnd, IntPtr fg, IntPtr previousForeground) =>
+        hWnd == fg && previousForeground != IntPtr.Zero && previousForeground != hWnd && IsWindow(previousForeground);
+
     private static bool TryMuteProcessAudio(int pid)
     {
-        if (!OperatingSystem.IsWindows())
-        {
-            return false;
-        }
+        if (!OperatingSystem.IsWindows()) return false;
 
         object? enumeratorObj = null;
         IMMDevice? device = null;
         object? managerObj = null;
         IAudioSessionEnumerator? sessionEnum = null;
-        bool mutedAny = false;
         try
         {
-            var clsid = new Guid("BCDE0395-E52F-467C-8E3D-C4579291692E");
-            var type = Type.GetTypeFromCLSID(clsid);
-            if (type is null)
-            {
+            if (!TryGetAudioSessionEnumerator(out enumeratorObj, out device, out managerObj, out sessionEnum))
                 return false;
-            }
-
-            enumeratorObj = Activator.CreateInstance(type);
-            if (enumeratorObj is not IMMDeviceEnumerator enumerator)
-            {
-                return false;
-            }
-
-            if (enumerator.GetDefaultAudioEndpoint(0 /* eRender */, 0 /* eConsole */, out device) != 0 || device is null)
-            {
-                return false;
-            }
-
-            var iidManager = typeof(IAudioSessionManager2).GUID;
-            if (device.Activate(ref iidManager, 0x17 /* CLSCTX_ALL */, IntPtr.Zero, out managerObj) != 0 ||
-                managerObj is not IAudioSessionManager2 manager)
-            {
-                return false;
-            }
-
-            if (manager.GetSessionEnumerator(out sessionEnum) != 0 || sessionEnum is null)
-            {
-                return false;
-            }
-
-            if (sessionEnum.GetCount(out int count) != 0)
-            {
-                return false;
-            }
-
-            var emptyGuid = Guid.Empty;
-            for (int i = 0; i < count; i++)
-            {
-                IAudioSessionControl? ctrl = null;
-                try
-                {
-                    if (sessionEnum.GetSession(i, out ctrl) != 0 || ctrl is null)
-                    {
-                        continue;
-                    }
-
-                    if (ctrl is IAudioSessionControl2 ctrl2 &&
-                        ctrl2.GetProcessId(out uint sessionPid) == 0 &&
-                        sessionPid == (uint)pid &&
-                        ctrl is ISimpleAudioVolume vol)
-                    {
-                        vol.SetMute(true, ref emptyGuid);
-                        mutedAny = true;
-                    }
-                }
-                finally
-                {
-                    if (ctrl is not null) Marshal.ReleaseComObject(ctrl);
-                }
-            }
-
-            return mutedAny;
+            return MuteMatchingSessions(sessionEnum!, (uint)pid);
         }
         catch
         {
@@ -152,11 +92,71 @@ internal static class WindowsClientSilencer
         }
         finally
         {
-            if (sessionEnum is not null) Marshal.ReleaseComObject(sessionEnum);
-            if (managerObj is not null) Marshal.ReleaseComObject(managerObj);
-            if (device is not null) Marshal.ReleaseComObject(device);
-            if (enumeratorObj is not null) Marshal.ReleaseComObject(enumeratorObj);
+            ReleaseCom(sessionEnum);
+            ReleaseCom(managerObj);
+            ReleaseCom(device);
+            ReleaseCom(enumeratorObj);
         }
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static bool TryGetAudioSessionEnumerator(
+        out object? enumeratorObj,
+        out IMMDevice? device,
+        out object? managerObj,
+        out IAudioSessionEnumerator? sessionEnum)
+    {
+        enumeratorObj = null;
+        device = null;
+        managerObj = null;
+        sessionEnum = null;
+
+        var type = Type.GetTypeFromCLSID(new Guid("BCDE0395-E52F-467C-8E3D-C4579291692E"));
+        if (type is null) return false;
+        enumeratorObj = Activator.CreateInstance(type);
+        if (enumeratorObj is not IMMDeviceEnumerator enumerator) return false;
+        if (enumerator.GetDefaultAudioEndpoint(0, 0, out device) != 0 || device is null) return false;
+
+        var iidManager = typeof(IAudioSessionManager2).GUID;
+        if (device.Activate(ref iidManager, 0x17, IntPtr.Zero, out managerObj) != 0 || managerObj is not IAudioSessionManager2 manager)
+            return false;
+        return manager.GetSessionEnumerator(out sessionEnum) == 0 && sessionEnum is not null;
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static bool MuteMatchingSessions(IAudioSessionEnumerator sessionEnum, uint targetPid)
+    {
+        if (sessionEnum.GetCount(out int count) != 0) return false;
+        bool mutedAny = false;
+        for (int i = 0; i < count; i++)
+            mutedAny |= TryMuteSingleSession(sessionEnum, i, targetPid);
+        return mutedAny;
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static bool TryMuteSingleSession(IAudioSessionEnumerator sessionEnum, int index, uint targetPid)
+    {
+        IAudioSessionControl? ctrl = null;
+        try
+        {
+            if (sessionEnum.GetSession(index, out ctrl) != 0 || ctrl is null) return false;
+            if (ctrl is not IAudioSessionControl2 ctrl2 || ctrl2.GetProcessId(out uint sessionPid) != 0 || sessionPid != targetPid)
+                return false;
+            if (ctrl is not ISimpleAudioVolume vol) return false;
+            var emptyGuid = Guid.Empty;
+            vol.SetMute(true, ref emptyGuid);
+            return true;
+        }
+        finally
+        {
+            ReleaseCom(ctrl);
+        }
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static void ReleaseCom(object? comObj)
+    {
+        if (comObj is not null) Marshal.ReleaseComObject(comObj);
     }
 
     private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);

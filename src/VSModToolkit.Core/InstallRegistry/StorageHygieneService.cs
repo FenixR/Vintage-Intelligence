@@ -1,6 +1,8 @@
 using Newtonsoft.Json.Linq;
 using VSModToolkit.Core.DebugBridge;
 
+using VSModToolkit.Core.Shared;
+
 namespace VSModToolkit.Core.InstallRegistry;
 
 public sealed record StoragePruneResult(
@@ -9,15 +11,8 @@ public sealed record StoragePruneResult(
     int DeletedCount,
     IReadOnlyList<string> DeletedPaths);
 
-public sealed class StorageHygieneService
+public sealed class StorageHygieneService(ToolkitPaths _paths)
 {
-    private readonly ToolkitPaths _paths;
-
-    public StorageHygieneService(ToolkitPaths paths)
-    {
-        _paths = paths;
-    }
-
     public long MeasureHomeDirectoryBytes() => GetDirectorySizeSafe(_paths.HomeDirectory);
 
     public StoragePruneResult PruneIfNeeded(
@@ -251,33 +246,20 @@ public sealed class StorageHygieneService
         catch { return 0; }
     }
 
-    private static DateTime GetLastWriteUtcSafe(string dir)
+    private static DateTime GetLastWriteUtcSafe(string dir) =>
+        GetLastWriteUtcSafe(dir, isDirectory: true);
+
+    private static DateTime GetFileLastWriteUtcSafe(string file) =>
+        GetLastWriteUtcSafe(file, isDirectory: false);
+
+    private static DateTime GetLastWriteUtcSafe(string path, bool isDirectory)
     {
-        try { return Directory.GetLastWriteTimeUtc(dir); }
+        try { return isDirectory ? Directory.GetLastWriteTimeUtc(path) : File.GetLastWriteTimeUtc(path); }
         catch { return DateTime.MaxValue; }
     }
 
-    private static DateTime GetFileLastWriteUtcSafe(string file)
-    {
-        try { return File.GetLastWriteTimeUtc(file); }
-        catch { return DateTime.MaxValue; }
-    }
-
-    private static bool TryDeleteDirectory(string path)
-    {
-        try
-        {
-            if (Directory.Exists(path))
-            {
-                Directory.Delete(path, recursive: true);
-            }
-            return true;
-        }
-        catch
-        {
-            return false;
-        }
-    }
+    private static bool TryDeleteDirectory(string path) =>
+        FileSystemHelpers.TryDeleteDirectoryWithResult(path);
 
     private static bool TryDeleteFile(string path)
     {

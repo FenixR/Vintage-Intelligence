@@ -7,21 +7,12 @@ using VSModToolkit.Core.InstallRegistry;
 
 namespace VSModToolkit.Core.Patches;
 
-public sealed class JsonPatchSimulatorService
+public sealed class JsonPatchSimulatorService(InstallRegistryService _registry, AssetIndexService _assetIndex)
 {
     private static readonly HashSet<string> IgnoredDirs = new(StringComparer.OrdinalIgnoreCase)
     {
         "bin", "obj", ".git", ".vs", "node_modules"
     };
-
-    private readonly InstallRegistryService _registry;
-    private readonly AssetIndexService _assetIndex;
-
-    public JsonPatchSimulatorService(InstallRegistryService registry, AssetIndexService assetIndex)
-    {
-        _registry = registry;
-        _assetIndex = assetIndex;
-    }
 
     internal sealed record PatchSimulationRun(
         PatchSimulationReport Report,
@@ -175,18 +166,15 @@ public sealed class JsonPatchSimulatorService
             return;
         }
 
-        foreach (var zip in Directory.EnumerateFiles(full, "*.zip", SearchOption.TopDirectoryOnly))
-        {
-            TryRegisterLoadedMod(collected, zip);
-        }
+        RegisterDirectoryModSources(collected, full);
+    }
 
-        foreach (var sub in Directory.EnumerateDirectories(full))
-        {
-            if (IsSingleModDirectory(sub))
-            {
-                TryRegisterLoadedMod(collected, sub);
-            }
-        }
+    private static void RegisterDirectoryModSources(Dictionary<string, LoadedMod> collected, string dir)
+    {
+        foreach (var zip in Directory.EnumerateFiles(dir, "*.zip", SearchOption.TopDirectoryOnly))
+            TryRegisterLoadedMod(collected, zip);
+        foreach (var sub in Directory.EnumerateDirectories(dir).Where(IsSingleModDirectory))
+            TryRegisterLoadedMod(collected, sub);
     }
 
     private static bool IsSingleModDirectory(string dir) =>
@@ -578,34 +566,35 @@ public sealed class JsonPatchSimulatorService
         var side = Get("side")?.ToString() ?? Get("sideType")?.ToString();
         var enabled = Get("enabled") is JValue { Type: JTokenType.Boolean } eb ? eb.Value<bool>() : true;
 
-        List<VsPatchDependency>? deps = null;
-        if (Get("dependsOn") is JArray depArr)
-        {
-            deps = new List<VsPatchDependency>();
-            foreach (var d in depArr.OfType<JObject>())
-            {
-                var modid = d.Properties().FirstOrDefault(p => p.Name.Equals("modid", StringComparison.OrdinalIgnoreCase))?.Value?.ToString();
-                if (string.IsNullOrWhiteSpace(modid)) continue;
-                var invTok = d.Properties().FirstOrDefault(p => p.Name.Equals("invert", StringComparison.OrdinalIgnoreCase))?.Value;
-                var invert = invTok is JValue { Type: JTokenType.Boolean } b && b.Value<bool>();
-                deps.Add(new VsPatchDependency(modid.Trim(), invert));
-            }
-        }
-
-        VsPatchCondition? cond = null;
-        if (Get("condition") is JObject condObj)
-        {
-            var when = condObj.Properties().FirstOrDefault(p => p.Name.Equals("when", StringComparison.OrdinalIgnoreCase))?.Value?.ToString();
-            if (!string.IsNullOrWhiteSpace(when))
-            {
-                var isVal = condObj.Properties().FirstOrDefault(p => p.Name.Equals("isValue", StringComparison.OrdinalIgnoreCase))?.Value?.ToString();
-                var useValTok = condObj.Properties().FirstOrDefault(p => p.Name.Equals("useValue", StringComparison.OrdinalIgnoreCase))?.Value;
-                var useVal = useValTok is JValue { Type: JTokenType.Boolean } ub && ub.Value<bool>();
-                cond = new VsPatchCondition(when.Trim(), isVal, useVal);
-            }
-        }
-
+        List<VsPatchDependency>? deps = ParseDependencies(Get("dependsOn") as JArray);
+        VsPatchCondition? cond = ParseCondition(Get("condition") as JObject);
         return new VsJsonPatch(op, path, value, fromPath, file, side, enabled, deps, cond);
+    }
+
+    private static List<VsPatchDependency>? ParseDependencies(JArray? depArr)
+    {
+        if (depArr is null) return null;
+        var deps = new List<VsPatchDependency>();
+        foreach (var d in depArr.OfType<JObject>())
+        {
+            var modid = d.Properties().FirstOrDefault(p => p.Name.Equals("modid", StringComparison.OrdinalIgnoreCase))?.Value?.ToString();
+            if (string.IsNullOrWhiteSpace(modid)) continue;
+            var invTok = d.Properties().FirstOrDefault(p => p.Name.Equals("invert", StringComparison.OrdinalIgnoreCase))?.Value;
+            var invert = invTok is JValue { Type: JTokenType.Boolean } b && b.Value<bool>();
+            deps.Add(new VsPatchDependency(modid.Trim(), invert));
+        }
+        return deps;
+    }
+
+    private static VsPatchCondition? ParseCondition(JObject? condObj)
+    {
+        if (condObj is null) return null;
+        var when = condObj.Properties().FirstOrDefault(p => p.Name.Equals("when", StringComparison.OrdinalIgnoreCase))?.Value?.ToString();
+        if (string.IsNullOrWhiteSpace(when)) return null;
+        var isVal = condObj.Properties().FirstOrDefault(p => p.Name.Equals("isValue", StringComparison.OrdinalIgnoreCase))?.Value?.ToString();
+        var useValTok = condObj.Properties().FirstOrDefault(p => p.Name.Equals("useValue", StringComparison.OrdinalIgnoreCase))?.Value;
+        var useVal = useValTok is JValue { Type: JTokenType.Boolean } ub && ub.Value<bool>();
+        return new VsPatchCondition(when.Trim(), isVal, useVal);
     }
 
     private static LoadedMod? TryLoadModSafe(string path)

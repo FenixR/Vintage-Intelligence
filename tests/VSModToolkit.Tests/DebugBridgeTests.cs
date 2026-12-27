@@ -803,6 +803,21 @@ public sealed class DebugBridgeTests : IDisposable
     }
 
     [Fact]
+    public void WindowsClientSilencer_ShouldRestoreForeground_AndGuards()
+    {
+        Assert.Equal((false, false), WindowsClientSilencer.SuppressWindowAndAudio(0, IntPtr.Zero));
+        Assert.Equal((false, false), WindowsClientSilencer.SuppressWindowAndAudio(-1, IntPtr.Zero));
+
+        var hwnd = new IntPtr(0x123456);
+        var other = new IntPtr(0x654321);
+        Assert.False(WindowsClientSilencer.ShouldRestoreForeground(hwnd, other, other));
+        Assert.False(WindowsClientSilencer.ShouldRestoreForeground(hwnd, hwnd, IntPtr.Zero));
+        Assert.False(WindowsClientSilencer.ShouldRestoreForeground(hwnd, hwnd, hwnd));
+        // Fake non-window handle fails IsWindow check.
+        Assert.False(WindowsClientSilencer.ShouldRestoreForeground(hwnd, hwnd, other));
+    }
+
+    [Fact]
     public void DebugBridgeModTemplate_ContainsClientGuiInteractHandlers()
     {
         var source = DebugBridgeModTemplate.BuildSourceCode();

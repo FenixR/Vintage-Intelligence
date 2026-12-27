@@ -6,15 +6,8 @@ using VSModToolkit.Core.Packaging;
 namespace VSModToolkit.Core.Tools;
 
 [McpServerToolType]
-public sealed class PackagingTools
+public sealed class PackagingTools(ModPackagerService packager)
 {
-    private readonly ModPackagerService _packager;
-
-    public PackagingTools(ModPackagerService packager)
-    {
-        _packager = packager;
-    }
-
     [McpServerTool(Name = "vs_package_mod", Title = "Package a Vintage Story Mod into a Clean Release .zip")]
     [Description(
         "Validate (optional), compile C# .csproj (optional), exclude dev files and game-provided DLLs, " +
@@ -30,7 +23,7 @@ public sealed class PackagingTools
     {
         try
         {
-            var report = _packager.PackageMod(new ModPackageRequest(
+            var report = packager.PackageMod(new ModPackageRequest(
                 ModPath: modPath,
                 OutputPath: outputPath,
                 Version: version,

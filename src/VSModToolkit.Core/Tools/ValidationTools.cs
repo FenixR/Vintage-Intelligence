@@ -1,20 +1,14 @@
 using System.ComponentModel;
 using System.Text;
 using ModelContextProtocol.Server;
+using VSModToolkit.Core.Shared;
 using VSModToolkit.Core.Validation;
 
 namespace VSModToolkit.Core.Tools;
 
 [McpServerToolType]
-public sealed class ValidationTools
+public sealed class ValidationTools(ModValidatorService validator)
 {
-    private readonly ModValidatorService _validator;
-
-    public ValidationTools(ModValidatorService validator)
-    {
-        _validator = validator;
-    }
-
     [McpServerTool(Name = "vs_validate_mod", Title = "Validate Vintage Story Mod (Static & 1.23 CIL Checks)")]
     [Description(
         "Run fast offline static validation on a Vintage Story mod folder or .zip archive: modinfo.json schema & ModID, " +
@@ -27,31 +21,31 @@ public sealed class ValidationTools
     {
         try
         {
-            var report = _validator.ValidateMod(modPath, version, buildCode);
-            var sb = new StringBuilder();
-            var status = report.IsValid ? "PASS" : "FAIL";
-            sb.AppendLine($"[{status} | Mod: {report.ModId ?? "unknown"} ({report.ModType ?? "?"}, side={report.Side}) | Target: {report.TargetVersion ?? "offline"} | Files: {report.FilesScanned} | Errors: {report.ErrorCount} | Warnings: {report.WarningCount}]");
-
-            if (report.Diagnostics.Count == 0)
-            {
-                sb.Append("No issues found.");
-                return sb.ToString();
-            }
-
-            sb.AppendLine("| Severity | Rule | File | Line | Message |");
-            sb.AppendLine("| :--- | :--- | :--- | ---: | :--- |");
-            foreach (var d in report.Diagnostics)
-            {
-                var lineStr = d.Line?.ToString() ?? "-";
-                var msg = d.Suggestion is null ? d.Message : $"{d.Message} Suggestion: {d.Suggestion}";
-                sb.AppendLine($"| {d.Severity} | `{d.RuleId}` | `{d.FilePath}` | {lineStr} | {msg.Replace("|", "\\|").Replace("\r", "").Replace("\n", " ")} |");
-            }
-
-            return sb.ToString().TrimEnd();
+            return FormatReport(validator.ValidateMod(modPath, version, buildCode));
         }
         catch (Exception ex)
         {
             return $"ERROR: {ex.Message}";
         }
+    }
+
+    internal static string FormatReport(ModValidationReport report)
+    {
+        var sb = new StringBuilder();
+        var status = report.IsValid ? "PASS" : "FAIL";
+        sb.AppendLine($"[{status} | Mod: {report.ModId ?? "unknown"} ({report.ModType ?? "?"}, side={report.Side}) | Target: {report.TargetVersion ?? "offline"} | Files: {report.FilesScanned} | Errors: {report.ErrorCount} | Warnings: {report.WarningCount}]");
+
+        if (report.Diagnostics.Count == 0)
+            return sb.Append("No issues found.").ToString();
+
+        sb.AppendLine("| Severity | Rule | File | Line | Message |");
+        sb.AppendLine("| :--- | :--- | :--- | ---: | :--- |");
+        foreach (var d in report.Diagnostics)
+        {
+            var msg = d.Suggestion is null ? d.Message : $"{d.Message} Suggestion: {d.Suggestion}";
+            sb.AppendLine($"| {d.Severity} | `{d.RuleId}` | `{d.FilePath}` | {d.Line?.ToString() ?? "-"} | {ModTemplateHelpers.EscapeMarkdownCell(msg)} |");
+        }
+
+        return sb.ToString().TrimEnd();
     }
 }

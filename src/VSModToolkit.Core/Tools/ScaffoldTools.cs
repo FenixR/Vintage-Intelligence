@@ -6,15 +6,8 @@ using VSModToolkit.Core.Scaffolding;
 namespace VSModToolkit.Core.Tools;
 
 [McpServerToolType]
-public sealed class ScaffoldTools
+public sealed class ScaffoldTools(ModScaffolderService scaffolder)
 {
-    private readonly ModScaffolderService _scaffolder;
-
-    public ScaffoldTools(ModScaffolderService scaffolder)
-    {
-        _scaffolder = scaffolder;
-    }
-
     [McpServerTool(Name = "vs_scaffold_mod", Title = "Scaffold Vintage Story Mod Project")]
     [Description(
         "Create a clean Vintage Story mod project from embedded Tier 1-6 templates ('theme', 'content', or 'code' targeting net10.0). " +
@@ -35,30 +28,31 @@ public sealed class ScaffoldTools
     {
         try
         {
-            var result = _scaffolder.Scaffold(new ScaffoldRequest(
-                outputDirectory,
-                modId,
-                modName ?? modId,
-                templateType ?? "content",
-                side ?? "Universal",
-                modVersion ?? "1.0.0",
-                author ?? "ModAuthor",
-                description ?? "",
-                includeHarmony,
-                overwrite,
-                includeNetworking));
-
-            var sb = new StringBuilder();
-            sb.AppendLine($"Scaffolded Vintage Story '{result.TemplateType}' mod '{result.ModId}' (side: {result.Side}) in '{result.OutputDirectory}':");
-            foreach (var file in result.CreatedFiles)
-            {
-                sb.AppendLine($"- {Path.GetRelativePath(result.OutputDirectory, file).Replace('\\', '/')}");
-            }
-            return sb.ToString().TrimEnd();
+            var result = scaffolder.Scaffold(BuildScaffoldRequest(
+                outputDirectory, modId, modName, templateType, side, modVersion, author, description,
+                includeHarmony, overwrite, includeNetworking));
+            return FormatResult(result);
         }
         catch (Exception ex)
         {
             return $"ERROR: {ex.Message}";
         }
+    }
+
+    private static ScaffoldRequest BuildScaffoldRequest(
+        string outputDirectory, string modId, string? modName, string? templateType, string? side,
+        string? modVersion, string? author, string? description, bool includeHarmony, bool overwrite, bool includeNetworking) =>
+        new(outputDirectory, modId, modName ?? modId, templateType ?? "content", side ?? "Universal",
+            modVersion ?? "1.0.0", author ?? "ModAuthor", description ?? "", includeHarmony, overwrite, includeNetworking);
+
+    internal static string FormatResult(ScaffoldResult result)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine($"Scaffolded Vintage Story '{result.TemplateType}' mod '{result.ModId}' (side: {result.Side}) in '{result.OutputDirectory}':");
+        foreach (var file in result.CreatedFiles)
+        {
+            sb.AppendLine($"- {Path.GetRelativePath(result.OutputDirectory, file).Replace('\\', '/')}");
+        }
+        return sb.ToString().TrimEnd();
     }
 }
