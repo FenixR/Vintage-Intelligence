@@ -1,6 +1,6 @@
 # VSModToolkit -- Vintage Story Modding Toolkit (`1.21.x`, `1.22.7` & `1.23.0`)
 
-> **Latest Release: `v0.2.2`** — Adds `vs_debug_session` block/slot primitives (`break_block`, `insert_slot`, `set_active_slot`, `interact_block`, enhanced `held_interact`), movement/aim (`teleport`, `look_at`), GUI read/click (`read_gui`, `click_button`), recursive `set_block_entity_attr` (`persistedKeys`/`droppedKeys`), `inspect:recipes` (grid + barrel), and client `inspect:block` render metadata (`drawType`, `shape`, color maps, `tintColorHex`).
+> **Latest Release: `v0.2.3`** — Fixes `vs_debug_session` `set_block_entity_attr` `TreeAttribute` type preservation (`Int`/`Long`/`Float`/`Double`) + value-checked `persistedKeys`/`droppedKeys`, `look_at` pitch sign (`Math.PI - Math.Atan2`), `read_gui` `GuiElementRichtext` body extraction, and adds `inspect:codes` runtime item/block code search + `Did you mean:` hints in `give_item`. Clarifies `vs_read_asset` `assetPath` parameter name.
 
 `VSModToolkit` is a portable `.NET 10` stdio MCP server, reflection-parity CLI (`vsmod`), embedded Tier 1-6 mod scaffolder, and 4-skill cross-harness agent plugin for creating, maintaining, debugging, and porting **Vintage Story** mods across `1.21.x`, `1.22.7` (stable), and `1.23.0` (preview).
 
