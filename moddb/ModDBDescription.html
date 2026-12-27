@@ -1,4 +1,4 @@
-<h2>VSModToolkit v0.2.0 &mdash; Vintage Story Modding &amp; Validation Toolkit (1.21.x, 1.22.7 &amp; 1.23.0)</h2>
+<h2>VSModToolkit v0.2.2 &mdash; Vintage Story Modding &amp; Validation Toolkit (1.21.x, 1.22.7 &amp; 1.23.0)</h2>
 
 <p>
   <strong>VSModToolkit</strong> is a free, open-source <code>.NET 10</code> developer CLI (<code>vsmod</code>), stdio MCP server, mod scaffolder, static/CIL validator, <code>JsonPatch</code> simulator, silent isolated server/client smoke runner, loopback debug bridge, and <code>1.22.7 &lt;-&gt; 1.23.0</code> porting auditor for <strong>Vintage Story</strong> modders (<code>1.21.x</code>, <code>1.22.7</code>, and <code>1.23.0-pre</code>).
@@ -11,7 +11,13 @@
 
 <hr>
 
-<h3>New in v0.2.0</h3>
+<h3>New in v0.2.2</h3>
+<ul>
+  <li><strong>Automated In-Game Test Primitives:</strong> <code>vs_debug_session --action interact</code> now includes <code>break_block</code>, <code>insert_slot</code>, <code>set_active_slot</code>, <code>interact_block</code>, enhanced <code>held_interact</code> (<code>face</code>, <code>hitX/Y/Z</code>, <code>callStop</code>), <code>teleport</code>, <code>look_at</code>, <code>read_gui</code>, <code>click_button</code>, and recursive <code>set_block_entity_attr</code> with dotted-path <code>persistedKeys</code>/<code>droppedKeys</code> reporting.</li>
+  <li><strong>Recipe &amp; Block Render Inspection:</strong> <code>inspect:recipes</code> queries registered grid and barrel recipes (cross-version reflection across <code>1.21.6</code>, <code>1.22.7</code>, and <code>1.23.0</code>); <code>inspect:block</code> reports <code>drawType</code>, <code>shape</code>, color maps, <code>vertexFlags</code>, and client <code>tintColorHex</code>.</li>
+</ul>
+
+<h3>Earlier in v0.2.0</h3>
 <ul>
   <li><strong>Zero-Interruption Hidden Desktop &amp; Audio Mute (Windows):</strong> Client <code>vs_debug_session</code> launches run on an isolated <code>CreateDesktopW</code> hidden desktop by default (opt-out with <code>VSMOD_HIDDEN_DESKTOP=0</code>) with CoreAudio per-PID <code>ISimpleAudioVolume</code> mute and in-mod OpenAL <code>MasterSoundLevel = 0f</code> mute/restore &mdash; no window stealing focus, no startup audio blast.</li>
   <li><strong>Full GUI &amp; HUD Screenshots (<code>EnumRenderStage.Done</code>):</strong> Capture crisp <code>1920x1080</code> screenshots including hotbar, chat, tooltips, dialogs, and handbook pages (returned as file path, dimensions, and byte size).</li>
