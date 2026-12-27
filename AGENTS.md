@@ -1,11 +1,11 @@
 # VintageStoryModding (`VSModToolkit`) — Agent Instructions
 
-Last update-context: 26-12-27 03:13
+Last update-context: 26-12-27 14:19
 
 ## Stack & Layout
 - **Runtime:** `.NET 10.0` (`net10.0`, C#).
 - **Solution:** `VSModToolkit.slnx`
-  - `src/VSModToolkit.Core/` — Domain logic, SQLite caching, `System.Reflection.Metadata`, `ICSharpCode.Decompiler`, `Newtonsoft.Json` relaxed parser, `FuzzySuggester`, and `[McpServerToolType]` / `[McpServerTool]` classes.
+  - `src/VSModToolkit.Core/` — Domain logic, SQLite caching, `System.Reflection.Metadata`, `ICSharpCode.Decompiler`, `Newtonsoft.Json` relaxed parser, `FuzzySuggester`, shared helpers (`Shared/ToolkitInternalHelpers.cs`), and `[McpServerToolType]` / `[McpServerTool]` classes.
   - `src/VSModToolkit.MCP/` — Stdio MCP server (`ModelContextProtocol`). All console logging MUST route to `stderr` so `stdout` stays pure JSON-RPC.
   - `src/VSModToolkit.CLI/` — Reflection-driven CLI (`vsmod`) that auto-mirrors every `[McpServerTool]` in `Core`. Never add manual per-tool wiring in `CLI`.
   - `tests/VSModToolkit.Tests/` — `xUnit` + `FsCheck.Xunit` tests (`scripts/test.ps1`). Set `$env:VINTAGE_STORY` to a local VS folder to include live integration tests.
@@ -49,7 +49,7 @@ Last update-context: 26-12-27 03:13
    - Keep `moddb/ModDBDescription.html` and `moddb/ModDBMeta.html` synced whenever tool count, supported VS versions, license terms, or capabilities change.
 
 ## Verification & Sandbox Gotchas
-- **`mutator` hygiene:** Always pass `--max-workers 2` (prevents CPU saturation and `MSB3026` file locks) and never combine `--no-restore` with `--test-command`. Delete `.metrics/` and `target/` artifacts before committing. Permanently equivalent survivors (`ConfigureAwait(false)` → `true`, Windows PID `0`/`1` guards) are documented in `TestResults.MD` — do not re-chase them.
+- **`mutator` hygiene:** Always pass `--max-workers 2` (prevents CPU saturation and `MSB3026` file locks) and never combine `--no-restore` with `--test-command`. Skip `SystemSmokeProcessRunner.cs:85–88` (`UseShellExecute`/`RedirectStandard*` hang Windows shell handle in `mutator`). Delete `.metrics/` and `target/` artifacts before committing. Permanently equivalent/OS-coupled survivors (`ConfigureAwait(false)` → `true`, Windows PID `0`/`1` guards, `WindowsClientSilencer` CoreAudio COM P/Invoke) are documented in `TestResults.MD` — do not re-chase them.
 - **Live client `vs_debug_session` under CLI harness:** Each `run_command` shell runs inside a Windows Job Object that kills detached `Vintagestory.exe` children on exit. Keep `start` → `screenshot`/interaction → `stop` in a **single** `run_command` (MCP hosts keep the session alive until `action='stop'` or `maxLifetimeSeconds`).
 - **Client sandbox auth:** Only check existence of `%LOCALAPPDATA%\VSModToolkit\sandbox\client-data\clientsettings.json` — never read, print, copy, or log it. If auth expires (~10s fast-fail), ask the user to re-login with `& "<path-to-Vintagestory.exe>" --dataPath "$env:LOCALAPPDATA\VSModToolkit\sandbox\client-data"`.
 - **GUI screenshots:** `DebugBridgeModTemplate` must hook `EnumRenderStage.Done` (not `AfterFinalComposition`, which captures world/map without HUD, chat, hotbar, tooltips, or dialogs). Do not occlude client windows with `HWND_BOTTOM` on the interactive desktop (yields black `6136`-byte PNGs); keep default hidden Win32 desktop (`CreateDesktopW`, see `global/windows/hidden_desktop_no_interrupt`).
