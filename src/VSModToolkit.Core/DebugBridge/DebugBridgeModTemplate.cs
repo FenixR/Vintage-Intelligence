@@ -646,6 +646,7 @@ public static class DebugBridgeModTemplate
                         "entities" => InspectEntities(body),
                         "weather" => InspectWeather(body),
                         "inventory" => InspectInventory(body.Value<string>("playerName")),
+                        "recipes" => InspectRecipes(body),
                         _ => throw new ArgumentException($"Unsupported inspect target '{target}'.")
                     });
                 }
@@ -717,6 +718,20 @@ public static class DebugBridgeModTemplate
                         be.ToTreeAttributes(tree);
                         beJson = tree.ToJsonToken();
                     }
+                    object shapeInfo = null;
+                    if (block?.Shape != null)
+                    {
+                        var sh = block.Shape;
+                        shapeInfo = new
+                        {
+                            @base = sh.Base?.ToString(),
+                            scale = sh.Scale,
+                            rotate = new { x = sh.rotateX, y = sh.rotateY, z = sh.rotateZ },
+                            offset = new { x = sh.offsetX, y = sh.offsetY, z = sh.offsetZ },
+                            alternatesCount = sh.Alternates?.Length ?? 0
+                        };
+                    }
+                    string tintColorHex = (_capiObj != null && block != null) ? GetBlockTintHexOnClient(_capiObj, block, pos) : null;
                     return new
                     {
                         pos = new { x, y, z },
@@ -724,9 +739,146 @@ public static class DebugBridgeModTemplate
                         code = block?.Code?.ToString(),
                         cls = block?.Class,
                         variant = block?.Variant,
+                        drawType = block?.DrawType.ToString(),
+                        shape = shapeInfo,
+                        climateColorMap = block?.ClimateColorMap,
+                        seasonColorMap = block?.SeasonColorMap,
+                        vertexFlags = block?.VertexFlags?.All,
+                        tintColorHex,
                         blockEntityType = be?.GetType().FullName,
                         blockEntityAttributes = beJson
                     };
+                }
+
+                [MethodImpl(MethodImplOptions.NoInlining)]
+                private static string GetBlockTintHexOnClient(object capiObj, Block block, BlockPos pos)
+                {
+                    try
+                    {
+                        int argb = block.GetColor((ICoreClientAPI)capiObj, pos);
+                        return $"#{(argb & 0xFFFFFF):X6}";
+                    }
+                    catch
+                    {
+                        return null;
+                    }
+                }
+
+                private object InspectRecipes(JObject body)
+                {
+                    var domain = body.Value<string>("domain")?.Trim().ToLowerInvariant();
+                    var outputFilter = body.Value<string>("output")?.Trim().ToLowerInvariant();
+                    var kind = (body.Value<string>("kind") ?? "all").Trim().ToLowerInvariant();
+                    int limit = Math.Clamp(body.Value<int?>("limit") ?? 50, 1, 200);
+                    var results = new List<object>();
+
+                    if (kind is "all" or "grid")
+                    {
+                        var gridRecipes = _api.World?.GridRecipes;
+                        if (gridRecipes != null)
+                        {
+                            foreach (var r in gridRecipes)
+                            {
+                                if (results.Count >= limit) break;
+                                var outCode = r?.Output?.Code?.ToString() ?? "";
+                                var nameCode = r?.Name?.ToString() ?? "";
+                                if (!string.IsNullOrEmpty(domain) &&
+                                    !outCode.StartsWith(domain + ":", StringComparison.OrdinalIgnoreCase) &&
+                                    !nameCode.StartsWith(domain + ":", StringComparison.OrdinalIgnoreCase)) continue;
+                                if (!string.IsNullOrEmpty(outputFilter) &&
+                                    outCode.IndexOf(outputFilter, StringComparison.OrdinalIgnoreCase) < 0) continue;
+
+                                object ingredients = r.Ingredients?
+                                    .Select(kv => new { key = kv.Key, code = kv.Value?.Code?.ToString(), qty = kv.Value?.Quantity ?? 1 })
+                                    .ToList();
+                                if (ingredients == null)
+                                {
+                                    var rt = r.GetType();
+                                    var riObj = (rt.GetField("resolvedIngredients", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+                                        ?? rt.GetField("ResolvedIngredients", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))?.GetValue(r)
+                                        ?? (rt.GetProperty("resolvedIngredients", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+                                        ?? rt.GetProperty("ResolvedIngredients", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))?.GetValue(r);
+                                    if (riObj is System.Collections.IEnumerable riEnum)
+                                    {
+                                        var list = new List<object>();
+                                        foreach (var ing in riEnum)
+                                        {
+                                            if (ing == null) continue;
+                                            var it = ing.GetType();
+                                            var iCode = (it.GetField("Code")?.GetValue(ing) ?? it.GetProperty("Code")?.GetValue(ing))?.ToString();
+                                            var iQty = it.GetField("Quantity")?.GetValue(ing) ?? it.GetProperty("Quantity")?.GetValue(ing) ?? 1;
+                                            list.Add(new { key = (string)null, code = iCode, qty = iQty });
+                                        }
+                                        ingredients = list;
+                                    }
+                                }
+                                results.Add(new
+                                {
+                                    kind = "grid",
+                                    code = nameCode,
+                                    output = outCode,
+                                    outputQty = r.Output?.Quantity ?? 1,
+                                    ingredients
+                                });
+                            }
+                        }
+                    }
+
+                    if ((kind is "all" or "barrel") && results.Count < limit)
+                    {
+                        try
+                        {
+                            var regSys = _api.ModLoader.GetModSystem("Vintagestory.GameContent.RecipeRegistrySystem");
+                            var barrelField = regSys?.GetType().GetField("BarrelRecipes", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                            var barrelProp = regSys?.GetType().GetProperty("BarrelRecipes", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                            var listObj = barrelField?.GetValue(regSys) ?? barrelProp?.GetValue(regSys);
+                            if (listObj is System.Collections.IEnumerable enumerable)
+                            {
+                                foreach (var br in enumerable)
+                                {
+                                    if (br == null || results.Count >= limit) break;
+                                    var t = br.GetType();
+                                    var codeObj = t.GetField("Code")?.GetValue(br) ?? t.GetProperty("Code")?.GetValue(br);
+                                    var outObj = t.GetField("Output")?.GetValue(br) ?? t.GetProperty("Output")?.GetValue(br);
+                                    var outCode = outObj?.GetType().GetField("Code")?.GetValue(outObj)?.ToString()
+                                               ?? outObj?.GetType().GetProperty("Code")?.GetValue(outObj)?.ToString() ?? "";
+                                    var rCode = codeObj?.ToString() ?? "";
+                                    if (!string.IsNullOrEmpty(domain) &&
+                                        !outCode.StartsWith(domain + ":", StringComparison.OrdinalIgnoreCase) &&
+                                        !rCode.StartsWith(domain + ":", StringComparison.OrdinalIgnoreCase)) continue;
+                                    if (!string.IsNullOrEmpty(outputFilter) &&
+                                        outCode.IndexOf(outputFilter, StringComparison.OrdinalIgnoreCase) < 0) continue;
+
+                                    var sealHoursObj = t.GetField("SealHours")?.GetValue(br) ?? t.GetProperty("SealHours")?.GetValue(br);
+                                    var ingObj = t.GetField("Ingredients")?.GetValue(br) ?? t.GetProperty("Ingredients")?.GetValue(br);
+                                    var ingredients = new List<object>();
+                                    if (ingObj is System.Collections.IEnumerable ingEnum)
+                                    {
+                                        foreach (var ing in ingEnum)
+                                        {
+                                            if (ing == null) continue;
+                                            var it = ing.GetType();
+                                            var iCode = (it.GetField("Code")?.GetValue(ing) ?? it.GetProperty("Code")?.GetValue(ing))?.ToString();
+                                            var iQty = it.GetField("Quantity")?.GetValue(ing) ?? it.GetProperty("Quantity")?.GetValue(ing) ?? 1;
+                                            var iLitres = it.GetField("Litres")?.GetValue(ing) ?? it.GetProperty("Litres")?.GetValue(ing);
+                                            ingredients.Add(new { code = iCode, qty = iQty, litres = iLitres });
+                                        }
+                                    }
+                                    results.Add(new
+                                    {
+                                        kind = "barrel",
+                                        code = rCode,
+                                        output = outCode,
+                                        sealHours = sealHoursObj,
+                                        ingredients
+                                    });
+                                }
+                            }
+                        }
+                        catch { }
+                    }
+
+                    return new { kind, count = results.Count, limit, recipes = results };
                 }
 
                 private object InspectEntities(JObject body)
@@ -940,18 +1092,188 @@ public static class DebugBridgeModTemplate
                                 BlockSelection blockSel = null;
                                 if (body.ContainsKey("x") && body.ContainsKey("y") && body.ContainsKey("z"))
                                 {
+                                    var face = ParseFacing(body.Value<string>("face"));
+                                    var hitPos = new Vec3d(
+                                        body.Value<double?>("hitX") ?? 0.5,
+                                        body.Value<double?>("hitY") ?? 0.5,
+                                        body.Value<double?>("hitZ") ?? 0.5);
                                     blockSel = new BlockSelection
                                     {
                                         Position = new BlockPos(body.Value<int>("x"), body.Value<int>("y"), body.Value<int>("z")),
-                                        Face = BlockFacing.UP
+                                        Face = face,
+                                        HitPosition = hitPos
                                     };
                                 }
                                 var handling = EnumHandHandling.NotHandled;
                                 slot.Itemstack.Collectible.OnHeldInteractStart(slot, player.Entity, blockSel, null, true, ref handling);
+                                bool stopped = false;
+                                if (body.Value<bool?>("callStop") ?? false)
+                                {
+                                    float secondsUsed = body.Value<float?>("secondsUsed") ?? 1.0f;
+                                    slot.Itemstack.Collectible.OnHeldInteractStop(secondsUsed, slot, player.Entity, blockSel, null);
+                                    stopped = true;
+                                }
                                 return new
                                 {
                                     handling = handling.ToString(),
+                                    stopped,
                                     activeSlot = DescribeSlot(slot)
+                                };
+                            }
+                            case "break_block":
+                            {
+                                var pos = new BlockPos(body.Value<int?>("x") ?? 0, body.Value<int?>("y") ?? 0, body.Value<int?>("z") ?? 0);
+                                bool dropItems = body.Value<bool?>("dropItems") ?? true;
+                                var before = _api.World.BlockAccessor.GetBlock(pos);
+                                var player = ResolvePlayer(body.Value<string>("playerName"));
+                                if (dropItems)
+                                {
+                                    _api.World.BlockAccessor.BreakBlock(pos, player);
+                                }
+                                else
+                                {
+                                    _api.World.BlockAccessor.SetBlock(0, pos);
+                                }
+                                var after = _api.World.BlockAccessor.GetBlock(pos);
+                                return new
+                                {
+                                    pos = new { x = pos.X, y = pos.Y, z = pos.Z },
+                                    brokenCode = before?.Code?.ToString(),
+                                    afterCode = after?.Code?.ToString(),
+                                    dropItems
+                                };
+                            }
+                            case "insert_slot":
+                            {
+                                var pos = new BlockPos(body.Value<int?>("x") ?? 0, body.Value<int?>("y") ?? 0, body.Value<int?>("z") ?? 0);
+                                var be = _api.World.BlockAccessor.GetBlockEntity(pos)
+                                         ?? throw new InvalidOperationException($"No block entity at ({pos.X},{pos.Y},{pos.Z}).");
+                                var invProp = be.GetType().GetProperty("Inventory", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                                var inv = invProp?.GetValue(be) as IInventory
+                                          ?? throw new InvalidOperationException($"BlockEntity '{be.GetType().Name}' has no accessible IInventory 'Inventory' property.");
+                                int slotIndex = body.Value<int?>("slotIndex") ?? body.Value<int?>("slot") ?? 0;
+                                if (slotIndex < 0 || slotIndex >= inv.Count)
+                                {
+                                    throw new ArgumentOutOfRangeException($"slotIndex {slotIndex} out of range (0..{inv.Count - 1}).");
+                                }
+                                var stack = CreateItemStack(
+                                    body.Value<string>("itemCode"),
+                                    body.Value<string>("blockCode"),
+                                    body.Value<int?>("count") ?? body.Value<int?>("stackSize") ?? 1,
+                                    body.Value<string>("attributesJson"));
+                                inv[slotIndex].Itemstack = stack;
+                                inv.MarkSlotDirty(slotIndex);
+                                be.MarkDirty(true);
+                                return new
+                                {
+                                    pos = new { x = pos.X, y = pos.Y, z = pos.Z },
+                                    slotIndex,
+                                    slotCount = inv.Count,
+                                    slot = DescribeSlot(inv[slotIndex])
+                                };
+                            }
+                            case "set_active_slot":
+                            {
+                                int index = Math.Clamp(body.Value<int?>("index") ?? body.Value<int?>("slotIndex") ?? 0, 0, 9);
+                                return SetActiveSlotOnClient(RequireClientApi("set_active_slot"), index);
+                            }
+                            case "interact_block":
+                            {
+                                var player = ResolvePlayer(body.Value<string>("playerName"))
+                                             ?? throw new InvalidOperationException("No online player found for interact_block.");
+                                var pos = new BlockPos(body.Value<int?>("x") ?? 0, body.Value<int?>("y") ?? 0, body.Value<int?>("z") ?? 0);
+                                var block = _api.World.BlockAccessor.GetBlock(pos)
+                                            ?? throw new InvalidOperationException($"No block at ({pos.X},{pos.Y},{pos.Z}).");
+                                var blockSel = new BlockSelection
+                                {
+                                    Position = pos,
+                                    Face = ParseFacing(body.Value<string>("face")),
+                                    HitPosition = new Vec3d(
+                                        body.Value<double?>("hitX") ?? 0.5,
+                                        body.Value<double?>("hitY") ?? 0.5,
+                                        body.Value<double?>("hitZ") ?? 0.5)
+                                };
+                                bool shift = body.Value<bool?>("shift") ?? false;
+                                bool prevShift = player.Entity?.Controls?.ShiftKey ?? false;
+                                if (shift && player.Entity?.Controls != null) player.Entity.Controls.ShiftKey = true;
+                                bool handled;
+                                try
+                                {
+                                    handled = block.OnBlockInteractStart(_api.World, player, blockSel);
+                                }
+                                finally
+                                {
+                                    if (shift && player.Entity?.Controls != null) player.Entity.Controls.ShiftKey = prevShift;
+                                }
+                                var be = _api.World.BlockAccessor.GetBlockEntity(pos);
+                                string beJson = null;
+                                if (be != null)
+                                {
+                                    var tree = new TreeAttribute();
+                                    be.ToTreeAttributes(tree);
+                                    beJson = tree.ToJsonToken();
+                                }
+                                return new
+                                {
+                                    handled,
+                                    pos = new { x = pos.X, y = pos.Y, z = pos.Z },
+                                    blockCode = block.Code?.ToString(),
+                                    blockEntityAttributes = beJson
+                                };
+                            }
+                            case "teleport":
+                            {
+                                var player = ResolvePlayer(body.Value<string>("playerName"))
+                                             ?? throw new InvalidOperationException("No online player found for teleport.");
+                                double x = body.Value<double?>("x") ?? 0;
+                                double y = body.Value<double?>("y") ?? 0;
+                                double z = body.Value<double?>("z") ?? 0;
+                                player.Entity.TeleportToDouble(x, y, z);
+                                if (body.ContainsKey("yaw"))
+                                {
+                                    player.Entity.Pos.Yaw = body.Value<float>("yaw");
+                                }
+                                if (body.ContainsKey("pitch"))
+                                {
+                                    player.Entity.Pos.Pitch = body.Value<float>("pitch");
+                                }
+                                return new
+                                {
+                                    playerName = player.PlayerName,
+                                    pos = new { x = player.Entity.Pos.X, y = player.Entity.Pos.Y, z = player.Entity.Pos.Z },
+                                    yaw = player.Entity.Pos.Yaw,
+                                    pitch = player.Entity.Pos.Pitch
+                                };
+                            }
+                            case "look_at":
+                            {
+                                double x = body.Value<double?>("x") ?? 0;
+                                double y = body.Value<double?>("y") ?? 0;
+                                double z = body.Value<double?>("z") ?? 0;
+                                return LookAtOnClient(RequireClientApi("look_at"), x, y, z);
+                            }
+                            case "set_block_entity_attr":
+                            {
+                                var pos = new BlockPos(body.Value<int?>("x") ?? 0, body.Value<int?>("y") ?? 0, body.Value<int?>("z") ?? 0);
+                                var be = _api.World.BlockAccessor.GetBlockEntity(pos)
+                                         ?? throw new InvalidOperationException($"No block entity at ({pos.X},{pos.Y},{pos.Z}).");
+                                var attrRaw = body.Value<string>("attributesJson") ?? body["attributes"]?.ToString();
+                                if (string.IsNullOrWhiteSpace(attrRaw))
+                                    throw new ArgumentException("Missing 'attributesJson' for set_block_entity_attr.");
+                                bool merge = body.Value<bool?>("merge") ?? true;
+                                var tree = new TreeAttribute();
+                                if (merge) be.ToTreeAttributes(tree);
+                                var patchObj = JObject.Parse(attrRaw);
+                                ApplyJsonToTree(tree, patchObj);
+                                be.FromTreeAttributes(tree, _api.World);
+                                be.MarkDirty(true);
+                                var verifyTree = new TreeAttribute();
+                                be.ToTreeAttributes(verifyTree);
+                                return new
+                                {
+                                    pos = new { x = pos.X, y = pos.Y, z = pos.Z },
+                                    blockEntityType = be.GetType().FullName,
+                                    blockEntityAttributes = verifyTree.ToJsonToken()
                                 };
                             }
                             case "set_block":
@@ -976,6 +1298,14 @@ public static class DebugBridgeModTemplate
                                     body.Value<string>("gui") ?? body.Value<string>("dialogName"),
                                     body.Value<string>("pageCode"),
                                     body.Value<bool?>("toggle") ?? false);
+                            case "read_gui":
+                                return ReadGuiOnClient(RequireClientApi("read_gui"), body.Value<string>("dialogName"));
+                            case "click_button":
+                                return ClickButtonOnClient(
+                                    RequireClientApi("click_button"),
+                                    body.Value<string>("dialogName"),
+                                    body.Value<string>("label"),
+                                    body.Value<string>("key"));
                             case "trigger_hotkey":
                                 return TriggerHotkeyOnClient(
                                     RequireClientApi("trigger_hotkey"),
@@ -984,6 +1314,230 @@ public static class DebugBridgeModTemplate
                                 throw new ArgumentException($"Unsupported interact kind '{kind}'.");
                         }
                     });
+                }
+
+                private static BlockFacing ParseFacing(string face) =>
+                    (face ?? "up").Trim().ToLowerInvariant() switch
+                    {
+                        "north" => BlockFacing.NORTH,
+                        "east" => BlockFacing.EAST,
+                        "south" => BlockFacing.SOUTH,
+                        "west" => BlockFacing.WEST,
+                        "down" => BlockFacing.DOWN,
+                        _ => BlockFacing.UP
+                    };
+
+                private static void ApplyJsonToTree(TreeAttribute tree, JObject obj)
+                {
+                    foreach (var prop in obj.Properties())
+                    {
+                        var tok = prop.Value;
+                        switch (tok.Type)
+                        {
+                            case JTokenType.Integer:
+                                tree.SetLong(prop.Name, tok.Value<long>());
+                                break;
+                            case JTokenType.Float:
+                                tree.SetDouble(prop.Name, tok.Value<double>());
+                                break;
+                            case JTokenType.Boolean:
+                                tree.SetBool(prop.Name, tok.Value<bool>());
+                                break;
+                            case JTokenType.String:
+                                tree.SetString(prop.Name, tok.Value<string>() ?? "");
+                                break;
+                            case JTokenType.Null:
+                                tree.RemoveAttribute(prop.Name);
+                                break;
+                            case JTokenType.Object:
+                            {
+                                var child = tree.GetTreeAttribute(prop.Name) as TreeAttribute ?? new TreeAttribute();
+                                ApplyJsonToTree(child, (JObject)tok);
+                                tree[prop.Name] = child;
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                [MethodImpl(MethodImplOptions.NoInlining)]
+                private static object SetActiveSlotOnClient(object capiObj, int index)
+                {
+                    var capi = (ICoreClientAPI)capiObj;
+                    var player = capi.World?.Player ?? throw new InvalidOperationException("No client player available.");
+                    player.InventoryManager.ActiveHotbarSlotNumber = index;
+                    return new { activeIndex = index, activeSlot = DescribeSlot(player.InventoryManager.ActiveHotbarSlot) };
+                }
+
+                [MethodImpl(MethodImplOptions.NoInlining)]
+                private static object LookAtOnClient(object capiObj, double tx, double ty, double tz)
+                {
+                    var capi = (ICoreClientAPI)capiObj;
+                    var entity = capi.World?.Player?.Entity ?? throw new InvalidOperationException("No client player entity available.");
+                    var eye = entity.Pos.XYZ + entity.LocalEyePos;
+                    double dx = tx - eye.X;
+                    double dy = ty - eye.Y;
+                    double dz = tz - eye.Z;
+                    double horiz = Math.Sqrt(dx * dx + dz * dz);
+                    float yaw = (float)Math.Atan2(dx, dz);
+                    float pitch = (float)(Math.PI + Math.Atan2(dy, Math.Max(1e-6, horiz)));
+                    entity.Pos.Yaw = yaw;
+                    entity.Pos.Pitch = pitch;
+                    capi.Input.MouseYaw = yaw;
+                    capi.Input.MousePitch = pitch;
+                    return new
+                    {
+                        from = new { x = eye.X, y = eye.Y, z = eye.Z },
+                        to = new { x = tx, y = ty, z = tz },
+                        yaw,
+                        pitch
+                    };
+                }
+
+                private static IEnumerable<GuiComposer> EnumerateComposers(GuiDialog dlg)
+                {
+                    if (dlg.SingleComposer != null) yield return dlg.SingleComposer;
+                    var compProp = dlg.GetType().GetProperty("Composers", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                    if (compProp?.GetValue(dlg) is System.Collections.IDictionary dict)
+                    {
+                        foreach (var val in dict.Values)
+                        {
+                            if (val is GuiComposer c && c != dlg.SingleComposer) yield return c;
+                        }
+                    }
+                }
+
+                private static string ExtractElementText(GuiElement elem)
+                {
+                    var t = elem.GetType();
+                    foreach (var name in new[] { "Text", "text", "GetText" })
+                    {
+                        var prop = t.GetProperty(name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                        if (prop != null && prop.PropertyType == typeof(string))
+                        {
+                            var val = prop.GetValue(elem) as string;
+                            if (!string.IsNullOrEmpty(val)) return val.Length > 500 ? val.Substring(0, 500) : val;
+                        }
+                        var field = t.GetField(name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                        if (field != null && field.FieldType == typeof(string))
+                        {
+                            var val = field.GetValue(elem) as string;
+                            if (!string.IsNullOrEmpty(val)) return val.Length > 500 ? val.Substring(0, 500) : val;
+                        }
+                    }
+                    var m = t.GetMethod("GetText", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, Type.EmptyTypes, null);
+                    if (m != null && m.ReturnType == typeof(string))
+                    {
+                        var val = m.Invoke(elem, null) as string;
+                        if (!string.IsNullOrEmpty(val)) return val.Length > 500 ? val.Substring(0, 500) : val;
+                    }
+                    return null;
+                }
+
+                private static IDictionary<string, GuiElement> GetComposerElements(GuiComposer comp, string fieldName)
+                {
+                    if (comp == null) return null;
+                    const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.IgnoreCase;
+                    var f = comp.GetType().GetField(fieldName, flags);
+                    if (f?.GetValue(comp) is IDictionary<string, GuiElement> fd) return fd;
+                    var p = comp.GetType().GetProperty(fieldName, flags);
+                    return p?.GetValue(comp) as IDictionary<string, GuiElement>;
+                }
+
+                [MethodImpl(MethodImplOptions.NoInlining)]
+                private static object ReadGuiOnClient(object capiObj, string filter)
+                {
+                    var capi = (ICoreClientAPI)capiObj;
+                    var dialogs = new List<object>();
+                    foreach (var gui in capi.Gui.OpenedGuis)
+                    {
+                        if (gui == null) continue;
+                        var typeName = gui.GetType().Name;
+                        if (!string.IsNullOrWhiteSpace(filter) && typeName.IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0) continue;
+
+                        var buttons = new List<object>();
+                        var texts = new List<object>();
+                        foreach (var comp in EnumerateComposers(gui))
+                        {
+                            var interactive = GetComposerElements(comp, "interactiveElements");
+                            if (interactive != null)
+                            {
+                                foreach (var kv in interactive)
+                                {
+                                    if (buttons.Count >= 50 || kv.Value == null) continue;
+                                    var en = kv.Value.GetType().Name;
+                                    if (en.IndexOf("Button", StringComparison.OrdinalIgnoreCase) >= 0)
+                                    {
+                                        var enabledProp = kv.Value.GetType().GetProperty("Enabled", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                                        bool? enabled = enabledProp?.GetValue(kv.Value) as bool?;
+                                        buttons.Add(new { key = kv.Key, type = en, text = ExtractElementText(kv.Value), enabled });
+                                    }
+                                }
+                            }
+                            var statics = GetComposerElements(comp, "staticElements");
+                            if (statics != null)
+                            {
+                                foreach (var kv in statics)
+                                {
+                                    if (texts.Count >= 50 || kv.Value == null) continue;
+                                    var en = kv.Value.GetType().Name;
+                                    if (en.IndexOf("Text", StringComparison.OrdinalIgnoreCase) >= 0)
+                                    {
+                                        var txt = ExtractElementText(kv.Value);
+                                        if (!string.IsNullOrWhiteSpace(txt))
+                                        {
+                                            texts.Add(new { key = kv.Key, type = en, text = txt });
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        dialogs.Add(new { type = typeName, buttons, texts });
+                    }
+                    return new { count = dialogs.Count, dialogs };
+                }
+
+                [MethodImpl(MethodImplOptions.NoInlining)]
+                private static object ClickButtonOnClient(object capiObj, string dialogFilter, string label, string key)
+                {
+                    if (string.IsNullOrWhiteSpace(label) && string.IsNullOrWhiteSpace(key))
+                        throw new ArgumentException("Provide 'key' or 'label' for click_button.");
+                    var capi = (ICoreClientAPI)capiObj;
+                    const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+                    foreach (var gui in capi.Gui.OpenedGuis)
+                    {
+                        if (gui == null) continue;
+                        var typeName = gui.GetType().Name;
+                        if (!string.IsNullOrWhiteSpace(dialogFilter) && typeName.IndexOf(dialogFilter, StringComparison.OrdinalIgnoreCase) < 0) continue;
+
+                        foreach (var comp in EnumerateComposers(gui))
+                        {
+                            var interactive = GetComposerElements(comp, "interactiveElements");
+                            if (interactive == null) continue;
+                            foreach (var kv in interactive)
+                            {
+                                if (kv.Value == null) continue;
+                                var btnText = ExtractElementText(kv.Value) ?? "";
+                                bool keyMatch = !string.IsNullOrWhiteSpace(key) && string.Equals(kv.Key, key, StringComparison.OrdinalIgnoreCase);
+                                bool labelMatch = !string.IsNullOrWhiteSpace(label) && btnText.IndexOf(label, StringComparison.OrdinalIgnoreCase) >= 0;
+                                if (!keyMatch && !labelMatch) continue;
+
+                                var onClickField = kv.Value.GetType().GetField("onClick", flags) ?? kv.Value.GetType().GetField("OnClick", flags);
+                                if (onClickField?.GetValue(kv.Value) is Delegate del)
+                                {
+                                    var result = del.DynamicInvoke();
+                                    return new { clicked = true, dialog = typeName, key = kv.Key, label = btnText, result = result?.ToString() };
+                                }
+                                var onClickProp = kv.Value.GetType().GetProperty("OnClick", flags) ?? kv.Value.GetType().GetProperty("onClick", flags);
+                                if (onClickProp?.GetValue(kv.Value) is Delegate propDel)
+                                {
+                                    var result = propDel.DynamicInvoke();
+                                    return new { clicked = true, dialog = typeName, key = kv.Key, label = btnText, result = result?.ToString() };
+                                }
+                            }
+                        }
+                    }
+                    return new { clicked = false, dialogFilter, label, key };
                 }
 
                 private object RequireClientApi(string kind)
