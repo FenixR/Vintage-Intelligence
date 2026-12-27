@@ -32,6 +32,7 @@ public sealed class AssetIndexService(InstallRegistryService _registry)
 
         lock (cacheLock)
         {
+            using var fileLock = CrossProcessFileLock.Acquire(dbPath + ".lock");
             var tmpDbPath = $"{dbPath}.{Guid.NewGuid():N}.building.db";
             TryDeleteFile(tmpDbPath);
 

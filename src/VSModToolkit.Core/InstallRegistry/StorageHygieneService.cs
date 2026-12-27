@@ -133,7 +133,8 @@ public sealed class StorageHygieneService(ToolkitPaths _paths)
             NormalizePath(_paths.InstallsFilePath),
             NormalizePath(_paths.InstallsFilePath + ".corrupt"),
             NormalizePath(_paths.InstallsFilePath + ".tmp"),
-            NormalizePath(Path.Combine(_paths.SandboxClientDataDirectory, "clientsettings.json"))
+            NormalizePath(Path.Combine(_paths.SandboxClientDataDirectory, "clientsettings.json")),
+            NormalizePath(_paths.SandboxClientLocksDirectory)
         };
 
         foreach (var file in SafeEnumerateFiles(_paths.SandboxDebugSessionsDirectory, "*.json"))
