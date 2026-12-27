@@ -200,4 +200,94 @@ public sealed class CrossProcessGuardsTests : IDisposable
         Assert.ThrowsAny<OperationCanceledException>(() =>
             CrossProcessFileLock.Acquire(lockPath, TimeSpan.FromSeconds(5), cts.Token));
     }
+
+    [Fact]
+    public async Task ClientQueueLease_Dispose_BlocksSubsequentTransfer()
+    {
+        var locksDir = Path.Combine(_tempDir, "client-locks-disp");
+        var queue = new ClientProfileQueue(locksDir, isProcessAlive: _ => true);
+        var lease = await queue.AcquireAsync("smoke-test", "client", "run_d", null, TimeSpan.FromMinutes(1), ownerPid: 100);
+        lease.Dispose();
+
+        Assert.Throws<ObjectDisposedException>(() =>
+            lease.TransferOwnership(200, null, DateTime.UtcNow.AddMinutes(2)));
+    }
+
+    [Fact]
+    public async Task ClientProfileQueue_CleansCorruptTicket_AndRespectsEarlierTicketOrder()
+    {
+        var locksDir = Path.Combine(_tempDir, "client-locks-fifo");
+        var queueDir = Path.Combine(locksDir, "queue");
+        Directory.CreateDirectory(queueDir);
+
+        // Corrupt ticket must be deleted without crashing.
+        var corruptTicket = Path.Combine(queueDir, "0000000000000000001_bad.json");
+        File.WriteAllText(corruptTicket, "{not valid json");
+
+        // Earlier valid ticket ahead of us with no active.json yet.
+        var now = DateTime.UtcNow;
+        var earlierTicket = Path.Combine(queueDir, "0000000000000000002_first.json");
+        var earlierJson = Newtonsoft.Json.JsonConvert.SerializeObject(
+            new ClientLeaseInfo("first", 500, null, "export", "client", "exp_first", "modA", now, now.AddMinutes(2)));
+        File.WriteAllText(earlierTicket, earlierJson);
+
+        var notices = new List<string>();
+        var queue = new ClientProfileQueue(locksDir, isProcessAlive: _ => true, notify: notices.Add);
+
+        var waiter = queue.AcquireAsync("smoke-test", "client", "run_second", null, TimeSpan.FromMinutes(1), TimeSpan.FromSeconds(2), ownerPid: 501);
+        await Task.Delay(350);
+
+        Assert.False(File.Exists(corruptTicket));
+        Assert.False(waiter.IsCompleted);
+        Assert.Contains(notices, n => n.Contains("position 2") && n.Contains("exp_first"));
+
+        // Clear earlier ticket so waiter acquires and reports queuing behind it.
+        File.Delete(earlierTicket);
+        using var acquired = await waiter;
+        Assert.Contains("exp_first", acquired.FormatWaitNote());
+    }
+
+    [Fact]
+    public async Task ClientProfileQueue_IsAlive_IgnoresNonPositivePids_EvenWhenCallbackReturnsTrue()
+    {
+        var locksDir = Path.Combine(_tempDir, "client-locks-pid0");
+        var queue = new ClientProfileQueue(locksDir, isProcessAlive: _ => true);
+
+        // Write active.json with OwnerPid=0 and CompanionPid=0; must be treated as dead.
+        Directory.CreateDirectory(locksDir);
+        var now = DateTime.UtcNow;
+        var deadActive = new ClientLeaseInfo("zero", 0, 0, "debug-session", "client", "dbg_zero", null, now, now.AddMinutes(5));
+        File.WriteAllText(Path.Combine(locksDir, "active.json"), Newtonsoft.Json.JsonConvert.SerializeObject(deadActive));
+
+        using var acquired = await queue.AcquireAsync("smoke-test", "client", "run_after_zero", null, TimeSpan.FromMinutes(1), TimeSpan.FromSeconds(2), ownerPid: 1);
+        Assert.Equal(string.Empty, acquired.FormatWaitNote());
+
+        // CompanionPid=1 must keep the lease alive even when OwnerPid=0.
+        var compActive = new ClientLeaseInfo("comp1", 0, 1, "debug-session", "multiplayer", "dbg_comp1", null, now, now.AddMinutes(5));
+        File.WriteAllText(Path.Combine(locksDir, "active.json"), Newtonsoft.Json.JsonConvert.SerializeObject(compActive));
+        var ex = await Assert.ThrowsAsync<TimeoutException>(() =>
+            queue.AcquireAsync("smoke-test", "client", "run_blocked_comp1", null, TimeSpan.FromMinutes(1), TimeSpan.FromMilliseconds(350), ownerPid: 2));
+        Assert.Contains("dbg_comp1", ex.Message);
+    }
+
+    [Fact]
+    public void ClientProfileQueue_NotifyQueueWaitIfDue_RespectsExactRepeatBoundary()
+    {
+        var notices = new List<string>();
+        var queue = new ClientProfileQueue(Path.Combine(_tempDir, "client-locks-notify"), notify: notices.Add);
+        var t0 = new DateTime(2026, 12, 27, 12, 0, 0, DateTimeKind.Utc);
+
+        var last = queue.NotifyQueueWaitIfDue(null, t0, 1, "holder");
+        Assert.Equal(t0, last);
+        Assert.Single(notices);
+
+        // At 29s: suppressed.
+        Assert.Equal(t0, queue.NotifyQueueWaitIfDue(last, t0.AddSeconds(29), 1, "holder"));
+        Assert.Single(notices);
+
+        // At exact 30s boundary: notifies again.
+        var t30 = t0.AddSeconds(30);
+        Assert.Equal(t30, queue.NotifyQueueWaitIfDue(last, t30, 1, "holder"));
+        Assert.Equal(2, notices.Count);
+    }
 }

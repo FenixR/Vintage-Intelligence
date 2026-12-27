@@ -240,7 +240,7 @@ public sealed class ClientProfileQueue
         }
     }
 
-    private DateTime NotifyQueueWaitIfDue(DateTime? lastNotifyUtc, DateTime nowUtc, int queuePosition, string holderDesc)
+    internal DateTime NotifyQueueWaitIfDue(DateTime? lastNotifyUtc, DateTime nowUtc, int queuePosition, string holderDesc)
     {
         if (lastNotifyUtc.HasValue && (nowUtc - lastNotifyUtc.Value).TotalSeconds < NotifyRepeatSeconds)
         {
