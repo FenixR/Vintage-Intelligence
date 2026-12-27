@@ -1,8 +1,11 @@
 # Test Results — VSModToolkit
 
-Last updated: `2026-12-27` (`bugfix/debug-bridge-attr-pitch-richtext-codes` `5ba3743` merged; `chore/release-0.2.3` `7e5dfa7`)
+Last updated: `2026-12-27` (`chore/skills-wildwildcrops-lessons` `4db2035` pending merge; `v0.2.3` on `dev`)
 
 | Suite / Check | Result | Notes |
+| :--- | :--- | :--- |
+| `dotnet test VSModToolkit.slnx --no-restore` (`chore/skills-wildwildcrops-lessons`, `4db2035`) | **`197/197` passed** (`0` failed, `0` skipped, `24s`) | Updated 3 skills (`modding-vintage-story` `<200w`, `authoring-vs-json-assets`, `porting-and-debugging-vs-mods`) + `+1` `ModValidatorTests` (`LANG-EN-MISSING`/`LANG-TABNAME-MISSING` incl. `creativeinventorystacks`). |
+| `ub-mode` (`ModValidatorService.cs`, `4db2035`) | Clean on new code | `crapper`: all new fns `< CRAP 6` (`CheckTabNameKey` `5.1`, `CheckLangAssets` `5.0`, `HasCreativeTabKey` `4.8`, `HasCreativeInventoryStacksTab` `3.0`, `IsContentCategory` `3.0`, `HasCreativeInventoryTab` `2.0`). `dryer`: `1` pre-existing test dupe (`score=0.87`, `ModValidatorTests.cs:119-152` vs `218-254`). `mutator --max-workers 2 --reuse-coverage --filter ModValidatorTests`: `47 / 75 / 11 / 0` (`38.5%` full file; new helpers **`8/0/0/0`** `100.0%`, `HasCreativeTabKey` `1/1/1/0` non-object root & defensive `catch`). `.metrics/` and `target/` removed. |
 | :--- | :--- | :--- |
 | Live `pre123` (`1.23.0-pre.3`, `net10.0`) `multiplayer` (`v0.2.3`, `5ba3743`) | **`PASS`** (`54s` + `48s`, hidden desktop) | `inspect:codes` (`wateringcan` → 10 codes), `give_item` `Did you mean:` hint (5 codes), `look_at` `pitch: 4.18251` (`>π`), `set_block_entity_attr` on `game:farmland-dry-verylow` (`n:80, p:65, k:50, moistureLevel:0.95` persisted; `fakeDroppedKey` dropped), `read_gui` handbook `GuiElementRichtext` body text; `0` crashes / `0` target / `0` bg errors. |
 | Live `stable122` (`1.22.7`, `net10.0`) `multiplayer` (`v0.2.3`, `5ba3743`) | **`PASS`** (`52s`, hidden desktop) | All 4 fixes verified: `inspect:codes` (5), `give_item` hint (5), `look_at` `pitch: 4.1824937`, `set_block_entity_attr` (`n:80, p:65, k:50, moistureLevel:0.95`, `fakeDroppedKey` dropped), `read_gui` handbook `GuiElementRichtext` body text; `0` crashes / `0` target / `0` bg errors. |
