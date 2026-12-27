@@ -1269,10 +1269,30 @@ public static class DebugBridgeModTemplate
                                 be.MarkDirty(true);
                                 var verifyTree = new TreeAttribute();
                                 be.ToTreeAttributes(verifyTree);
+                                var persistedKeys = new List<string>();
+                                var droppedKeys = new List<string>();
+                                foreach (var prop in patchObj.Properties())
+                                {
+                                    if (prop.Value.Type == JTokenType.Null)
+                                    {
+                                        if (!verifyTree.HasAttribute(prop.Name)) persistedKeys.Add(prop.Name);
+                                        else droppedKeys.Add(prop.Name);
+                                    }
+                                    else if (verifyTree.HasAttribute(prop.Name))
+                                    {
+                                        persistedKeys.Add(prop.Name);
+                                    }
+                                    else
+                                    {
+                                        droppedKeys.Add(prop.Name);
+                                    }
+                                }
                                 return new
                                 {
                                     pos = new { x = pos.X, y = pos.Y, z = pos.Z },
                                     blockEntityType = be.GetType().FullName,
+                                    persistedKeys,
+                                    droppedKeys,
                                     blockEntityAttributes = verifyTree.ToJsonToken()
                                 };
                             }
