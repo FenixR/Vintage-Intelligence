@@ -758,9 +758,13 @@ public sealed class DebugBridgeTests : IDisposable
     [Theory]
     [InlineData("interact:list_guis")]
     [InlineData("interact:close_guis")]
+    [InlineData("interact:read_gui")]
+    [InlineData("interact:click_button")]
     [InlineData("interact:confirm_character")]
     [InlineData("interact:open_gui")]
     [InlineData("interact:trigger_hotkey")]
+    [InlineData("interact:set_active_slot")]
+    [InlineData("interact:look_at")]
     public void MultiplayerSession_RoutesClientGuiInteractKindsToClientPort(string actionHint)
     {
         var desc = new DebugSessionDescriptor(
@@ -776,15 +780,52 @@ public sealed class DebugBridgeTests : IDisposable
         Assert.Null(error);
     }
 
+    [Theory]
+    [InlineData("interact:break_block")]
+    [InlineData("interact:insert_slot")]
+    [InlineData("interact:interact_block")]
+    [InlineData("interact:teleport")]
+    [InlineData("interact:set_block_entity_attr")]
+    [InlineData("inspect:recipes")]
+    public void MultiplayerSession_RoutesServerTestPrimitivesToServerPort(string actionHint)
+    {
+        var desc = new DebugSessionDescriptor(
+            "dbg_mp", 10, 11, "multiplayer", "test123", null, null,
+            ServerPort: 50001, ClientPort: 50002, Token: "tok",
+            RunDir: _tempRoot, DataPath: _tempRoot, LogPath: _tempRoot,
+            ClientLogPath: _tempRoot, ClientWorldName: null,
+            DateTime.UtcNow, DateTime.UtcNow.AddMinutes(5), false);
+
+        var port = DebugBridgeSessionService.ResolveTargetPort(desc, actionHint, "auto", out var resolvedSide, out var error);
+        Assert.Equal(50001, port);
+        Assert.Equal("server", resolvedSide);
+        Assert.Null(error);
+    }
+
     [Fact]
     public void DebugBridgeModTemplate_ContainsClientGuiInteractHandlers()
     {
         var source = DebugBridgeModTemplate.BuildSourceCode();
         Assert.Contains("case \"list_guis\":", source);
         Assert.Contains("case \"close_guis\":", source);
+        Assert.Contains("case \"read_gui\":", source);
+        Assert.Contains("case \"click_button\":", source);
         Assert.Contains("case \"confirm_character\":", source);
         Assert.Contains("case \"open_gui\":", source);
         Assert.Contains("case \"trigger_hotkey\":", source);
+        Assert.Contains("case \"break_block\":", source);
+        Assert.Contains("case \"insert_slot\":", source);
+        Assert.Contains("case \"set_active_slot\":", source);
+        Assert.Contains("case \"interact_block\":", source);
+        Assert.Contains("case \"teleport\":", source);
+        Assert.Contains("case \"look_at\":", source);
+        Assert.Contains("case \"set_block_entity_attr\":", source);
+        Assert.Contains("persistedKeys", source);
+        Assert.Contains("droppedKeys", source);
+        Assert.Contains("CollectKeyPersistence", source);
+        Assert.Contains("\"recipes\" => InspectRecipes(body)", source);
+        Assert.Contains("tintColorHex", source);
+        Assert.Contains("GetBlockTintHexOnClient", source);
         Assert.Contains("GuiDialogCreateCharacter", source);
         Assert.Contains("OpenDetailPageFor", source);
         Assert.Contains("item-game:", source);
