@@ -34,7 +34,7 @@ public sealed class DebugBridgeTools
         string side = "auto",
         [Description("Slash command or chat message for action='exec'.")]
         string? command = null,
-        [Description("Target for action='inspect' (world, player, block, entities, weather, inventory, recipes) or kind for action='interact' (spawn_item, give_item, drop_active, held_interact, set_block, break_block, insert_slot, set_active_slot, interact_block, teleport, look_at, set_block_entity_attr, list_guis, close_guis, read_gui, click_button, confirm_character, open_gui, trigger_hotkey).")]
+        [Description("Target for action='inspect' (world, player, block, entities, weather, inventory, recipes, codes) or kind for action='interact' (spawn_item, give_item, drop_active, held_interact, set_block, break_block, insert_slot, set_active_slot, interact_block, teleport, look_at, set_block_entity_attr, list_guis, close_guis, read_gui, click_button, confirm_character, open_gui, trigger_hotkey).")]
         string? target = null,
         [Description("Optional JSON object string with action-specific parameters (e.g. coordinates, itemCode, stackSize, attributesJson, ticks, withDebugInfo).")]
         string? payloadJson = null,
