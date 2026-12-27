@@ -94,6 +94,10 @@ public sealed class ApiIndexTests : IDisposable
     {
     }
 
+    public sealed class UniqueHintSentinel7391
+    {
+    }
+
     [Fact]
     public void DecompilerService_ResolvesInheritedMember_AndSuggestsSimilarTypes()
     {
@@ -127,6 +131,17 @@ public sealed class ApiIndexTests : IDisposable
         var missingMemberEx = Assert.Throws<InvalidOperationException>(() =>
             decompiler.DecompileType(profile, typeof(DerivedSampleForDecompile).FullName!, memberName: "NoSuchMember"));
         Assert.Contains(nameof(BaseSampleForDecompile.InheritedHelper), missingMemberEx.Message);
+
+        // L147: compiler-generated '<Module>' must be excluded from CollectCoreTypeNames
+        var coreNames = DecompilerService.CollectCoreTypeNames(profile);
+        Assert.DoesNotContain(coreNames, n => n.StartsWith('<'));
+
+        // L28 (0 -> 1): single fuzzy hint must still emit "Did you mean:"
+        var singleMatch = VSModToolkit.Core.FuzzySuggester.Suggest("UniqueHintSentinel739", coreNames, 5);
+        Assert.Single(singleMatch);
+        var singleHintEx = Assert.Throws<FileNotFoundException>(() =>
+            decompiler.DecompileType(profile, "UniqueHintSentinel739"));
+        Assert.Contains("Did you mean:", singleHintEx.Message);
     }
 
     [Fact]
