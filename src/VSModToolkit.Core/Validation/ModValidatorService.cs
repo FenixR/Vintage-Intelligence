@@ -85,6 +85,7 @@ public sealed partial class ModValidatorService(
             var (modId, modType, modSide, requiredOnClient, requiredOnServer) = ValidateModInfo(modInfoContent, diagnostics);
             var builtDlls = BuildModProjectsIfRequested(fullPath, isDir, buildCode, profile, tempDirs, diagnostics);
             ValidateJsonAssets(jsonEntries, modId, modAssets, profile, builtDlls.Concat(dllFiles), diagnostics);
+            CheckLangAssets(modId, jsonEntries, diagnostics);
             InspectModDlls(builtDlls.Concat(dllFiles), modSide, requiredOnClient, requiredOnServer, diagnostics);
 
             return new ModValidationReport(
@@ -1048,6 +1049,99 @@ public sealed partial class ModValidatorService(
                parts[0].Equals("assets", StringComparison.OrdinalIgnoreCase) &&
                parts[2].Equals(category, StringComparison.OrdinalIgnoreCase);
     }
+
+    private static void CheckLangAssets(
+        string? modId,
+        List<(string RelPath, string Content)> jsonEntries,
+        List<ValidationDiagnostic> diagnostics)
+    {
+        if (string.IsNullOrWhiteSpace(modId)) return;
+
+        var contentEntries = jsonEntries
+            .Where(e => IsContentCategory(e.RelPath.Replace('\\', '/')))
+            .ToList();
+        if (contentEntries.Count == 0) return;
+
+        var enLangPath = $"assets/{modId}/lang/en.json";
+        var enEntry = jsonEntries.FirstOrDefault(e =>
+            e.RelPath.Replace('\\', '/').Equals(enLangPath, StringComparison.OrdinalIgnoreCase));
+        if (enEntry.Content is null)
+        {
+            diagnostics.Add(new ValidationDiagnostic(
+                "LANG-EN-MISSING",
+                ValidationSeverity.Warning,
+                enLangPath,
+                null,
+                $"Mod defines blocks/items/entities but has no English language file at '{enLangPath}'.",
+                $"Add '{enLangPath}' with names for all new items, blocks, creative tabs, and meal ingredients."));
+            return;
+        }
+
+        if (contentEntries.Any(e => HasCreativeTabKey(e.Content, modId)))
+        {
+            CheckTabNameKey(enLangPath, enEntry.Content, modId, diagnostics);
+        }
+    }
+
+    private static bool IsContentCategory(string normPath) =>
+        IsAssetCategory(normPath, "blocktypes") ||
+        IsAssetCategory(normPath, "itemtypes") ||
+        IsAssetCategory(normPath, "entities");
+
+    private static void CheckTabNameKey(
+        string enLangPath,
+        string enLangContent,
+        string modId,
+        List<ValidationDiagnostic> diagnostics)
+    {
+        try
+        {
+            if (RelaxedJsonParser.Parse(enLangContent) is not JObject langObj) return;
+            var tabKey = $"tabname-{modId}";
+            var gameTabKey = $"game:tabname-{modId}";
+            if (langObj.Properties().Any(p =>
+                    p.Name.Equals(tabKey, StringComparison.OrdinalIgnoreCase) ||
+                    p.Name.Equals(gameTabKey, StringComparison.OrdinalIgnoreCase)))
+            {
+                return;
+            }
+
+            diagnostics.Add(new ValidationDiagnostic(
+                "LANG-TABNAME-MISSING",
+                ValidationSeverity.Warning,
+                enLangPath,
+                null,
+                $"Mod uses creative inventory tab '{modId}' but '{enLangPath}' is missing key '{tabKey}'.",
+                $"Add \"{tabKey}\": \"<Display Name>\" to '{enLangPath}'."));
+        }
+        catch
+        {
+            // JSON syntax errors are reported by the main JSON validation pass
+        }
+    }
+
+    private static bool HasCreativeTabKey(string content, string modId)
+    {
+        try
+        {
+            if (RelaxedJsonParser.Parse(content) is not JObject obj) return false;
+            return HasCreativeInventoryTab(obj, modId) || HasCreativeInventoryStacksTab(obj, modId);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool HasCreativeInventoryTab(JObject obj, string modId) =>
+        obj.Properties().FirstOrDefault(p => p.Name.Equals("creativeinventory", StringComparison.OrdinalIgnoreCase))?.Value is JObject invObj
+        && invObj.Properties().Any(p => p.Name.Equals(modId, StringComparison.OrdinalIgnoreCase));
+
+    private static bool HasCreativeInventoryStacksTab(JObject obj, string modId) =>
+        obj.Properties().FirstOrDefault(p => p.Name.Equals("creativeinventorystacks", StringComparison.OrdinalIgnoreCase))?.Value is JArray invArr
+        && invArr.OfType<JObject>().Any(entry =>
+            entry.Properties().FirstOrDefault(p => p.Name.Equals("tabs", StringComparison.OrdinalIgnoreCase))?.Value is JArray tabs
+            && tabs.Any(t => string.Equals(t.ToString(), modId, StringComparison.OrdinalIgnoreCase)));
 
     private static bool IsValidSemVer(string value) => SemVerRegex().IsMatch(value.Trim());
 

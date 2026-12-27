@@ -216,6 +216,44 @@ public sealed class ModValidatorTests : IDisposable
     }
 
     [Fact]
+    public void Validate_LangAssets_WarnsWhenEnJsonOrTabNameMissing()
+    {
+        var missingLangDir = Path.Combine(_tempRoot, "nolang_mod");
+        Directory.CreateDirectory(Path.Combine(missingLangDir, "assets", "nolangmod", "itemtypes"));
+        File.WriteAllText(Path.Combine(missingLangDir, "modinfo.json"), """
+        { "type": "Content", "modid": "nolangmod", "name": "No Lang Mod", "version": "1.0.0" }
+        """);
+        File.WriteAllText(Path.Combine(missingLangDir, "assets", "nolangmod", "itemtypes", "herb.json"), """
+        { code: "herb", creativeinventory: { nolangmod: ["*"] } }
+        """);
+
+        var missingReport = _validator.ValidateMod(missingLangDir, buildCode: false);
+        Assert.Contains(missingReport.Diagnostics, d => d.RuleId == "LANG-EN-MISSING" && d.Severity == ValidationSeverity.Warning);
+
+        // Add en.json without tabname-nolangmod -> LANG-TABNAME-MISSING
+        Directory.CreateDirectory(Path.Combine(missingLangDir, "assets", "nolangmod", "lang"));
+        var enPath = Path.Combine(missingLangDir, "assets", "nolangmod", "lang", "en.json");
+        File.WriteAllText(enPath, """{ "item-herb": "Herb" }""");
+        var missingTabReport = _validator.ValidateMod(missingLangDir, buildCode: false);
+        Assert.DoesNotContain(missingTabReport.Diagnostics, d => d.RuleId == "LANG-EN-MISSING");
+        Assert.Contains(missingTabReport.Diagnostics, d => d.RuleId == "LANG-TABNAME-MISSING" && d.Message.Contains("tabname-nolangmod"));
+
+        // Add tabname-nolangmod -> clean
+        File.WriteAllText(enPath, """{ "item-herb": "Herb", "tabname-nolangmod": "No Lang Mod" }""");
+        var cleanReport = _validator.ValidateMod(missingLangDir, buildCode: false);
+        Assert.DoesNotContain(cleanReport.Diagnostics, d => d.RuleId == "LANG-EN-MISSING");
+        Assert.DoesNotContain(cleanReport.Diagnostics, d => d.RuleId == "LANG-TABNAME-MISSING");
+
+        // Also detect tab usage via creativeinventorystacks array when tabname is absent
+        File.WriteAllText(Path.Combine(missingLangDir, "assets", "nolangmod", "itemtypes", "herb.json"), """
+        { code: "herb", creativeinventorystacks: [ { tabs: ["nolangmod"], stacks: [] } ] }
+        """);
+        File.WriteAllText(enPath, """{ "item-herb": "Herb" }""");
+        var stacksReport = _validator.ValidateMod(missingLangDir, buildCode: false);
+        Assert.Contains(stacksReport.Diagnostics, d => d.RuleId == "LANG-TABNAME-MISSING");
+    }
+
+    [Fact]
     public void Validate_ZipArchive_DetectsBundledGameDllAndValidatesAssets()
     {
         var zipPath = Path.Combine(_tempRoot, "packaged.zip");

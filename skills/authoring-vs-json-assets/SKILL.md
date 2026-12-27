@@ -18,6 +18,9 @@ Inspect live vanilla or mod assets with `vs_search_assets` and `vs_read_asset` b
 | **1.23 Armor & Wearables** | `ItemWearable` is `[Obsolete]`. Omit `"class": "ItemWearable"`; attach `behaviors`: `Wearable` + `ArmorBitStats` (`protectionModifiers` -> `protectionTiersByType` using `BluntAttack`, `SlashingAttack`, `Tearing`, `PiercingAttack`). Read `survival:itemtypes/wearable/seraph/armor.json` via `vs_read_asset` for exact keys. |
 | **1.23 Entity `multiply`** | Prefix every entry in `requiresNearbyEntityCodes`, `spawnEntityCodes`, and `spawnEntityCode` with an explicit `<domain>:` (e.g. `"game:wolf-male"`). 1.23 defaults omitted domains to the entity's own mod domain, not `game:`. |
 | **1.23 `$type` Assets** | For `abilities/*.json` and `statetrees/*.json`, verify concrete `*Definition` `$type` names with `vs_search_api`. |
+| **Localization (`lang/en.json`)** | Always add English keys for new items/blocks, custom creative tabs (`tabname-<modid>`), and cooking/meal ingredients (`meal-ingredient-*`). |
+| **Creative Tab & Handbook** | Put mod items in a localized `creativeinventory` tab (`tabname-<modid>`). Add handbook guides for multi-step recipes and verify tooltip claims match real stats. |
+| **Vanilla Parity** | When copying/varianting vanilla items, check every touchpoint: interactions (right-click plant/fill), on-hand animations, colors/tints, and recipes (pot/pie/flour/bread/quern/barrel/juice). |
 
 ## VS-Extended `JsonPatch` (`assets/<modid>/patches/*.json`)
 
