@@ -822,6 +822,7 @@ public sealed class DebugBridgeTests : IDisposable
         Assert.Contains("case \"set_block_entity_attr\":", source);
         Assert.Contains("persistedKeys", source);
         Assert.Contains("droppedKeys", source);
+        Assert.Contains("CollectKeyPersistence", source);
         Assert.Contains("\"recipes\" => InspectRecipes(body)", source);
         Assert.Contains("tintColorHex", source);
         Assert.Contains("GetBlockTintHexOnClient", source);

@@ -1271,22 +1271,7 @@ public static class DebugBridgeModTemplate
                                 be.ToTreeAttributes(verifyTree);
                                 var persistedKeys = new List<string>();
                                 var droppedKeys = new List<string>();
-                                foreach (var prop in patchObj.Properties())
-                                {
-                                    if (prop.Value.Type == JTokenType.Null)
-                                    {
-                                        if (!verifyTree.HasAttribute(prop.Name)) persistedKeys.Add(prop.Name);
-                                        else droppedKeys.Add(prop.Name);
-                                    }
-                                    else if (verifyTree.HasAttribute(prop.Name))
-                                    {
-                                        persistedKeys.Add(prop.Name);
-                                    }
-                                    else
-                                    {
-                                        droppedKeys.Add(prop.Name);
-                                    }
-                                }
+                                CollectKeyPersistence("", patchObj, verifyTree, persistedKeys, droppedKeys);
                                 return new
                                 {
                                     pos = new { x = pos.X, y = pos.Y, z = pos.Z },
@@ -1346,6 +1331,28 @@ public static class DebugBridgeModTemplate
                         "down" => BlockFacing.DOWN,
                         _ => BlockFacing.UP
                     };
+
+                private static void CollectKeyPersistence(string prefix, JObject obj, ITreeAttribute tree, List<string> persisted, List<string> dropped)
+                {
+                    foreach (var prop in obj.Properties())
+                    {
+                        var fullKey = string.IsNullOrEmpty(prefix) ? prop.Name : $"{prefix}.{prop.Name}";
+                        if (prop.Value.Type == JTokenType.Null)
+                        {
+                            (tree.HasAttribute(prop.Name) ? dropped : persisted).Add(fullKey);
+                        }
+                        else if (prop.Value is JObject childObj)
+                        {
+                            var subTree = tree.GetTreeAttribute(prop.Name);
+                            if (subTree != null) CollectKeyPersistence(fullKey, childObj, subTree, persisted, dropped);
+                            else dropped.Add(fullKey);
+                        }
+                        else
+                        {
+                            (tree.HasAttribute(prop.Name) ? persisted : dropped).Add(fullKey);
+                        }
+                    }
+                }
 
                 private static void ApplyJsonToTree(TreeAttribute tree, JObject obj)
                 {
