@@ -18,6 +18,7 @@ public sealed class DebugBridgeSessionService
     private readonly IDebugBridgeHttpClient _httpClient;
     private readonly IDebugProcessLauncher _launcher;
     private readonly ToolkitPaths _paths;
+    private readonly ClientProfileQueue _clientQueue;
 
     public DebugBridgeSessionService(
         InstallRegistryService registry,
@@ -33,6 +34,7 @@ public sealed class DebugBridgeSessionService
         _httpClient = httpClient;
         _launcher = launcher;
         _paths = paths;
+        _clientQueue = new ClientProfileQueue(paths.SandboxClientLocksDirectory);
     }
 
     private sealed record StartContext(
@@ -215,8 +217,20 @@ public sealed class DebugBridgeSessionService
         int? clientPort = ctx.Mode is "client" or "multiplayer" ? SandboxSmokeRunnerService.AllocateEphemeralLoopbackPort() : null;
 
         var pids = new LaunchedPids();
+        ClientQueueLease? clientLease = null;
         try
         {
+            if (ctx.Mode is "client" or "multiplayer")
+            {
+                clientLease = await _clientQueue.AcquireAsync(
+                    "debug-session",
+                    ctx.Mode,
+                    ctx.SessionId,
+                    ctx.ModId,
+                    TimeSpan.FromSeconds(maxLifetimeSec + 60),
+                    cancellationToken: cancellationToken).ConfigureAwait(false);
+            }
+
             await LaunchSessionProcessesAsync(
                 ctx, modSearchDirs, token, maxLifetimeSec, timeoutSec, clientWorldName, serverPort, clientPort, pids, cancellationToken)
                 .ConfigureAwait(false);
@@ -230,13 +244,15 @@ public sealed class DebugBridgeSessionService
                 createdUtc, createdUtc.AddSeconds(maxLifetimeSec), request.KeepLogs);
 
             SaveDescriptor(descriptor);
+            clientLease?.TransferOwnership(pids.MainPid, pids.CompanionPid, descriptor.ExpiresAtUtc);
             var safeSummary = $"Started {ctx.Mode} debug session '{ctx.SessionId}' on {ctx.Profile.VersionId}" +
                               (ctx.ModId is not null ? $" (mod '{ctx.ModId}')" : "") +
-                              $". Expires {descriptor.ExpiresAtUtc:HH:mm:ss} UTC.";
+                              $". Expires {descriptor.ExpiresAtUtc:HH:mm:ss} UTC.{clientLease?.FormatWaitNote() ?? ""}";
             return new DebugSessionActionResult(true, "start", ctx.SessionId, safeSummary, SanitizeDescriptorForOutput(descriptor));
         }
         catch (Exception ex)
         {
+            clientLease?.Dispose();
             return HandleStartFailure(ctx, request.KeepLogs, clientWorldName, pids.MainPid, pids.CompanionPid, ex);
         }
     }
@@ -555,6 +571,7 @@ public sealed class DebugBridgeSessionService
 
         SandboxSmokeRunnerService.CleanupRunArtifacts(desc.Mode, desc.RunDir, desc.DataPath, desc.ClientWorldName ?? "", desc.KeepLogs);
         DeleteDescriptor(sessionId);
+        _clientQueue.ReleaseBySessionId(sessionId);
         _hygiene.PruneIfNeeded();
 
         return new DebugSessionActionResult(true, "stop", sessionId, $"Stopped debug session '{sessionId}' and cleaned up artifacts.", null, logReport, clientReport);
@@ -760,6 +777,12 @@ public sealed class DebugBridgeSessionService
             return Path.Combine(cacheRoot, "mods");
         }
 
+        using var buildLock = CrossProcessFileLock.Acquire(cacheRoot + ".lock");
+        if (File.Exists(dllPath) && File.Exists(modInfoPath))
+        {
+            return Path.Combine(cacheRoot, "mods");
+        }
+
         var srcDir = Path.Combine(cacheRoot, "src");
         Directory.CreateDirectory(srcDir);
         Directory.CreateDirectory(modOutDir);
@@ -835,6 +858,7 @@ public sealed class DebugBridgeSessionService
         if (!mainAlive && !companionAlive)
         {
             DeleteDescriptor(sessionId);
+            _clientQueue.ReleaseBySessionId(sessionId);
             SandboxSmokeRunnerService.CleanupRunArtifacts(desc.Mode, desc.RunDir, desc.DataPath, desc.ClientWorldName ?? "", desc.KeepLogs);
             return (null, $"Debug session '{sessionId}' is no longer running (stale descriptor cleaned up).");
         }

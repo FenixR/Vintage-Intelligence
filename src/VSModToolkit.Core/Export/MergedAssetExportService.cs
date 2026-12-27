@@ -388,21 +388,49 @@ public sealed class MergedAssetExportService(
         Directory.CreateDirectory(logPath);
         Directory.CreateDirectory(stagedModsDir);
 
+        ClientQueueLease? clientLease = null;
         try
         {
+            var timeoutSec = Math.Clamp(request.TimeoutSeconds, 30, 600);
+            if (mode == "client")
+            {
+                clientLease = new ClientProfileQueue(_registry.Paths.SandboxClientLocksDirectory).Acquire(
+                    "export", mode, runId, null, TimeSpan.FromSeconds(timeoutSec + 120));
+            }
+
             var modSearchDirs = PrepareRuntimeModSearchDirs(request, profile, dumperModsRoot, stagedModsDir);
             var args = BuildProcessArguments(mode, dataPath, logPath, $"vsmodexport_{runId}", modSearchDirs);
             var statusFile = Path.Combine(outputDir, DumperStatusFileName);
-            var timeoutSec = Math.Clamp(request.TimeoutSeconds, 30, 600);
             var psi = BuildRuntimeProcessStartInfo(exePath, profile.GamePath, mode, outputDir, request.IncludeUntouchedVanilla, args);
 
             var (dumpDetected, outputTail) = RunRuntimeProcessUntilDump(psi, exePath, mode, statusFile, timeoutSec);
             sw.Stop();
 
-            return FinalizeRuntimeReport(request, profile, mode, worldKey, outputDir, statusFile, dumpDetected, outputTail, timeoutSec, sw);
+            var report = FinalizeRuntimeReport(request, profile, mode, worldKey, outputDir, statusFile, dumpDetected, outputTail, timeoutSec, sw);
+            var waitNote = clientLease?.FormatWaitNote() ?? "";
+            return string.IsNullOrEmpty(waitNote) ? report : report with { SummaryMessage = report.SummaryMessage + waitNote };
+        }
+        catch (TimeoutException ex)
+        {
+            sw.Stop();
+            return new MergedAssetExportReport(
+                IsSuccess: false,
+                Mode: mode,
+                TargetVersion: profile.VersionId,
+                WorldKey: worldKey,
+                OutputDirectory: outputDir,
+                JsonAssetsWritten: 0,
+                BlocksCount: 0,
+                ItemsCount: 0,
+                EntitiesCount: 0,
+                RecipesCount: 0,
+                IncludesRuntimeCSharpMutations: true,
+                DurationSeconds: Math.Round(sw.Elapsed.TotalSeconds, 2),
+                SummaryMessage: ex.Message);
         }
         finally
         {
+            clientLease?.Dispose();
             CleanupRuntimeRun(mode, runDir, dataPath, runId, dumperModsRoot);
         }
     }
@@ -681,6 +709,12 @@ public sealed class MergedAssetExportService(
         var modOutDir = Path.Combine(modsRootDir, RuntimeDumperModTemplate.ModId);
         var dllPath = Path.Combine(modOutDir, $"{RuntimeDumperModTemplate.AssemblyName}.dll");
 
+        if (File.Exists(dllPath) && File.Exists(Path.Combine(modOutDir, "modinfo.json")))
+        {
+            return modsRootDir;
+        }
+
+        using var buildLock = CrossProcessFileLock.Acquire(cacheDir + ".lock");
         if (File.Exists(dllPath) && File.Exists(Path.Combine(modOutDir, "modinfo.json")))
         {
             return modsRootDir;

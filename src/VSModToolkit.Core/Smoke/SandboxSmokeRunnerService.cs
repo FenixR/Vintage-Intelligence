@@ -183,8 +183,16 @@ public sealed class SandboxSmokeRunnerService(
         Directory.CreateDirectory(dataPath);
         Directory.CreateDirectory(logPath);
 
+        ClientQueueLease? clientLease = null;
         try
         {
+            if (validated.Mode is "client" or "multiplayer")
+            {
+                var leaseDuration = TimeSpan.FromSeconds(Math.Clamp(request.TimeoutSeconds, 15, 600) + 120);
+                clientLease = new ClientProfileQueue(_registry.Paths.SandboxClientLocksDirectory).Acquire(
+                    "smoke-test", validated.Mode, runId, validated.ModId, leaseDuration);
+            }
+
             var stagedModsDir = Path.Combine(runDir, "staged-mods");
             var buildError = StageTargetMod(validated.FullModPath, validated.IsZip, validated.ModId,
                 validated.Profile.GamePath, request.BuildCode, stagedModsDir, Path.Combine(runDir, "build-out"));
@@ -192,18 +200,28 @@ public sealed class SandboxSmokeRunnerService(
             {
                 sw.Stop();
                 return BuildEarlyFailure(SmokeOutcome.BuildFailed, validated.Mode, validated.Profile.VersionId,
-                    validated.ModId, validated.ModSide, dataPath, logPath, Math.Round(sw.Elapsed.TotalSeconds, 2), buildError);
+                    validated.ModId, validated.ModSide, dataPath, logPath, Math.Round(sw.Elapsed.TotalSeconds, 2),
+                    buildError + (clientLease?.FormatWaitNote() ?? ""));
             }
 
             var modSearchDirs = BuildModSearchPaths(validated.Profile, request.IncludeInstalledModpack,
                 request.ExtraModPaths, Path.Combine(runDir, "staged-extra-mods"), stagedModsDir);
 
-            return validated.Mode == "multiplayer"
+            var report = validated.Mode == "multiplayer"
                 ? RunMultiplayerSmoke(request, validated.Profile, validated.ModId, validated.ModSide, runDir, modSearchDirs, validated.Commands, validated.CommandWaitSec, sw)
                 : RunSingleModeSmoke(request, validated, dataPath, logPath, clientWorldName, modSearchDirs, sw);
+            var waitNote = clientLease?.FormatWaitNote() ?? "";
+            return string.IsNullOrEmpty(waitNote) ? report : report with { SummaryMessage = report.SummaryMessage + waitNote };
+        }
+        catch (TimeoutException ex)
+        {
+            sw.Stop();
+            return BuildEarlyFailure(SmokeOutcome.CrashedOrFailed, validated.Mode, validated.Profile.VersionId,
+                validated.ModId, validated.ModSide, dataPath, logPath, Math.Round(sw.Elapsed.TotalSeconds, 2), ex.Message);
         }
         finally
         {
+            clientLease?.Dispose();
             CleanupRunArtifacts(validated.Mode, runDir, dataPath, clientWorldName, request.KeepLogs);
             new StorageHygieneService(_registry.Paths).PruneIfNeeded(protectedPaths: request.KeepLogs ? [runDir] : null);
         }
