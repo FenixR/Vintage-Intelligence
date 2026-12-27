@@ -1481,7 +1481,8 @@ public static class DebugBridgeModTemplate
                                 {
                                     if (texts.Count >= 50 || kv.Value == null) continue;
                                     var en = kv.Value.GetType().Name;
-                                    if (en.IndexOf("Text", StringComparison.OrdinalIgnoreCase) >= 0)
+                                    if (en.IndexOf("Text", StringComparison.OrdinalIgnoreCase) >= 0
+                                        && en.IndexOf("Button", StringComparison.OrdinalIgnoreCase) < 0)
                                     {
                                         var txt = ExtractElementText(kv.Value);
                                         if (!string.IsNullOrWhiteSpace(txt))
