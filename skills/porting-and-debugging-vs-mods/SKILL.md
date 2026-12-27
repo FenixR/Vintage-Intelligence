@@ -33,4 +33,4 @@ Never raw-grep large modpack logs, edit live `VintagestoryData/Mods` (`BR-07`), 
 
 - **`EntityItem.Itemstack` Sync:** Server assignment calls `TreeAttribute.SetItemstack()`, which does **not** mark `SyncedTreeAttribute` dirty. Call `entityItem.WatchedAttributes.MarkPathDirty("itemstack")`.
 - **`WeatherSystemBase.GetPrecipitation()`:** Range is **`0.0`–`0.5`** (`Math.Max(0f, GetRainCloudness(...) - 0.5f)`), not `0.0`–`1.0`.
-- **Manual Handoff (`ManualRevision.MD`):** Before asking the user to playtest, update `_notes/ManualRevision.MD` with a checklist covering all features and previously raised issues. On Windows, `run_command` kills child GUIs on exit; stage to `temp/` and give the user a PowerShell command with existing `--dataPath` + `--addModPath` (warn on duplicate mod IDs).
+- **Manual Playtest Handoff:** Before asking the user to playtest, prepare a concise checklist covering all features and previously raised issues. On Windows, non-interactive CLI shell sessions can kill child GUIs on exit; stage to `temp/` and give the user a PowerShell command with existing `--dataPath` + `--addModPath` (warn on duplicate mod IDs).
