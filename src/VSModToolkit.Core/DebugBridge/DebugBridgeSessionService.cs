@@ -672,7 +672,7 @@ public sealed class DebugBridgeSessionService
         {
             if (!_launcher.IsProcessAlive(pid))
             {
-                throw new InvalidOperationException($"Vintage Story process (PID {pid}) exited before debug bridge became ready.");
+                throw new InvalidOperationException(FormatEarlyExitMessage(pid, logDir));
             }
 
             if (checkClientAuth)
@@ -699,6 +699,30 @@ public sealed class DebugBridgeSessionService
         WindowsClientSilencer.SuppressWindowAndAudio(pid, previousForeground);
         if (LogDirContainsClientAuthRequired(logDir))
             throw new InvalidOperationException("Client sandbox session expired or requires sign-in.");
+    }
+
+    private string FormatEarlyExitMessage(int pid, string logDir)
+    {
+        var baseMsg = $"Vintage Story process (PID {pid}) exited before debug bridge became ready.";
+        var detail = ExtractFirstLogError(logDir);
+        return detail is null ? baseMsg : $"{baseMsg} First error: {detail}";
+    }
+
+    private string? ExtractFirstLogError(string logDir)
+    {
+        try
+        {
+            var report = _logAnalyzer.AnalyzeLogsIfPresent(logDir, null);
+            var first = report?.Findings.FirstOrDefault(f => f.Severity == Logging.LogFindingSeverity.Fatal)
+                        ?? report?.Findings.FirstOrDefault(f => f.Severity == Logging.LogFindingSeverity.Error);
+            if (first is null) return null;
+            var msg = first.Message.Length > 240 ? first.Message[..237] + "..." : first.Message;
+            return $"[{first.LogFile}:{first.Line}] {msg}";
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private static bool LogDirContainsClientAuthRequired(string logDir)

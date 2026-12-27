@@ -96,7 +96,7 @@ public sealed class AssetTools(InstallRegistryService registry, AssetIndexServic
         "Supports relaxed Newtonsoft.Json normalization for vanilla files with unquoted keys/comments and line-range slicing. " +
         "Call vs_search_assets first if unsure of the exact domain:path. Use parameter 'assetPath' (not 'path').")]
     public string ReadAsset(
-        [Description("Asset location in 'domain:path' format (e.g. 'survival:patches/fallingblocks.json'). Defaults to 'game:' if domain omitted.")] string assetPath,
+        [Description("Asset location in 'domain:path' format (e.g. 'survival:patches/fallingblocks.json'). Defaults to 'game:' if domain omitted.")] string? assetPath = null,
         [Description("Optional registered Vintage Story version or alias.")] string? version = null,
         [Description("Optional source filter ('vanilla' or specific modid) when multiple mods override the same asset.")] string? sourceModId = null,
         [Description("Optional 1-based start line (default 1).")] int? startLine = null,
@@ -105,6 +105,9 @@ public sealed class AssetTools(InstallRegistryService registry, AssetIndexServic
     {
         try
         {
+            if (string.IsNullOrWhiteSpace(assetPath))
+                throw new ArgumentException("assetPath is required (use parameter 'assetPath', not 'path', e.g. 'survival:patches/fallingblocks.json').", nameof(assetPath));
+
             var profile = registry.ResolveInstall(version);
             var res = assets.ReadAsset(profile, assetPath, sourceModId, startLine, endLine, normalizeJson);
             return $"# {res.FullAssetPath} ({res.VersionId} | source: {res.SourceModId} | {res.OriginType} | lines {res.StartLine}-{res.EndLine} of {res.TotalLines})\n" +

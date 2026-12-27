@@ -105,7 +105,7 @@ public sealed class DebugBridgeTools(DebugBridgeSessionService service)
             ["status"] = () => Wrap(service.GetStatusAsync(sid, side, cancellationToken)),
             ["exec"] = () => DispatchExecAsync(sid, command, side, payload, cancellationToken),
             ["inspect"] = () => Wrap(service.InspectAsync(sid, target ?? "world", payload, side, cancellationToken)),
-            ["probe_tooltip"] = () => Wrap(service.ProbeTooltipAsync(sid, payload, side, cancellationToken)),
+            ["probe_tooltip"] = () => DispatchProbeTooltipAsync(sid, payload, side, cancellationToken),
             ["interact"] = () => DispatchInteractAsync(sid, target, payload, side, cancellationToken),
             ["wait_ticks"] = () => Wrap(service.WaitTicksAsync(sid, payload?.Value<int?>("ticks") ?? 10, side, cancellationToken)),
             ["screenshot"] = () => Wrap(service.CaptureScreenshotAsync(sid, payload?.Value<string>("outputPath"), payload, cancellationToken)),
@@ -137,6 +137,15 @@ public sealed class DebugBridgeTools(DebugBridgeSessionService service)
             : extraModPathsCsv.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         return new DebugSessionStartRequest(
             modPath, version, mode, includeInstalledModpack, extraMods, buildCode, keepLogs, timeoutSeconds, maxLifetimeSeconds);
+    }
+
+    private Task<DebugSessionActionResult?> DispatchProbeTooltipAsync(string sid, JObject? payload, string side, CancellationToken cancellationToken)
+    {
+        if (payload is null)
+            return Task.FromResult<DebugSessionActionResult?>(
+                new DebugSessionActionResult(false, "probe_tooltip", sid, "probe_tooltip requires payloadJson, e.g. {\"itemCode\":\"game:seeds-flax\"} or {\"useActiveSlot\":true}."));
+
+        return Wrap(service.ProbeTooltipAsync(sid, payload, side, cancellationToken));
     }
 
     private Task<DebugSessionActionResult?> DispatchExecAsync(string sid, string? command, string side, JObject? payload, CancellationToken cancellationToken)

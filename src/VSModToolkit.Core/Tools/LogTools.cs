@@ -19,17 +19,36 @@ public sealed class LogTools(LogAnalyzerService analyzer)
         [Description("Optional modid under test to separate target-mod issues from background modpack issues.")] string? targetModId = null,
         [Description("Include [Warning] entries alongside errors and crashes (default true).")] bool includeWarnings = true,
         [Description("When true and targetModId is set, display only findings attributed to targetModId (default false).")] bool onlyTargetMod = false,
-        [Description("Maximum number of finding rows to display (1-500, default 100).")] int maxFindings = 100)
+        [Description("Maximum number of finding rows to display (1-500, default 100).")] int maxFindings = 100,
+        [Description("Optional case-insensitive regex or substring to grep raw log lines (capped at maxFindings).")] string? pattern = null)
     {
         try
         {
+            var cap = Math.Clamp(maxFindings, 1, 500);
             var report = analyzer.AnalyzeLogs(logPath, targetModId, includeWarnings);
-            return FormatReport(report, onlyTargetMod, Math.Clamp(maxFindings, 1, 500));
+            var output = FormatReport(report, onlyTargetMod, cap);
+            if (string.IsNullOrWhiteSpace(pattern))
+                return output;
+
+            var matches = analyzer.FindMatchingLines(logPath, pattern, cap);
+            return $"{output}\n\n{FormatPatternMatches(pattern, matches, cap)}";
         }
         catch (Exception ex)
         {
             return $"ERROR: {ex.Message}";
         }
+    }
+
+    internal static string FormatPatternMatches(string pattern, IReadOnlyList<LogPatternMatch> matches, int maxFindings)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine($"## Pattern Matches (`{pattern}`) — {matches.Count}{(matches.Count >= maxFindings ? " (capped)" : "")}");
+        if (matches.Count == 0)
+            return sb.Append("No lines matched.").ToString();
+
+        foreach (var m in matches)
+            sb.AppendLine($"- `{m.LogFile}:{m.Line}` {m.Text}");
+        return sb.ToString().TrimEnd();
     }
 
     internal static string FormatReport(LogAnalysisReport report, bool onlyTargetMod, int maxFindings)

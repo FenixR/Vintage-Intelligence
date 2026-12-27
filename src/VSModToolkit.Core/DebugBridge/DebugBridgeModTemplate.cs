@@ -572,7 +572,16 @@ public static class DebugBridgeModTemplate
                     {
                         if (_sapi != null)
                         {
-                            _sapi.InjectConsole(command);
+                            try
+                            {
+                                _sapi.InjectConsole(command);
+                            }
+                            catch (NullReferenceException)
+                            {
+                                throw new InvalidOperationException(
+                                    $"Server console command '{command}' failed (NullReferenceException) because console commands have no calling player. " +
+                                    "For player commands like /gamemode, include the player name or run via a connected client (side='client').");
+                            }
                         }
                         else
                         {
@@ -1024,9 +1033,14 @@ public static class DebugBridgeModTemplate
                         }
                         else
                         {
+                            var itemCode = body.Value<string>("itemCode") ?? body.Value<string>("code");
+                            var blockCode = body.Value<string>("blockCode");
+                            if (string.IsNullOrWhiteSpace(itemCode) && string.IsNullOrWhiteSpace(blockCode))
+                                throw new ArgumentException("Missing 'itemCode' or 'blockCode' in payloadJson (e.g. {\"itemCode\":\"game:seeds-flax\"}).");
+
                             var stack = CreateItemStack(
-                                body.Value<string>("itemCode"),
-                                body.Value<string>("blockCode"),
+                                itemCode,
+                                blockCode,
                                 body.Value<int?>("stackSize") ?? 1,
                                 body.Value<string>("attributesJson"));
                             slot = new DummySlot(stack);
@@ -1054,7 +1068,7 @@ public static class DebugBridgeModTemplate
                             var resObj = await InvokeOnMainThreadAsync(() =>
                                 OpenGuiOnClient(
                                     RequireClientApi("open_gui"),
-                                    body.Value<string>("gui") ?? body.Value<string>("dialogName"),
+                                    body.Value<string>("gui") ?? body.Value<string>("dialogName") ?? body.Value<string>("dialog"),
                                     body.Value<string>("pageCode"),
                                     body.Value<bool?>("toggle") ?? false)).ConfigureAwait(false);
                             var json = JObject.FromObject(resObj);
@@ -1288,7 +1302,7 @@ public static class DebugBridgeModTemplate
                                          ?? throw new InvalidOperationException($"No block entity at ({pos.X},{pos.Y},{pos.Z}).");
                                 var attrRaw = body.Value<string>("attributesJson") ?? body["attributes"]?.ToString();
                                 if (string.IsNullOrWhiteSpace(attrRaw))
-                                    throw new ArgumentException("Missing 'attributesJson' for set_block_entity_attr.");
+                                    throw new ArgumentException("Missing 'attributesJson' for set_block_entity_attr (e.g. {\"x\":0,\"y\":0,\"z\":0,\"attributes\":{\"key\":1}}).");
                                 bool merge = body.Value<bool?>("merge") ?? true;
                                 var tree = new TreeAttribute();
                                 if (merge) be.ToTreeAttributes(tree);
@@ -1329,7 +1343,7 @@ public static class DebugBridgeModTemplate
                             case "open_gui":
                                 return OpenGuiOnClient(
                                     RequireClientApi("open_gui"),
-                                    body.Value<string>("gui") ?? body.Value<string>("dialogName"),
+                                    body.Value<string>("gui") ?? body.Value<string>("dialogName") ?? body.Value<string>("dialog"),
                                     body.Value<string>("pageCode"),
                                     body.Value<bool?>("toggle") ?? false);
                             case "read_gui":
@@ -1774,7 +1788,7 @@ public static class DebugBridgeModTemplate
                 {
                     if (string.IsNullOrWhiteSpace(guiName))
                     {
-                        throw new ArgumentException("Missing 'gui' (e.g. inventory, character, handbook, or dialog/hotkey name) for open_gui.");
+                        throw new ArgumentException("Missing 'gui' (e.g. {\"gui\":\"handbook\"}, inventory, character, or dialog/hotkey name) for open_gui.");
                     }
 
                     var capi = (ICoreClientAPI)capiObj;

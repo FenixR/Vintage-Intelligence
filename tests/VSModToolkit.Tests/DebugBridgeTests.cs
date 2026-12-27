@@ -858,5 +858,84 @@ public sealed class DebugBridgeTests : IDisposable
         Assert.Contains("MuteClientAudio", source);
         Assert.Contains("RestoreClientAudio", source);
         Assert.Contains("RequireClientApi", source);
+        // Task 2: payloadJson validation and safe aliases
+        Assert.Contains("Missing 'itemCode' or 'blockCode' in payloadJson", source);
+        Assert.Contains("body.Value<string>(\"code\")", source);
+        Assert.Contains("body.Value<string>(\"dialog\")", source);
+        Assert.Contains("{\\\"x\\\":0,\\\"y\\\":0,\\\"z\\\":0,\\\"attributes\\\":{\\\"key\\\":1}}", source);
+        // Task 4: server InjectConsole NullReferenceException guard
+        Assert.Contains("catch (NullReferenceException)", source);
+        Assert.Contains("console commands have no calling player", source);
+        // Task 5: verify both read_gui and click_button enumerate multi-composer dialogs
+        Assert.Equal(2, source.Split("foreach (var comp in EnumerateComposers(gui))").Length - 1);
+    }
+
+    [Fact]
+    public async Task DebugBridgeTools_ProbeTooltipWithoutPayload_FailsFastWithExample()
+    {
+        var service = new DebugBridgeSessionService(_registry, _logAnalyzer, _hygiene, new FakeBridgeHttpClient(), new FakeProcessLauncher(), _paths);
+        var tools = new DebugBridgeTools(service);
+        var res = await tools.DebugSession("probe_tooltip", sessionId: "dbg_missing");
+        Assert.Contains("ERROR:", res);
+        Assert.Contains("probe_tooltip requires payloadJson", res);
+        Assert.Contains("game:seeds-flax", res);
+    }
+
+    [Fact]
+    public async Task StartSession_EarlyExit_AppendsFirstLogErrorInline()
+    {
+        var profile = _registry.ResolveInstall("test123");
+        var tfm = string.IsNullOrWhiteSpace(profile.Tfm) ? "net8.0" : profile.Tfm.Trim();
+        var cacheKey = $"{ToolkitPaths.SanitizeVersionId(profile.VersionId)}_{ToolkitPaths.SanitizeVersionId(tfm)}_{DebugBridgeModTemplate.ComputeTemplateHash()}";
+        var modOutDir = Path.Combine(_paths.SandboxDebugBridgeCacheDirectory, cacheKey, "mods", DebugBridgeModTemplate.ModId);
+        Directory.CreateDirectory(modOutDir);
+        File.WriteAllText(Path.Combine(modOutDir, $"{DebugBridgeModTemplate.ModId}.dll"), "dll");
+        File.WriteAllText(Path.Combine(modOutDir, "modinfo.json"), "{}");
+
+        var launcher = new FakeProcessLauncher();
+        var http = new FakeBridgeHttpClient
+        {
+            Handler = (_, _, _, _) =>
+            {
+                foreach (var runDir in Directory.EnumerateDirectories(_paths.SandboxRunsDirectory))
+                {
+                    var logDir = Path.Combine(runDir, "logs");
+                    Directory.CreateDirectory(logDir);
+                    File.WriteAllText(Path.Combine(logDir, "server-crash.log"),
+                        "Game Version: 1.23.0-pre.3\nSystem.InvalidOperationException: Boom on startup\n");
+                }
+                launcher.AlivePids.Clear();
+                return new DebugBridgeResponse(false, "server", null, "exiting", null, null);
+            }
+        };
+        var service = new DebugBridgeSessionService(_registry, _logAnalyzer, _hygiene, http, launcher, _paths);
+        var res = await service.StartSessionAsync(new DebugSessionStartRequest(Mode: "server", Version: "test123", TimeoutSeconds: 15));
+        Assert.False(res.IsSuccess);
+        Assert.Contains("exited before debug bridge became ready. First error:", res.Summary);
+        Assert.Contains("Boom on startup", res.Summary);
+
+        // Non-fatal Error fallback with exact 240-char message (not truncated) and >240 truncation
+        var errLauncher = new FakeProcessLauncher();
+        var exact240 = new string('e', 240);
+        var errHttp = new FakeBridgeHttpClient
+        {
+            Handler = (_, _, _, _) =>
+            {
+                foreach (var runDir in Directory.EnumerateDirectories(_paths.SandboxRunsDirectory))
+                {
+                    var logDir = Path.Combine(runDir, "logs");
+                    Directory.CreateDirectory(logDir);
+                    File.WriteAllText(Path.Combine(logDir, "server-main.log"),
+                        $"15.12.2026 00:20:00 [Error] {exact240}\n");
+                }
+                errLauncher.AlivePids.Clear();
+                return new DebugBridgeResponse(false, "server", null, "exiting", null, null);
+            }
+        };
+        var errService = new DebugBridgeSessionService(_registry, _logAnalyzer, _hygiene, errHttp, errLauncher, _paths);
+        var errRes = await errService.StartSessionAsync(new DebugSessionStartRequest(Mode: "server", Version: "test123", TimeoutSeconds: 15));
+        Assert.False(errRes.IsSuccess);
+        Assert.Contains("First error: [server-main.log:1]", errRes.Summary);
+        Assert.DoesNotContain("...", errRes.Summary);
     }
 }

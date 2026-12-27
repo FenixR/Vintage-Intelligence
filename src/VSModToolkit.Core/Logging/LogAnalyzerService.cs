@@ -95,6 +95,64 @@ public sealed partial class LogAnalyzerService
         return BuildReport(fullPath, filesParsed, normalizedTarget, state, sorted, crashCount);
     }
 
+    public IReadOnlyList<LogPatternMatch> FindMatchingLines(string logPath, string pattern, int maxLines = 100)
+    {
+        if (string.IsNullOrWhiteSpace(logPath) || string.IsNullOrWhiteSpace(pattern) || maxLines <= 0)
+            return [];
+
+        var files = ResolveLogFiles(Path.GetFullPath(logPath.Trim()));
+        var regex = TryCompilePattern(pattern);
+        var matches = new List<LogPatternMatch>();
+        foreach (var file in files)
+        {
+            if (matches.Count >= maxLines) break;
+            ScanFileForPattern(file, pattern, regex, maxLines, matches);
+        }
+        return matches;
+    }
+
+    private static Regex? TryCompilePattern(string pattern)
+    {
+        try
+        {
+            return new Regex(pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(200));
+        }
+        catch (ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    private static void ScanFileForPattern(string file, string pattern, Regex? regex, int maxLines, List<LogPatternMatch> matches)
+    {
+        var fileName = Path.GetFileName(file);
+        var lineNo = 0;
+        using var fs = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        using var sr = new StreamReader(fs, Encoding.UTF8);
+        string? line;
+        while (matches.Count < maxLines && (line = sr.ReadLine()) is not null)
+        {
+            lineNo++;
+            if (MatchesPattern(line, pattern, regex))
+                matches.Add(new LogPatternMatch(fileName, lineNo, line));
+        }
+    }
+
+    private static bool MatchesPattern(string line, string pattern, Regex? regex)
+    {
+        if (regex is null)
+            return line.Contains(pattern, StringComparison.OrdinalIgnoreCase);
+
+        try
+        {
+            return regex.IsMatch(line);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return false;
+        }
+    }
+
     private static (List<LogFinding> Findings, int CrashCount) BuildFindings(
         List<(string FileName, int Line, string Content)> crashBlocks,
         List<List<RawLogEntry>> rawEntriesByFile,

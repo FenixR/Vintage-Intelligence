@@ -294,4 +294,44 @@ public sealed class LogAnalyzerTests : IDisposable
         Assert.True(withWarn.TotalWarningCount >= 2);
         Assert.Contains(withWarn.Findings, f => f.Severity == LogFindingSeverity.Warning && f.Message.Contains("Benign warning"));
     }
+
+    [Fact]
+    public void FindMatchingLines_AndLogToolsPattern_SupportsRegexSubstringAndCap()
+    {
+        var logFile = Path.Combine(_tempDir, "server-main.log");
+        File.WriteAllText(logFile, """
+            15.12.2026 00:20:00 [Notification] [wildwildcrops] Boot step 1
+            15.12.2026 00:20:01 [Notification] unrelated line
+            15.12.2026 00:20:02 [Notification] [wildwildcrops] SELFTEST ok
+            15.12.2026 00:20:03 [Notification] [wildwildcrops] SELFTEST line 2
+            """);
+
+        // Invalid regex falls back to case-insensitive substring matching
+        var literal = _analyzer.FindMatchingLines(logFile, "wildwildcrops]", maxLines: 2);
+        Assert.Equal(2, literal.Count);
+        Assert.Equal(1, literal[0].Line);
+        Assert.Contains("Boot step 1", literal[0].Text);
+
+        Assert.Empty(_analyzer.FindMatchingLines("", "SELFTEST"));
+        Assert.Empty(_analyzer.FindMatchingLines(logFile, ""));
+        Assert.Empty(_analyzer.FindMatchingLines(logFile, "SELFTEST", maxLines: 0));
+
+        // Multi-file cap stops scanning once maxLines reached
+        var secondLog = Path.Combine(_tempDir, "server-debug.log");
+        File.WriteAllText(secondLog, "15.12.2026 00:20:04 [Notification] SELFTEST extra\n");
+        var cappedMulti = _analyzer.FindMatchingLines(_tempDir, "SELFTEST", maxLines: 2);
+        Assert.Equal(2, cappedMulti.Count);
+
+        var regex = _analyzer.FindMatchingLines(logFile, @"SELFTEST\s+\w+", maxLines: 10);
+        Assert.Equal(2, regex.Count);
+
+        var tools = new VSModToolkit.Core.Tools.LogTools(_analyzer);
+        var formatted = tools.AnalyzeLogs(logFile, pattern: "SELFTEST", maxFindings: 1);
+        Assert.Contains("## Pattern Matches (`SELFTEST`) — 1 (capped)", formatted);
+        Assert.Contains("SELFTEST ok", formatted);
+
+        // maxFindings: 0 clamps to 1
+        var clamped = tools.AnalyzeLogs(logFile, pattern: "SELFTEST", maxFindings: 0);
+        Assert.Contains("— 1 (capped)", clamped);
+    }
 }

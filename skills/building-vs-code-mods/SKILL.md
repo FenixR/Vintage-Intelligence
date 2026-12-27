@@ -10,7 +10,7 @@ Scaffold new C# mods via `vs_scaffold_mod` (`template: "code"`). Always inspect 
 ## `.csproj` Rules
 
 - Target `<TargetFramework>net10.0</TargetFramework>`; set `<Private>false</Private>` on every game/Lib `<Reference>` (`VintagestoryAPI`, `VSSurvivalMod`, `VSEssentials`, `0Harmony`, `protobuf-net`, `cairo-sharp`).
-- Add explicit `using System;` and package Release builds as `<ModName>.zip` (`<ZipDirectory>`) for distribution/`vs_run_smoke_test(buildCode: false)` — Roslyn source loader lacks `0Harmony.dll` and `<ImplicitUsings>`.
+- Add explicit `using System;` and zip Release builds (`<ZipDirectory>`) for `vs_run_smoke_test(buildCode: false)` — Roslyn source loader lacks `0Harmony.dll` and `<ImplicitUsings>`.
 
 ## `ModSystem` Lifecycle Contract
 
@@ -52,14 +52,15 @@ For server-side logic without singleplayer `SIDE-DISABLED` warnings, set `"side"
 
 ## Cross-Version (`1.22.7` ↔ `1.23.0`) & Engine Gotchas
 
-- **Map zoom:** Use `mapElem.ZoomLevel` (`ScaledZoomLevel` is `1.23`-only; `CS1061` on `1.22.7`).
-- **Map texture RGBA:** `LoadOrUpdateTextureFromRgba` expects `ColorUtil.ColorFromRgba(r,g,b,a)` (not `ToRgba(a,r,g,b)`, swaps R↔B).
-- **Worldgen order:** `GenBlockLayers` (`Terrain`) runs before `GenDeposits` (`TerrainFeatures`), which replaces soil under grass (e.g. compost). Sync on `EnumWorldGenPass.Vegetation`, `ExecuteOrder = 0.3` (before `GenVegetationAndPatches` at `0.5`).
+- **Map zoom:** Use `mapElem.ZoomLevel` (`ScaledZoomLevel` is `1.23`-only).
+- **Map RGBA:** `LoadOrUpdateTextureFromRgba` expects `ColorUtil.ColorFromRgba(r,g,b,a)` (not `ToRgba(a,r,g,b)`).
+- **Worldgen:** `GenDeposits` (`TerrainFeatures`) overwrites `GenBlockLayers` (`Terrain`) soil. Sync at `EnumWorldGenPass.Vegetation`, `ExecuteOrder = 0.3`.
 
 ## Offline Testing & Coverage
 
-- Classic `.sln` (`dotnet new sln --format sln`), `<ProjectReference>` to mod `.csproj` (not linked `.cs`), `coverlet.collector` `6.0.4`.
+- Classic `.sln` (`dotnet new sln --format sln`), `<ProjectReference>` to mod `.csproj`, `coverlet.collector` `6.0.4`.
 - Offline restore: `dotnet restore --source "$env:USERPROFILE\.nuget\packages"`.
+- **Logic vs glue:** Put parsing, math, validation, and state transitions in pure C# helpers (no VS/`HarmonyLib`/`Cairo`/`OpenTK` deps) for headless unit tests; keep `ModSystem`, `BlockEntity`, and `[HarmonyPatch]` hooks as thin adapters tested via `vs_debug_session`.
 
 ## Mandatory Verification Gate
 

@@ -41,6 +41,12 @@ public sealed record LogFinding(
     string Message
 );
 
+public sealed record LogPatternMatch(
+    string LogFile,
+    int Line,
+    string Text
+);
+
 public sealed record LogAnalysisReport(
     string AnalyzedPath,
     IReadOnlyList<string> FilesParsed,

@@ -22,9 +22,13 @@ public sealed class DecompilerService
         var (assemblyPath, canonicalName) = ResolveAssemblyAndType(profile, fullTypeName.Trim(), assemblyPathOverride);
         if (assemblyPath is null || !File.Exists(assemblyPath))
         {
+            var hints = assemblyPathOverride is null
+                ? FuzzySuggester.Suggest(fullTypeName.Trim(), CollectCoreTypeNames(profile), 5)
+                : Array.Empty<string>();
+            var hintSuffix = hints.Count > 0 ? $" Did you mean: {string.Join(", ", hints)}?" : "";
             throw new FileNotFoundException(
                 $"Type '{fullTypeName}' was not found in core assemblies of Vintage Story {profile.VersionId}. " +
-                "Call vs_search_api first to verify the exact full type name.");
+                $"Call vs_search_api first to verify the exact full type name.{hintSuffix}");
         }
 
         using var peFile = new PEFile(assemblyPath);
@@ -89,11 +93,64 @@ public sealed class DecompilerService
 
         if (matchingHandles.Count == 0)
         {
-            var available = string.Join(", ", typeDef.Members.Select(m => m.Name).Distinct().Take(30));
+            var inherited = FindInheritedMemberHandles(typeDef, memberName);
+            if (inherited is not null)
+                return $"// Declared on {inherited.Value.DeclaringType}\n{decompiler.DecompileAsString(inherited.Value.Handles)}";
+
+            var memberNames = typeDef.Members.Select(m => m.Name).Where(n => n != ".ctor").Distinct().ToList();
+            if (memberNames.Count == 0)
+                memberNames = typeDef.GetAllBaseTypeDefinitions()
+                    .Where(b => b != typeDef)
+                    .SelectMany(b => b.Members.Select(m => m.Name))
+                    .Where(n => n != ".ctor")
+                    .Distinct()
+                    .ToList();
+            var available = string.Join(", ", memberNames.Take(30));
             throw new InvalidOperationException($"Member '{memberName}' not found on '{fullTypeName}'. Available members: {available}");
         }
 
         return decompiler.DecompileAsString(matchingHandles);
+    }
+
+    private static (string DeclaringType, List<EntityHandle> Handles)? FindInheritedMemberHandles(
+        ITypeDefinition typeDef,
+        string memberName)
+    {
+        foreach (var baseDef in typeDef.GetAllBaseTypeDefinitions())
+        {
+            if (baseDef == typeDef) continue;
+            var handles = baseDef.Members
+                .Where(m => string.Equals(m.Name, memberName, StringComparison.OrdinalIgnoreCase))
+                .Select(m => m.MetadataToken)
+                .Where(h => !h.IsNil)
+                .ToList();
+            if (handles.Count > 0)
+                return (baseDef.FullName, handles);
+        }
+        return null;
+    }
+
+    internal static List<string> CollectCoreTypeNames(VsInstallProfile profile)
+    {
+        var names = new List<string>();
+        foreach (var dllPath in ApiIndexService.GetCoreAssemblyPaths(profile))
+        {
+            try
+            {
+                using var fs = File.OpenRead(dllPath);
+                using var pe = new PEReader(fs);
+                if (!pe.HasMetadata) continue;
+                var mr = pe.GetMetadataReader();
+                foreach (var tdh in mr.TypeDefinitions)
+                {
+                    var (_, full, _) = ApiIndexService.BuildFullTypeName(mr, mr.GetTypeDefinition(tdh));
+                    if (!string.IsNullOrWhiteSpace(full) && !full.StartsWith('<'))
+                        names.Add(full);
+                }
+            }
+            catch { }
+        }
+        return names;
     }
 
     internal static (string AssemblyPath, string CanonicalFullTypeName)? FindAssemblyContainingType(

@@ -299,6 +299,15 @@ public sealed class ToolsFormattingTests
             Assert.Contains("lines 2-4 of", sliced);
             var bodyLines = sliced.Split('\n')[1..];
             Assert.Equal(3, bodyLines.Length);
+
+            var missingTypeHint = tools.DecompileType(null, version: "t");
+            Assert.Contains("use parameter 'fullTypeName', not 'typeName'", missingTypeHint);
+
+            var assetTools = new AssetTools(registry, new AssetIndexService(registry));
+            Assert.Contains("use parameter 'assetPath', not 'path'", assetTools.ReadAsset(null, version: "t"));
+
+            var validationTools = new ValidationTools(new ModValidatorService(registry, new AssetIndexService(registry), apiIndex));
+            Assert.Contains("use parameter 'modPath', not 'path'", validationTools.ValidateMod(null, version: "t"));
         }
         finally
         {

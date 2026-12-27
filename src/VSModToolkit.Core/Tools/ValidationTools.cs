@@ -13,14 +13,18 @@ public sealed class ValidationTools(ModValidatorService validator)
     [Description(
         "Run fast offline static validation on a Vintage Story mod folder or .zip archive: modinfo.json schema & ModID, " +
         "relaxed Newtonsoft.Json syntax (BR-02), *byType wildcard reachability (BR-06), combinatorial variant explosion, " +
-        "1.23 entity multiply domain & $type checks, missing texture/shape/sound refs, C# dotnet build, and 1.23 CIL side-isolation scanning (BR-05).")]
+        "1.23 entity multiply domain & $type checks, missing texture/shape/sound refs, C# dotnet build, and 1.23 CIL side-isolation scanning (BR-05). " +
+        "Use parameter 'modPath' (not 'path').")]
     public string ValidateMod(
-        [Description("Path to unpacked mod directory or packaged .zip mod archive.")] string modPath,
+        [Description("Path to unpacked mod directory or packaged .zip mod archive.")] string? modPath = null,
         [Description("Optional registered Vintage Story version or alias for vanilla asset/API checks.")] string? version = null,
         [Description("Compile any .csproj found in modPath before running CIL side-isolation analysis (default true).")] bool buildCode = true)
     {
         try
         {
+            if (string.IsNullOrWhiteSpace(modPath))
+                throw new ArgumentException("modPath is required (use parameter 'modPath', not 'path').", nameof(modPath));
+
             return FormatReport(validator.ValidateMod(modPath, version, buildCode));
         }
         catch (Exception ex)

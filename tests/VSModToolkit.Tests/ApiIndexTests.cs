@@ -85,6 +85,50 @@ public sealed class ApiIndexTests : IDisposable
         public sealed class NestedInnerForTest { }
     }
 
+    public abstract class BaseSampleForDecompile
+    {
+        public string InheritedHelper() => "ok";
+    }
+
+    public sealed class DerivedSampleForDecompile : BaseSampleForDecompile
+    {
+    }
+
+    [Fact]
+    public void DecompilerService_ResolvesInheritedMember_AndSuggestsSimilarTypes()
+    {
+        var home = Path.Combine(_tempRoot, "home_inherit");
+        var gameDir = Path.Combine(_tempRoot, "vs_inherit");
+        Directory.CreateDirectory(gameDir);
+        File.Copy(typeof(ApiIndexTests).Assembly.Location, Path.Combine(gameDir, "VintagestoryAPI.dll"), overwrite: true);
+        File.WriteAllText(Path.Combine(gameDir, "Vintagestory.runtimeconfig.json"), """{"runtimeOptions":{"tfm":"net10.0"}}""");
+
+        var registry = new InstallRegistryService(new ToolkitPaths(home));
+        var profile = registry.RegisterInstall(gameDir, setAsDefault: true);
+        var decompiler = new DecompilerService();
+
+        var inheritedCode = decompiler.DecompileType(
+            profile,
+            typeof(DerivedSampleForDecompile).FullName!,
+            memberName: nameof(BaseSampleForDecompile.InheritedHelper));
+        Assert.Contains("// Declared on ", inheritedCode);
+        Assert.Contains(nameof(BaseSampleForDecompile), inheritedCode);
+        Assert.Contains(nameof(BaseSampleForDecompile.InheritedHelper), inheritedCode);
+
+        var ex = Assert.Throws<FileNotFoundException>(() =>
+            decompiler.DecompileType(profile, "DerivedSampleForDecompil"));
+        Assert.Contains("Did you mean:", ex.Message);
+        Assert.Contains(nameof(DerivedSampleForDecompile), ex.Message);
+
+        var noHintEx = Assert.Throws<FileNotFoundException>(() =>
+            decompiler.DecompileType(profile, "ZzzQqq999NoSuchType"));
+        Assert.DoesNotContain("Did you mean:", noHintEx.Message);
+
+        var missingMemberEx = Assert.Throws<InvalidOperationException>(() =>
+            decompiler.DecompileType(profile, typeof(DerivedSampleForDecompile).FullName!, memberName: "NoSuchMember"));
+        Assert.Contains(nameof(BaseSampleForDecompile.InheritedHelper), missingMemberEx.Message);
+    }
+
     [Fact]
     public void ApiIndexService_NestedPublicType_PreservesNamespaceAndEnclosingType()
     {

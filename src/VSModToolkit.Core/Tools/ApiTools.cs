@@ -82,9 +82,9 @@ public sealed class ApiTools(InstallRegistryService registry, ApiIndexService ap
     [McpServerTool(Name = "vs_decompile_type", Title = "Decompile Vintage Story C# Type or Member")]
     [Description(
         "Decompile a Vintage Story API or vanilla mod C# type (or specific method/property via memberName) into readable C# source using ICSharpCode.Decompiler (ILSpy). " +
-        "Call vs_search_api first to locate the exact fullTypeName.")]
+        "Call vs_search_api first to locate the exact fullTypeName. Use parameter 'fullTypeName' (not 'typeName').")]
     public string DecompileType(
-        [Description("Exact full type name (e.g. 'Vintagestory.ServerMods.NoObf.ModJsonPatchLoader').")] string fullTypeName,
+        [Description("Exact full type name (e.g. 'Vintagestory.ServerMods.NoObf.ModJsonPatchLoader').")] string? fullTypeName = null,
         [Description("Optional member name to decompile only matching methods/properties/fields (e.g. 'ApplyPatch').")] string? memberName = null,
         [Description("Optional registered Vintage Story version or alias.")] string? version = null,
         [Description("Optional 1-based start line (default 1).")] int? startLine = null,
@@ -92,6 +92,9 @@ public sealed class ApiTools(InstallRegistryService registry, ApiIndexService ap
     {
         try
         {
+            if (string.IsNullOrWhiteSpace(fullTypeName))
+                throw new ArgumentException("fullTypeName is required (use parameter 'fullTypeName', not 'typeName').", nameof(fullTypeName));
+
             var profile = registry.ResolveInstall(version);
             var location = apiIndex.FindTypeLocation(profile, fullTypeName);
             var canonicalName = location?.CanonicalFullTypeName ?? fullTypeName;
