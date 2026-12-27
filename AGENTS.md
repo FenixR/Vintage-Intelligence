@@ -1,6 +1,6 @@
 # VintageStoryModding (`VSModToolkit`) — Agent Instructions
 
-Last update-context: 26-12-27 17:21
+Last update-context: 26-12-27 18:43
 
 ## Stack & Layout
 - **Runtime:** `.NET 10.0` (`net10.0`, C#).
@@ -53,6 +53,7 @@ Last update-context: 26-12-27 17:21
 - **Live client `vs_debug_session` under CLI harness:** Each `run_command` shell runs inside a Windows Job Object that kills detached `Vintagestory.exe` children on exit. Keep `start` → `screenshot`/interaction → `stop` in a **single** `run_command` (MCP hosts keep the session alive until `action='stop'` or `maxLifetimeSeconds`).
 - **Client sandbox auth:** Only check existence of `%LOCALAPPDATA%\VSModToolkit\sandbox\client-data\clientsettings.json` — never read, print, copy, or log it. If auth expires (~10s fast-fail), ask the user to re-login with `& "<path-to-Vintagestory.exe>" --dataPath "$env:LOCALAPPDATA\VSModToolkit\sandbox\client-data"`.
 - **GUI screenshots:** `DebugBridgeModTemplate` must hook `EnumRenderStage.Done` (not `AfterFinalComposition`, which captures world/map without HUD, chat, hotbar, tooltips, or dialogs). Do not occlude client windows with `HWND_BOTTOM` on the interactive desktop (yields black `6136`-byte PNGs); keep default hidden Win32 desktop (`CreateDesktopW`, see `global/windows/hidden_desktop_no_interrupt`).
+- **Multi-session guards (`CrossProcessGuards.cs`):** Headless `server` runs are fully isolated. `client`/`multiplayer` runs share `sandbox/client-data/` via a cross-process FIFO lease queue (`sandbox/client-locks/`, `VSMOD_CLIENT_QUEUE_WAIT_SECONDS`, default `600s`; wait notices go to `stderr` so MCP `stdout` stays pure JSON-RPC; persistent debug sessions transfer lease ownership to spawned VS PID(s) and release on `stop`/expiry/dead PID). Shared bridge/dumper builds and SQLite cache rebuilds use `CrossProcessFileLock` (`<path>.lock`).
 
 ## Serena Project Memories
 - `project/architecture_overview` — 3-project reflection parity, caching, and design rules (`BR-01`–`BR-10`).
