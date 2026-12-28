@@ -1,0 +1,31 @@
+# Changelog
+
+All notable changes to **VSModToolkit** are documented in this file.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses [Semantic Versioning](https://semver.org/).
+
+## [0.2.3] - Unreleased
+
+### Added
+- **Runtime Code Search:** Added `inspect:codes` (`query`, `domain`, `kind`, `limit`) to query live item/block codes, plus `Did you mean:` suggestions on unresolved `give_item`/`spawn_item` codes.
+- **Persistent Debug Worlds & Save-on-Quit:** Added optional `worldName` reuse for `vs_debug_session` and singleplayer `EnumExitMode.SoftExit` save-on-quit handling to catch persistence bugs across `stop` and `start`.
+- **Root-Allowlist Packaging:** Switched `vs_package_mod` from a denylist to a strict root allowlist (`modinfo.json`, `modicon.png`, `assets/`, root `*.dll`, optional `*.pdb`, `LICENSE*`/`README*`) while still excluding scripts and game DLLs.
+
+### Fixed
+- **Debug Bridge Fixes:** `set_block_entity_attr` preserves existing `TreeAttribute` numeric types (`Int`/`Long`/`Float`/`Double`) and verifies persisted values instead of key existence only; `look_at` fixes inverted pitch sign (`>π` looks down); `read_gui` extracts `GuiElementRichtext` body text from both interactive and static composer elements.
+- **Held Interaction Mouse Sync:** Updated `held_interact` to drive `InWorldMouseButton.Right` and `UsingBeginMS` for game-driven server sync across `1.21.6`–`1.23.0`.
+- **Type Lookup & Client Guards:** `vs_decompile_type` prioritizes exact short-name matches across core assemblies before fuzzy fallback; `vs_debug_session` fails fast on `interact:set_block` in `mode="client"` with a persistence hint.
+- **Parameter Clarity:** Clarified `vs_read_asset` expects `assetPath` (not `path`).
+
+## [0.2.2] - 2026-12
+
+### Added
+- **Automated In-Game Test Primitives:** `vs_debug_session --action interact` adds `break_block`, `insert_slot`, `set_active_slot`, `interact_block`, enhanced `held_interact` (`face`, `hitX/Y/Z`, `callStop`), `teleport`, `look_at`, `read_gui`, `click_button`, and recursive `set_block_entity_attr` with dotted-path `persistedKeys`/`droppedKeys` reporting.
+- **Recipe & Block Render Inspection:** `inspect:recipes` queries registered grid and barrel recipes (cross-version reflection across `1.21.6`, `1.22.7`, and `1.23.0`); `inspect:block` reports `drawType`, `shape`, color maps, `vertexFlags`, and client `tintColorHex`.
+
+## [0.2.0] - 2026-12
+
+### Added
+- **Zero-Interruption Hidden Desktop & Audio Mute (Windows):** Client `vs_debug_session` launches run on an isolated `CreateDesktopW` hidden desktop by default (opt-out with `VSMOD_HIDDEN_DESKTOP=0`) with CoreAudio per-PID `ISimpleAudioVolume` mute and in-mod OpenAL `MasterSoundLevel = 0f` mute/restore.
+- **Full GUI & HUD Screenshots (`EnumRenderStage.Done`):** Capture full GUI/HUD screenshots including hotbar, chat, tooltips, dialogs, and handbook pages (returned as file path, dimensions, and byte size).
+- **In-Game Client GUI Interaction:** `vs_debug_session --action interact` drives `list_guis`, `close_guis`, `confirm_character`, `open_gui` (with lazy handbook loading, `game:` prefix normalization, and async page wait), and `trigger_hotkey`.
