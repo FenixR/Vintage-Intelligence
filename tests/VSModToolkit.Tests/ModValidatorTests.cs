@@ -787,4 +787,37 @@ public sealed class ModValidatorTests : IDisposable
         Assert.StartsWith("ERROR:", missingErr);
         Assert.Contains("does not exist", missingErr);
     }
+
+    [Fact]
+    public void TryBuildCsproj_AppendsTrailingSeparator_ForOutputPathConcat()
+    {
+        var modDir = Path.Combine(_tempRoot, "outdir_sep_mod");
+        var outDir = Path.Combine(_tempRoot, "outdir_sep_out");
+        var copyDir = Path.Combine(_tempRoot, "outdir_sep_copy");
+        Directory.CreateDirectory(modDir);
+        Directory.CreateDirectory(outDir);
+        Directory.CreateDirectory(copyDir);
+
+        var csprojPath = Path.Combine(modDir, "OutDirSepMod.csproj");
+        File.WriteAllText(csprojPath, $$"""
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <TargetFramework>net10.0</TargetFramework>
+                <AssemblyName>OutDirSepMod</AssemblyName>
+              </PropertyGroup>
+              <Target Name="CopyConcat" AfterTargets="Build">
+                <Copy SourceFiles="$(OutputPath)$(AssemblyName).dll" DestinationFolder="{{copyDir}}" />
+              </Target>
+            </Project>
+            """);
+        File.WriteAllText(Path.Combine(modDir, "Dummy.cs"), "public sealed class Dummy {}");
+
+        var dlls = new List<(string DisplayPath, string DiskPath, bool IsTemp)>();
+        var diagnostics = new List<ValidationDiagnostic>();
+
+        ModValidatorService.TryBuildCsproj(csprojPath, _tempRoot, outDir, modDir, dlls, diagnostics);
+
+        Assert.DoesNotContain(diagnostics, d => d.RuleId == "CSHARP-BUILD-FAILED");
+        Assert.True(File.Exists(Path.Combine(copyDir, "OutDirSepMod.dll")));
+    }
 }

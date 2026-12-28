@@ -1030,5 +1030,10 @@ public sealed class DebugBridgeTests : IDisposable
         Assert.Contains("HandleHeldInteractAsync", source);
         Assert.Contains("OnHeldInteractStep", source);
         Assert.Contains("holdDurationMs", source);
+        Assert.Contains("SendHeldInteractPacket", source);
+        Assert.Contains("EnumHandInteractNw.StartHeldItemUse", source);
+        Assert.Contains("EnumHandInteractNw.StopHeldItemUse", source);
+        Assert.Contains("EnumHandInteractNw.CancelHeldItemUse", source);
+        Assert.Contains("serverSynced = sentStart", source);
     }
 }

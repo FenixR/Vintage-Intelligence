@@ -909,9 +909,10 @@ public sealed partial class ModValidatorService(
         List<ValidationDiagnostic> diagnostics)
     {
         var relCsproj = Path.GetRelativePath(modRootDir, csprojPath).Replace('\\', '/');
+        var safeOutDir = Path.TrimEndingDirectorySeparator(buildOutDir) + "/";
         var psi = new ProcessStartInfo(
             "dotnet",
-            $"build \"{csprojPath}\" --nologo -c Release -o \"{buildOutDir}\" -p:VintageStoryPath=\"{gamePath}\"")
+            $"build \"{csprojPath}\" --nologo -c Release -o \"{safeOutDir}\" -p:VintageStoryPath=\"{gamePath}\"")
         {
             RedirectStandardOutput = true,
             RedirectStandardError = true,

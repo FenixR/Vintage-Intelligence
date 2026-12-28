@@ -1345,6 +1345,7 @@ public sealed partial class ModPortingAuditor(AssetIndexService _assetIndex)
         Action<string, PortingSeverity, string, int?, string, string?> addFinding)
     {
         var cleanGamePath = gamePath.TrimEnd('\\', '/');
+        var safeOutDir = Path.TrimEndingDirectorySeparator(buildOutDir) + "/";
         var psi = new ProcessStartInfo("dotnet")
         {
             RedirectStandardOutput = true,
@@ -1357,7 +1358,7 @@ public sealed partial class ModPortingAuditor(AssetIndexService _assetIndex)
         psi.ArgumentList.Add("-c");
         psi.ArgumentList.Add("Release");
         psi.ArgumentList.Add("-o");
-        psi.ArgumentList.Add(buildOutDir);
+        psi.ArgumentList.Add(safeOutDir);
         psi.ArgumentList.Add($"-p:VintageStoryPath={cleanGamePath}");
         psi.Environment["VINTAGE_STORY"] = cleanGamePath;
 

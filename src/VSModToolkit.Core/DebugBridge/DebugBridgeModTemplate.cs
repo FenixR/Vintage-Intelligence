@@ -1162,17 +1162,39 @@ public static class DebugBridgeModTemplate
                                 }
                                 var handling = EnumHandHandling.NotHandled;
                                 slot.Itemstack.Collectible.OnHeldInteractStart(slot, player.Entity, blockSel, null, true, ref handling);
+                                var controls = player.Entity.Controls;
+                                bool sentStart = false;
+                                if (handling != EnumHandHandling.NotHandled)
+                                {
+                                    controls.HandUse = EnumHandInteract.HeldItemInteract;
+                                    controls.UsingCount = 0;
+                                    sentStart = _capiObj != null && SendHeldInteractPacket(_capiObj, blockSel, EnumHandInteractNw.StartHeldItemUse, true);
+                                }
                                 bool stopped = false;
                                 if (body.Value<bool?>("callStop") ?? false)
                                 {
                                     float secondsUsed = body.Value<float?>("secondsUsed") ?? 1.0f;
-                                    slot.Itemstack.Collectible.OnHeldInteractStop(secondsUsed, slot, player.Entity, blockSel, null);
+                                    controls.HandUse = EnumHandInteract.None;
+                                    if (slot.Itemstack != null)
+                                    {
+                                        slot.Itemstack.Collectible.OnHeldInteractStop(secondsUsed, slot, player.Entity, blockSel, null);
+                                    }
+                                    if (slot.StackSize <= 0)
+                                    {
+                                        slot.Itemstack = null;
+                                        slot.MarkDirty();
+                                    }
+                                    if (sentStart && _capiObj != null)
+                                    {
+                                        SendHeldInteractPacket(_capiObj, blockSel, EnumHandInteractNw.StopHeldItemUse, false);
+                                    }
                                     stopped = true;
                                 }
                                 return new
                                 {
                                     handling = handling.ToString(),
                                     stopped,
+                                    serverSynced = sentStart,
                                     activeSlot = DescribeSlot(slot)
                                 };
                             }
@@ -1965,11 +1987,28 @@ public static class DebugBridgeModTemplate
                     return new { hotkey = hk.Code, handled };
                 }
 
+                private static bool SendHeldInteractPacket(object capiObj, BlockSelection blockSel, EnumHandInteractNw state, bool firstEvent)
+                {
+                    var capi = (ICoreClientAPI)capiObj;
+                    capi.Network.SendHandInteraction(
+                        2,
+                        blockSel,
+                        null,
+                        EnumHandInteract.HeldItemInteract,
+                        (int)state,
+                        firstEvent,
+                        EnumItemUseCancelReason.ReleasedMouse);
+                    return true;
+                }
+
                 private async Task<object> HandleHeldInteractAsync(JObject body)
                 {
                     int holdDurationMs = Math.Clamp(body.Value<int?>("holdDurationMs") ?? 0, 1, 10_000);
                     var tcs = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously);
                     long listenerId = 0;
+                    bool sentStart = false;
+                    BlockSelection activeBlockSel = null;
+                    EntityControls activeControls = null;
 
                     _api.Event.EnqueueMainThreadTask(() =>
                     {
@@ -1995,9 +2034,18 @@ public static class DebugBridgeModTemplate
                                     HitPosition = hitPos
                                 };
                             }
+                            activeBlockSel = blockSel;
 
                             var handling = EnumHandHandling.NotHandled;
                             slot.Itemstack.Collectible.OnHeldInteractStart(slot, player.Entity, blockSel, null, true, ref handling);
+                            var controls = player.Entity.Controls;
+                            activeControls = controls;
+                            if (handling != EnumHandHandling.NotHandled)
+                            {
+                                controls.HandUse = EnumHandInteract.HeldItemInteract;
+                                controls.UsingCount = 0;
+                                sentStart = _capiObj != null && SendHeldInteractPacket(_capiObj, blockSel, EnumHandInteractNw.StartHeldItemUse, true);
+                            }
                             var startedUtc = DateTime.UtcNow;
                             int steps = 0;
 
@@ -2008,19 +2056,34 @@ public static class DebugBridgeModTemplate
                                     double elapsedMs = (DateTime.UtcNow - startedUtc).TotalMilliseconds;
                                     float secondsUsed = (float)(elapsedMs / 1000.0);
                                     steps++;
+                                    if (handling != EnumHandHandling.NotHandled)
+                                    {
+                                        controls.UsingCount++;
+                                    }
                                     bool keepGoing = slot.Itemstack != null &&
                                                      slot.Itemstack.Collectible.OnHeldInteractStep(secondsUsed, slot, player.Entity, blockSel, null);
                                     if (elapsedMs >= holdDurationMs || !keepGoing)
                                     {
                                         _api.Event.UnregisterGameTickListener(listenerId);
+                                        controls.HandUse = EnumHandInteract.None;
                                         if (slot.Itemstack != null)
                                         {
                                             slot.Itemstack.Collectible.OnHeldInteractStop(secondsUsed, slot, player.Entity, blockSel, null);
+                                        }
+                                        if (slot.StackSize <= 0)
+                                        {
+                                            slot.Itemstack = null;
+                                            slot.MarkDirty();
+                                        }
+                                        if (sentStart && _capiObj != null)
+                                        {
+                                            SendHeldInteractPacket(_capiObj, blockSel, EnumHandInteractNw.StopHeldItemUse, false);
                                         }
                                         tcs.TrySetResult(OkPayload(new
                                         {
                                             handling = handling.ToString(),
                                             stopped = true,
+                                            serverSynced = sentStart,
                                             holdDurationMs,
                                             secondsUsed,
                                             steps,
@@ -2031,6 +2094,11 @@ public static class DebugBridgeModTemplate
                                 catch (Exception ex)
                                 {
                                     _api.Event.UnregisterGameTickListener(listenerId);
+                                    if (activeControls != null) activeControls.HandUse = EnumHandInteract.None;
+                                    if (sentStart && _capiObj != null)
+                                    {
+                                        SendHeldInteractPacket(_capiObj, activeBlockSel, EnumHandInteractNw.CancelHeldItemUse, false);
+                                    }
                                     tcs.TrySetResult(ErrorPayload(ex.Message, ex.GetType().Name, ex.StackTrace));
                                 }
                             }, 50);
@@ -2047,7 +2115,15 @@ public static class DebugBridgeModTemplate
                     {
                         try
                         {
-                            _api.Event.EnqueueMainThreadTask(() => _api.Event.UnregisterGameTickListener(listenerId), "vsmodbridge-held-interact-cleanup");
+                            _api.Event.EnqueueMainThreadTask(() =>
+                            {
+                                _api.Event.UnregisterGameTickListener(listenerId);
+                                if (activeControls != null) activeControls.HandUse = EnumHandInteract.None;
+                                if (sentStart && _capiObj != null)
+                                {
+                                    SendHeldInteractPacket(_capiObj, activeBlockSel, EnumHandInteractNw.CancelHeldItemUse, false);
+                                }
+                            }, "vsmodbridge-held-interact-cleanup");
                         }
                         catch { }
                         return ErrorPayload($"held_interact timed out after {timeoutMs}ms.", "TimeoutException");
