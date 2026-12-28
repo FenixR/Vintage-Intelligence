@@ -1,4 +1,4 @@
-<h2>VSModToolkit v0.2.3 &mdash; Vintage Story Modding &amp; Validation Toolkit (1.21.x, 1.22.7 &amp; 1.23.0)</h2>
+<h2>VSModToolkit v0.3.0 &mdash; Vintage Story Modding &amp; Validation Toolkit (1.21.x, 1.22.7 &amp; 1.23.0)</h2>
 
 <p>
   <strong>VSModToolkit</strong> is a free, open-source <code>.NET 10</code> developer CLI (<code>vsmod</code>), stdio MCP server, mod scaffolder, static/CIL validator, <code>JsonPatch</code> simulator, silent isolated server/client smoke runner, loopback debug bridge, and <code>1.22.7 &lt;-&gt; 1.23.0</code> porting auditor for <strong>Vintage Story</strong> modders (<code>1.21.x</code>, <code>1.22.7</code>, and <code>1.23.0-pre</code>).
@@ -11,10 +11,11 @@
 
 <hr>
 
-<h3>New in v0.2.3</h3>
+<h3>New in v0.3.0</h3>
 <ul>
-  <li><strong>Debug Bridge Fixes:</strong> <code>set_block_entity_attr</code> preserves existing <code>TreeAttribute</code> numeric types (<code>Int</code>/<code>Long</code>/<code>Float</code>/<code>Double</code>) and verifies persisted values instead of key existence only; <code>look_at</code> fixes inverted pitch sign (<code>&gt;&pi;</code> looks down); <code>read_gui</code> extracts <code>GuiElementRichtext</code> body text from both interactive and static composer elements.</li>
-  <li><strong>Runtime Code Search:</strong> Added <code>inspect:codes</code> (<code>query</code>, <code>domain</code>, <code>kind</code>, <code>limit</code>) to query live item/block codes, plus <code>Did you mean:</code> suggestions on unresolved <code>give_item</code>/<code>spawn_item</code> codes. Clarified <code>vs_read_asset</code> expects <code>assetPath</code> (not <code>path</code>).</li>
+  <li><strong>Persistent Debug Worlds &amp; Held Interaction Sync:</strong> Added optional <code>worldName</code> reuse and singleplayer <code>EnumExitMode.SoftExit</code> save-on-quit in <code>vs_debug_session</code>, plus game-driven <code>held_interact</code> right-mouse sync across <code>1.21.6</code>&ndash;<code>1.23.0</code>.</li>
+  <li><strong>Root-Allowlist Packaging &amp; Lookup Hints:</strong> Switched <code>vs_package_mod</code> to a strict root allowlist (keeping <code>modinfo.json</code>, <code>modicon.png</code>, <code>assets/</code>, root <code>*.dll</code>, docs; excluding scripts/game DLLs), prioritized exact short-name type matches and added fuzzy member <code>Did you mean:</code> hints in <code>vs_decompile_type</code>, and added <code>inspect:codes</code> runtime code search.</li>
+  <li><strong>Debug Bridge Fixes:</strong> <code>set_block_entity_attr</code> preserves existing <code>TreeAttribute</code> numeric types (<code>Int</code>/<code>Long</code>/<code>Float</code>/<code>Double</code>) and verifies persisted values; <code>look_at</code> fixes inverted pitch sign; <code>read_gui</code> extracts <code>GuiElementRichtext</code> body text; <code>interact:set_block</code> fails fast in <code>mode="client"</code>.</li>
 </ul>
 
 <h3>Earlier in v0.2.2</h3>
