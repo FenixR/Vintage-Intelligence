@@ -40,7 +40,8 @@ public sealed class ModPackagerService(InstallRegistryService _registry, ModVali
 
     private static readonly HashSet<string> ExcludedExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".csproj", ".sln", ".slnx", ".cs", ".user", ".suo"
+        ".csproj", ".sln", ".slnx", ".cs", ".user", ".suo",
+        ".py", ".pyc", ".ps1", ".sh", ".bat", ".cmd"
     };
 
     public ModPackageReport PackageMod(ModPackageRequest request)

@@ -10,6 +10,15 @@ public static class DebugBridgeModTemplate
 {
     public const string ModId = "vsmodtoolkitbridge";
     public const string AssemblyName = "VSModToolkitBridge";
+    public const int DefaultMainThreadTimeoutMs = 15_000;
+    public const int MaxWaitTicksTimeoutMs = 120_000;
+
+    public static int ComputeWaitTicksTimeoutMs(int targetTicks, int? requestedTimeoutMs = null)
+    {
+        var clampedTicks = Math.Clamp(targetTicks, 1, 200);
+        var autoTimeout = Math.Max(DefaultMainThreadTimeoutMs, Math.Min(clampedTicks * 150, MaxWaitTicksTimeoutMs));
+        return Math.Clamp(requestedTimeoutMs ?? autoTimeout, 1_000, MaxWaitTicksTimeoutMs);
+    }
 
     public static string BuildModInfoJson() => """
         {
@@ -580,7 +589,7 @@ public static class DebugBridgeModTemplate
                             {
                                 throw new InvalidOperationException(
                                     $"Server console command '{command}' failed (NullReferenceException) because console commands have no calling player. " +
-                                    "For player commands like /gamemode, include the player name or run via a connected client (side='client').");
+                                    "For player commands like /gamemode or /entity spawn, include the player name or run via a connected client (side='client').");
                             }
                         }
                         else
@@ -1060,6 +1069,10 @@ public static class DebugBridgeModTemplate
                 private async Task<object> HandleInteractAsync(JObject body)
                 {
                     var kind = (body.Value<string>("kind") ?? "").Trim().ToLowerInvariant();
+                    if (kind == "held_interact" && (body.Value<int?>("holdDurationMs") ?? 0) > 0)
+                    {
+                        return await HandleHeldInteractAsync(body).ConfigureAwait(false);
+                    }
                     if (kind == "open_gui" && !string.IsNullOrWhiteSpace(body.Value<string>("pageCode")))
                     {
                         var deadline = DateTime.UtcNow.AddSeconds(5);
@@ -1952,9 +1965,102 @@ public static class DebugBridgeModTemplate
                     return new { hotkey = hk.Code, handled };
                 }
 
+                private async Task<object> HandleHeldInteractAsync(JObject body)
+                {
+                    int holdDurationMs = Math.Clamp(body.Value<int?>("holdDurationMs") ?? 0, 1, 10_000);
+                    var tcs = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    long listenerId = 0;
+
+                    _api.Event.EnqueueMainThreadTask(() =>
+                    {
+                        try
+                        {
+                            var player = ResolvePlayer(body.Value<string>("playerName"))
+                                         ?? throw new InvalidOperationException("No online player found for held_interact.");
+                            var slot = player.InventoryManager.ActiveHotbarSlot;
+                            if (slot?.Itemstack == null) throw new InvalidOperationException("Active hotbar slot is empty.");
+
+                            BlockSelection blockSel = null;
+                            if (body.ContainsKey("x") && body.ContainsKey("y") && body.ContainsKey("z"))
+                            {
+                                var face = ParseFacing(body.Value<string>("face"));
+                                var hitPos = new Vec3d(
+                                    body.Value<double?>("hitX") ?? 0.5,
+                                    body.Value<double?>("hitY") ?? 0.5,
+                                    body.Value<double?>("hitZ") ?? 0.5);
+                                blockSel = new BlockSelection
+                                {
+                                    Position = new BlockPos(body.Value<int>("x"), body.Value<int>("y"), body.Value<int>("z")),
+                                    Face = face,
+                                    HitPosition = hitPos
+                                };
+                            }
+
+                            var handling = EnumHandHandling.NotHandled;
+                            slot.Itemstack.Collectible.OnHeldInteractStart(slot, player.Entity, blockSel, null, true, ref handling);
+                            var startedUtc = DateTime.UtcNow;
+                            int steps = 0;
+
+                            listenerId = _api.Event.RegisterGameTickListener(_ =>
+                            {
+                                try
+                                {
+                                    double elapsedMs = (DateTime.UtcNow - startedUtc).TotalMilliseconds;
+                                    float secondsUsed = (float)(elapsedMs / 1000.0);
+                                    steps++;
+                                    bool keepGoing = slot.Itemstack != null &&
+                                                     slot.Itemstack.Collectible.OnHeldInteractStep(secondsUsed, slot, player.Entity, blockSel, null);
+                                    if (elapsedMs >= holdDurationMs || !keepGoing)
+                                    {
+                                        _api.Event.UnregisterGameTickListener(listenerId);
+                                        if (slot.Itemstack != null)
+                                        {
+                                            slot.Itemstack.Collectible.OnHeldInteractStop(secondsUsed, slot, player.Entity, blockSel, null);
+                                        }
+                                        tcs.TrySetResult(OkPayload(new
+                                        {
+                                            handling = handling.ToString(),
+                                            stopped = true,
+                                            holdDurationMs,
+                                            secondsUsed,
+                                            steps,
+                                            activeSlot = DescribeSlot(slot)
+                                        }));
+                                    }
+                                }
+                                catch (Exception ex)
+                                {
+                                    _api.Event.UnregisterGameTickListener(listenerId);
+                                    tcs.TrySetResult(ErrorPayload(ex.Message, ex.GetType().Name, ex.StackTrace));
+                                }
+                            }, 50);
+                        }
+                        catch (Exception ex)
+                        {
+                            tcs.TrySetResult(ErrorPayload(ex.Message, ex.GetType().Name, ex.StackTrace));
+                        }
+                    }, "vsmodbridge-held-interact");
+
+                    int timeoutMs = Math.Max(MainThreadTimeoutMs, holdDurationMs + 5_000);
+                    var completed = await Task.WhenAny(tcs.Task, Task.Delay(timeoutMs)).ConfigureAwait(false);
+                    if (completed != tcs.Task)
+                    {
+                        try
+                        {
+                            _api.Event.EnqueueMainThreadTask(() => _api.Event.UnregisterGameTickListener(listenerId), "vsmodbridge-held-interact-cleanup");
+                        }
+                        catch { }
+                        return ErrorPayload($"held_interact timed out after {timeoutMs}ms.", "TimeoutException");
+                    }
+
+                    return await tcs.Task.ConfigureAwait(false);
+                }
+
                 private async Task<object> HandleWaitTicksAsync(JObject body)
                 {
                     int targetTicks = Math.Clamp(body.Value<int?>("ticks") ?? 10, 1, 200);
+                    int autoTimeoutMs = Math.Max(MainThreadTimeoutMs, Math.Min(targetTicks * 150, 120_000));
+                    int timeoutMs = Math.Clamp(body.Value<int?>("timeoutMs") ?? autoTimeoutMs, 1_000, 120_000);
                     var tcs = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously);
                     long listenerId = 0;
                     int elapsed = 0;
@@ -1976,7 +2082,7 @@ public static class DebugBridgeModTemplate
                         }, 50);
                     }, "vsmodbridge-wait");
 
-                    var completed = await Task.WhenAny(tcs.Task, Task.Delay(MainThreadTimeoutMs)).ConfigureAwait(false);
+                    var completed = await Task.WhenAny(tcs.Task, Task.Delay(timeoutMs)).ConfigureAwait(false);
                     if (completed != tcs.Task)
                     {
                         try
@@ -1984,7 +2090,7 @@ public static class DebugBridgeModTemplate
                             _api.Event.EnqueueMainThreadTask(() => _api.Event.UnregisterGameTickListener(listenerId), "vsmodbridge-wait-cleanup");
                         }
                         catch { }
-                        return ErrorPayload($"wait_ticks timed out after {MainThreadTimeoutMs}ms.", "TimeoutException");
+                        return ErrorPayload($"wait_ticks timed out after {timeoutMs}ms (ticksElapsed={elapsed}/{targetTicks}).", "TimeoutException");
                     }
 
                     return await tcs.Task.ConfigureAwait(false);

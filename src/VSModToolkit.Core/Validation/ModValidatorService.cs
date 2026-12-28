@@ -35,6 +35,11 @@ public sealed partial class ModValidatorService(
         "Universal", "Client", "Server"
     };
 
+    internal static readonly HashSet<string> StrayScriptExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".py", ".pyc", ".ps1", ".sh", ".bat", ".cmd"
+    };
+
     internal static readonly HashSet<string> GameProvidedDlls = new(StringComparer.OrdinalIgnoreCase)
     {
         "VintagestoryAPI.dll",
@@ -71,6 +76,7 @@ public sealed partial class ModValidatorService(
         var modAssets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var jsonEntries = new List<(string RelPath, string Content)>();
         var dllFiles = new List<(string DisplayPath, string DiskPath, bool IsTemp)>();
+        var strayScripts = new List<string>();
         string? modInfoContent = null;
         var tempFiles = new List<string>();
         var tempDirs = new List<string>();
@@ -78,14 +84,15 @@ public sealed partial class ModValidatorService(
         try
         {
             if (isZip)
-                LoadFromZip(fullPath, modAssets, jsonEntries, dllFiles, tempFiles, ref modInfoContent);
+                LoadFromZip(fullPath, modAssets, jsonEntries, dllFiles, strayScripts, tempFiles, ref modInfoContent);
             else
-                LoadFromDirectory(fullPath, modAssets, jsonEntries, dllFiles, ref modInfoContent);
+                LoadFromDirectory(fullPath, modAssets, jsonEntries, dllFiles, strayScripts, ref modInfoContent);
 
             var (modId, modType, modSide, requiredOnClient, requiredOnServer) = ValidateModInfo(modInfoContent, diagnostics);
             var builtDlls = BuildModProjectsIfRequested(fullPath, isDir, buildCode, profile, tempDirs, diagnostics);
             ValidateJsonAssets(jsonEntries, modId, modAssets, profile, builtDlls.Concat(dllFiles), diagnostics);
             CheckLangAssets(modId, jsonEntries, diagnostics);
+            CheckStrayScripts(strayScripts, diagnostics);
             InspectModDlls(builtDlls.Concat(dllFiles), modSide, requiredOnClient, requiredOnServer, diagnostics);
 
             return new ModValidationReport(
@@ -240,11 +247,26 @@ public sealed partial class ModValidatorService(
         }
     }
 
+    private static void CheckStrayScripts(List<string> strayScripts, List<ValidationDiagnostic> diagnostics)
+    {
+        foreach (var relPath in strayScripts)
+        {
+            diagnostics.Add(new ValidationDiagnostic(
+                "MOD-STRAY-SCRIPT",
+                ValidationSeverity.Warning,
+                relPath,
+                null,
+                $"Stray script file '{relPath}' should not be bundled in a mod package.",
+                "Remove it from the mod folder or keep dev scripts outside the packaged directory (vs_package_mod excludes script extensions automatically)."));
+        }
+    }
+
     private static void LoadFromDirectory(
         string rootDir,
         HashSet<string> modAssets,
         List<(string RelPath, string Content)> jsonEntries,
         List<(string DisplayPath, string DiskPath, bool IsTemp)> dllFiles,
+        List<string> strayScripts,
         ref string? modInfoContent)
     {
         var modInfoPath = Path.Combine(rootDir, "modinfo.json");
@@ -283,6 +305,10 @@ public sealed partial class ModValidatorService(
             {
                 dllFiles.Add((rel, file, false));
             }
+            else if (StrayScriptExtensions.Contains(Path.GetExtension(rel)))
+            {
+                strayScripts.Add(rel);
+            }
         }
     }
 
@@ -313,6 +339,7 @@ public sealed partial class ModValidatorService(
         HashSet<string> modAssets,
         List<(string RelPath, string Content)> jsonEntries,
         List<(string DisplayPath, string DiskPath, bool IsTemp)> dllFiles,
+        List<string> strayScripts,
         List<string> tempFiles,
         ref string? modInfoContent)
     {
@@ -344,18 +371,31 @@ public sealed partial class ModValidatorService(
             }
             else if (norm.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
             {
-                if (GameProvidedDlls.Contains(Path.GetFileName(norm)))
-                {
-                    dllFiles.Add((norm, "", false));
-                    continue;
-                }
-
-                var tmp = Path.Combine(Path.GetTempPath(), $"vsmod_dll_{Guid.NewGuid():N}_{Path.GetFileName(norm)}");
-                entry.ExtractToFile(tmp, overwrite: true);
-                tempFiles.Add(tmp);
-                dllFiles.Add((norm, tmp, true));
+                LoadZipDllEntry(entry, norm, dllFiles, tempFiles);
+            }
+            else if (StrayScriptExtensions.Contains(Path.GetExtension(norm)))
+            {
+                strayScripts.Add(norm);
             }
         }
+    }
+
+    private static void LoadZipDllEntry(
+        ZipArchiveEntry entry,
+        string norm,
+        List<(string DisplayPath, string DiskPath, bool IsTemp)> dllFiles,
+        List<string> tempFiles)
+    {
+        if (GameProvidedDlls.Contains(Path.GetFileName(norm)))
+        {
+            dllFiles.Add((norm, "", false));
+            return;
+        }
+
+        var tmp = Path.Combine(Path.GetTempPath(), $"vsmod_dll_{Guid.NewGuid():N}_{Path.GetFileName(norm)}");
+        entry.ExtractToFile(tmp, overwrite: true);
+        tempFiles.Add(tmp);
+        dllFiles.Add((norm, tmp, true));
     }
 
     private static void AddZipAssetKey(string norm, HashSet<string> modAssets)

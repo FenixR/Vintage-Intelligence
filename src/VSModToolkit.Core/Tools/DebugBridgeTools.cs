@@ -23,13 +23,13 @@ public sealed class DebugBridgeTools(DebugBridgeSessionService service)
         string? version = null,
         [Description("Session mode for action='start': server (default, headless), client, or multiplayer.")]
         string mode = "server",
-        [Description("Target side for multiplayer/routing: auto (default), server, or client.")]
+        [Description("Target side for multiplayer/routing: auto (default), server, or client. Client-only interact kinds (e.g. set_active_slot, held_interact, GUI actions) fail fast on explicit side='server'.")]
         string side = "auto",
         [Description("Slash command or chat message for action='exec'.")]
         string? command = null,
         [Description("Target for action='inspect' (world, player, block, entities, weather, inventory, recipes, codes) or kind for action='interact' (spawn_item, give_item, drop_active, held_interact, set_block, break_block, insert_slot, set_active_slot, interact_block, teleport, look_at, set_block_entity_attr, list_guis, close_guis, read_gui, click_button, confirm_character, open_gui, trigger_hotkey).")]
         string? target = null,
-        [Description("Optional JSON object string with action-specific parameters (e.g. coordinates, itemCode, stackSize, attributesJson, ticks, withDebugInfo).")]
+        [Description("Optional JSON object string with action-specific parameters (e.g. coordinates, itemCode, stackSize, attributesJson, holdDurationMs for held_interact, ticks & timeoutMs for wait_ticks, withDebugInfo).")]
         string? payloadJson = null,
         [Description("Also add the install's configured modPaths via --addModPath (default false).")]
         bool includeInstalledModpack = false,
@@ -43,6 +43,8 @@ public sealed class DebugBridgeTools(DebugBridgeSessionService service)
         int timeoutSeconds = 120,
         [Description("Maximum session lifetime in seconds before watchdog auto-stop (30-1800, default 600).")]
         int maxLifetimeSeconds = 600,
+        [Description("Auto-run '/op <playerName>' for the connected sandbox client in multiplayer mode (default true).")]
+        bool autoOpClient = true,
         [Description("Cancellation token for aborting the operation.")]
         CancellationToken cancellationToken = default)
     {
@@ -53,7 +55,7 @@ public sealed class DebugBridgeTools(DebugBridgeSessionService service)
         var result = await DispatchActionAsync(
             act, sessionId, modPath, version, mode, side, command, target, payload,
             includeInstalledModpack, extraModPathsCsv, buildCode, keepLogs, timeoutSeconds,
-            maxLifetimeSeconds, cancellationToken).ConfigureAwait(false);
+            maxLifetimeSeconds, autoOpClient, cancellationToken).ConfigureAwait(false);
         return result is null
             ? $"ERROR: Unsupported action '{action}'. Use start, status, exec, inspect, probe_tooltip, interact, wait_ticks, screenshot, logs, or stop."
             : FormatResult(result);
@@ -94,20 +96,21 @@ public sealed class DebugBridgeTools(DebugBridgeSessionService service)
         bool keepLogs,
         int timeoutSeconds,
         int maxLifetimeSeconds,
+        bool autoOpClient,
         CancellationToken cancellationToken)
     {
         var sid = sessionId ?? "";
         var handlers = new Dictionary<string, Func<Task<DebugSessionActionResult?>>>(StringComparer.Ordinal)
         {
             ["start"] = () => Wrap(service.StartSessionAsync(
-                BuildStartRequest(modPath, version, mode, includeInstalledModpack, extraModPathsCsv, buildCode, keepLogs, timeoutSeconds, maxLifetimeSeconds),
+                BuildStartRequest(modPath, version, mode, includeInstalledModpack, extraModPathsCsv, buildCode, keepLogs, timeoutSeconds, maxLifetimeSeconds, autoOpClient),
                 cancellationToken)),
             ["status"] = () => Wrap(service.GetStatusAsync(sid, side, cancellationToken)),
             ["exec"] = () => DispatchExecAsync(sid, command, side, payload, cancellationToken),
             ["inspect"] = () => Wrap(service.InspectAsync(sid, target ?? "world", payload, side, cancellationToken)),
             ["probe_tooltip"] = () => DispatchProbeTooltipAsync(sid, payload, side, cancellationToken),
             ["interact"] = () => DispatchInteractAsync(sid, target, payload, side, cancellationToken),
-            ["wait_ticks"] = () => Wrap(service.WaitTicksAsync(sid, payload?.Value<int?>("ticks") ?? 10, side, cancellationToken)),
+            ["wait_ticks"] = () => Wrap(service.WaitTicksAsync(sid, payload?.Value<int?>("ticks") ?? 10, side, cancellationToken, payload?.Value<int?>("timeoutMs"))),
             ["screenshot"] = () => Wrap(service.CaptureScreenshotAsync(sid, payload?.Value<string>("outputPath"), payload, cancellationToken)),
             ["logs"] = () => Task.FromResult<DebugSessionActionResult?>(service.GetLogs(sid)),
             ["stop"] = () => Wrap(service.StopSessionAsync(sid, cancellationToken))
@@ -130,13 +133,14 @@ public sealed class DebugBridgeTools(DebugBridgeSessionService service)
         bool buildCode,
         bool keepLogs,
         int timeoutSeconds,
-        int maxLifetimeSeconds)
+        int maxLifetimeSeconds,
+        bool autoOpClient)
     {
         var extraMods = string.IsNullOrWhiteSpace(extraModPathsCsv)
             ? null
             : extraModPathsCsv.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         return new DebugSessionStartRequest(
-            modPath, version, mode, includeInstalledModpack, extraMods, buildCode, keepLogs, timeoutSeconds, maxLifetimeSeconds);
+            modPath, version, mode, includeInstalledModpack, extraMods, buildCode, keepLogs, timeoutSeconds, maxLifetimeSeconds, autoOpClient);
     }
 
     private Task<DebugSessionActionResult?> DispatchProbeTooltipAsync(string sid, JObject? payload, string side, CancellationToken cancellationToken)

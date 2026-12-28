@@ -303,4 +303,29 @@ public sealed class ModPackagerTests : IDisposable
         var err = tool.PackageMod(Path.Combine(_tempRoot, "missing-mod"));
         Assert.StartsWith("ERROR:", err);
     }
+
+    [Fact]
+    public void PackageMod_ExcludesStrayScriptExtensions()
+    {
+        var modDir = CreateContentMod("scriptmod", "1.0.0");
+        string[] scripts = ["build.py", "build.pyc", "deploy.ps1", "run.sh", "fix.bat", "helper.cmd"];
+        foreach (var s in scripts)
+        {
+            File.WriteAllText(Path.Combine(modDir, s), "script-content");
+        }
+
+        var outZip = Path.Combine(_tempRoot, "scriptmod.zip");
+        var report = _packager.PackageMod(new ModPackageRequest(
+            ModPath: modDir,
+            OutputPath: outZip,
+            BuildCode: false,
+            ValidateFirst: false));
+
+        Assert.True(report.IsSuccess, report.SummaryMessage);
+        using var zip = ZipFile.OpenRead(outZip);
+        foreach (var s in scripts)
+        {
+            Assert.DoesNotContain(zip.Entries, e => string.Equals(e.FullName, s, StringComparison.OrdinalIgnoreCase));
+        }
+    }
 }

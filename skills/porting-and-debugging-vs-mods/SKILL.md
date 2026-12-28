@@ -26,8 +26,8 @@ Never raw-grep large modpack logs, edit live `VintagestoryData/Mods` (`BR-07`), 
 
 3. **Simulate Patches (`vs_simulate_patches`):** Use `includeInstalledModpack: true` (or `extraModPathsCsv`) to catch modpack load-order collisions and shifted indices.
 4. **Smoke Test (`vs_run_smoke_test`):** Layer modpacks via `extraModPathsCsv` in `sandbox/runs/` (`BR-07`). `mode: "server"` for server/universal; `mode: "client"` for `"side": "Client"` (`BR-08`). For live desktop playtests, use isolated `--dataPath="<temp>/clean_data"` with only the `.zip` in `Mods/` so `%appdata%\VintagestoryData\Mods` won't pollute logs.
-5. **Interactive Debug (`vs_debug_session`):** Loopback session (`127.0.0.1` + ephemeral token). Client runs on a muted hidden Win32 desktop (`VSMOD_HIDDEN_DESKTOP=0` opt-out); `screenshot` captures full HUD/GUI (`EnumRenderStage.Done`). **Test real interactions, not only commands** (`interact_block`, `held_interact`, `read_gui`, `list_guis`/`click_button`/`open_gui`, `trigger_hotkey`) and collect proof before claiming a fix. Always `stop`.
-6. **Analyze Logs (`vs_analyze_logs`):** Pass `targetModId` across server/client logs to isolate mod errors from modpack noise.
+5. **Interactive Debug (`vs_debug_session`):** Loopback session (`127.0.0.1` + token); client uses muted hidden desktop (`VSMOD_HIDDEN_DESKTOP=0` opt-out); `screenshot` uses `EnumRenderStage.Done`. `multiplayer` auto-ops client (`autoOpClient: true`). Client-only `interact` (`set_active_slot`, `held_interact`, GUIs) fails fast on `side='server'`. `held_interact` takes `holdDurationMs`; `wait_ticks` auto-scales timeout (`timeoutMs` override). Test real interactions, not only commands; always `stop`.
+6. **Analyze Logs (`vs_analyze_logs`):** Pass `targetModId` to isolate mod errors. Use `vs_search_assets`/`vs_read_asset`, never guessed disk `assets/` paths.
 
 ## Runtime Traps & Manual Client Playtests
 

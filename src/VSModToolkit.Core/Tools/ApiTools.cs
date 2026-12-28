@@ -14,7 +14,7 @@ public sealed class ApiTools(InstallRegistryService registry, ApiIndexService ap
     [Description(
         "Search indexed C# types, base classes, XML doc summaries (VintagestoryAPI.xml), members, and 1.23 polymorphic $type definitions " +
         "(e.g. AbilityAsset, StateTreeAsset, ActionDefinition, ModSystem, BlockBehavior) across VintagestoryAPI, VintagestoryLib, VSEssentials, VSSurvivalMod, VSCreativeMod, 0Harmony, and protobuf-net. " +
-        "Call vs_decompile_type with the matched FullTypeName to inspect exact C# implementation.")]
+        "Call vs_decompile_type with the matched FullTypeName to inspect exact C# implementation. Never guess fullTypeName or member names before searching here.")]
     public string SearchApi(
         [Description("Optional search text matching type name, base type, XML summary, or member names.")] string? query = null,
         [Description("Optional assembly filter (e.g. 'VintagestoryAPI', 'VSEssentials', 'VSSurvivalMod', '0Harmony').")] string? assemblyName = null,
@@ -82,7 +82,7 @@ public sealed class ApiTools(InstallRegistryService registry, ApiIndexService ap
     [McpServerTool(Name = "vs_decompile_type", Title = "Decompile Vintage Story C# Type or Member")]
     [Description(
         "Decompile a Vintage Story API or vanilla mod C# type (or specific method/property via memberName) into readable C# source using ICSharpCode.Decompiler (ILSpy). " +
-        "Call vs_search_api first to locate the exact fullTypeName. Use parameter 'fullTypeName' (not 'typeName').")]
+        "ALWAYS call vs_search_api first to locate the exact fullTypeName (avoid repeated miss guesses). Use parameter 'fullTypeName' (not 'typeName').")]
     public string DecompileType(
         [Description("Exact full type name (e.g. 'Vintagestory.ServerMods.NoObf.ModJsonPatchLoader').")] string? fullTypeName = null,
         [Description("Optional member name to decompile only matching methods/properties/fields (e.g. 'ApplyPatch').")] string? memberName = null,

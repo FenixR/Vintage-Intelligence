@@ -5,7 +5,7 @@ description: Use when writing, compiling, or refactoring Vintage Story C# code m
 
 # Building Vintage Story C# Code Mods (Tiers 4–6, `.NET 10`)
 
-Scaffold new C# mods via `vs_scaffold_mod` (`template: "code"`). Always inspect target vanilla classes via `vs_search_api` and `vs_decompile_type` before overriding methods or writing `[HarmonyPatch]`.
+Scaffold C# mods via `vs_scaffold_mod` (`template: "code"`). Always run `vs_search_api` before `vs_decompile_type` (never guess types/members) and `vs_search_assets`/`vs_read_asset` (never guess disk paths).
 
 ## `.csproj` Rules
 
@@ -60,7 +60,7 @@ For server-side logic without singleplayer `SIDE-DISABLED` warnings, set `"side"
 
 - Classic `.sln` (`dotnet new sln --format sln`), `<ProjectReference>` to mod `.csproj`, `coverlet.collector` `6.0.4`.
 - Offline restore: `dotnet restore --source "$env:USERPROFILE\.nuget\packages"`.
-- **Logic vs glue:** Put parsing, math, validation, and state transitions in pure C# helpers (no VS/`HarmonyLib`/`Cairo`/`OpenTK` deps) for headless unit tests; keep `ModSystem`, `BlockEntity`, and `[HarmonyPatch]` hooks as thin adapters tested via `vs_debug_session`.
+- **Logic vs glue:** Keep parsing, math, validation, and state transitions in pure C# helpers for headless unit tests; keep `ModSystem`, `BlockEntity`, and `[HarmonyPatch]` hooks thin (tested via `vs_debug_session`).
 
 ## Mandatory Verification Gate
 

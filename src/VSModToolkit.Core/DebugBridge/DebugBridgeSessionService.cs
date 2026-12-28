@@ -235,6 +235,8 @@ public sealed class DebugBridgeSessionService
                 ctx, modSearchDirs, token, maxLifetimeSec, timeoutSec, clientWorldName, serverPort, clientPort, pids, cancellationToken)
                 .ConfigureAwait(false);
 
+            var autoOpNote = await TryAutoOpIfEnabledAsync(ctx, request, serverPort, clientPort, token, cancellationToken).ConfigureAwait(false);
+
             var createdUtc = DateTime.UtcNow;
             var descriptor = new DebugSessionDescriptor(
                 ctx.SessionId, pids.MainPid, pids.CompanionPid, ctx.Mode, ctx.Profile.VersionId, ctx.ModId, ctx.ModSide,
@@ -247,7 +249,7 @@ public sealed class DebugBridgeSessionService
             clientLease?.TransferOwnership(pids.MainPid, pids.CompanionPid, descriptor.ExpiresAtUtc);
             var safeSummary = $"Started {ctx.Mode} debug session '{ctx.SessionId}' on {ctx.Profile.VersionId}" +
                               (ctx.ModId is not null ? $" (mod '{ctx.ModId}')" : "") +
-                              $". Expires {descriptor.ExpiresAtUtc:HH:mm:ss} UTC.{clientLease?.FormatWaitNote() ?? ""}";
+                              $". Expires {descriptor.ExpiresAtUtc:HH:mm:ss} UTC.{autoOpNote}{clientLease?.FormatWaitNote() ?? ""}";
             return new DebugSessionActionResult(true, "start", ctx.SessionId, safeSummary, SanitizeDescriptorForOutput(descriptor));
         }
         catch (Exception ex)
@@ -410,8 +412,69 @@ public sealed class DebugBridgeSessionService
         return DispatchBridgePostAsync(sessionId, action, route, side, body, cancellationToken, actionHint);
     }
 
-    public Task<DebugSessionActionResult> WaitTicksAsync(string sessionId, int ticks = 10, string side = "auto", CancellationToken cancellationToken = default) =>
-        DispatchBridgePostAsync(sessionId, "wait_ticks", "/wait_ticks", side, new JObject { ["ticks"] = Math.Clamp(ticks, 1, 200) }, cancellationToken);
+    private async Task<string> TryAutoOpIfEnabledAsync(
+        StartContext ctx,
+        DebugSessionStartRequest request,
+        int? serverPort,
+        int? clientPort,
+        string token,
+        CancellationToken cancellationToken)
+    {
+        if (ctx.Mode != "multiplayer" || !request.AutoOpClient || !serverPort.HasValue || !clientPort.HasValue)
+        {
+            return "";
+        }
+
+        try
+        {
+            var playerName = await QueryClientPlayerNameAsync(clientPort.Value, token, cancellationToken).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(playerName))
+            {
+                return " Auto-op skipped (client playerName unavailable).";
+            }
+
+            var opResp = await _httpClient.SendAsync(
+                serverPort.Value, token, "POST", "/exec",
+                new JObject { ["command"] = $"/op {playerName}", ["waitMs"] = 100 },
+                TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
+            return opResp.Ok
+                ? $" Auto-opped '{playerName}'."
+                : $" Auto-op failed for '{playerName}': {opResp.Error}";
+        }
+        catch (Exception ex)
+        {
+            return $" Auto-op skipped ({ex.Message}).";
+        }
+    }
+
+    private async Task<string?> QueryClientPlayerNameAsync(int clientPort, string token, CancellationToken cancellationToken)
+    {
+        for (int attempt = 0; attempt < 5; attempt++)
+        {
+            var inspect = await _httpClient.SendAsync(
+                clientPort, token, "POST", "/inspect",
+                new JObject { ["target"] = "player" },
+                TimeSpan.FromSeconds(5), cancellationToken).ConfigureAwait(false);
+            var playerName = inspect.Ok ? inspect.Data?.Value<string>("playerName") : null;
+            if (!string.IsNullOrWhiteSpace(playerName)) return playerName;
+            if (attempt < 4) await Task.Delay(250, cancellationToken).ConfigureAwait(false);
+        }
+        return null;
+    }
+
+    public Task<DebugSessionActionResult> WaitTicksAsync(string sessionId, int ticks = 10, string side = "auto", CancellationToken cancellationToken = default, int? timeoutMs = null)
+    {
+        var clampedTicks = Math.Clamp(ticks, 1, 200);
+        var effectiveTimeoutMs = DebugBridgeModTemplate.ComputeWaitTicksTimeoutMs(clampedTicks, timeoutMs);
+        var body = new JObject
+        {
+            ["ticks"] = clampedTicks,
+            ["timeoutMs"] = effectiveTimeoutMs
+        };
+        return DispatchBridgePostAsync(
+            sessionId, "wait_ticks", "/wait_ticks", side, body, cancellationToken,
+            httpTimeout: TimeSpan.FromMilliseconds(effectiveTimeoutMs + 5_000));
+    }
 
     public async Task<DebugSessionActionResult> CaptureScreenshotAsync(
         string sessionId,
@@ -591,7 +654,7 @@ public sealed class DebugBridgeSessionService
         var reqSide = (side ?? "auto").Trim().ToLowerInvariant();
         if (reqSide is "server" or "client")
         {
-            return ResolveExplicitSide(desc, reqSide, out resolvedSide, out error);
+            return ResolveExplicitSide(desc, actionHint, reqSide, out resolvedSide, out error);
         }
 
         if (reqSide != "auto")
@@ -604,9 +667,18 @@ public sealed class DebugBridgeSessionService
         return ResolveAutoSide(desc, actionHint, out resolvedSide, out error);
     }
 
-    private static int? ResolveExplicitSide(DebugSessionDescriptor desc, string reqSide, out string resolvedSide, out string? error)
+    private static int? ResolveExplicitSide(DebugSessionDescriptor desc, string actionHint, string reqSide, out string resolvedSide, out string? error)
     {
         resolvedSide = reqSide;
+        if (reqSide == "server" &&
+            actionHint.StartsWith("interact:", StringComparison.OrdinalIgnoreCase) &&
+            ClientPreferredActions.Contains(actionHint))
+        {
+            var kind = actionHint["interact:".Length..];
+            error = $"Interaction '{kind}' is client-only and cannot run on side='server'. Use side='auto' or side='client'.";
+            return null;
+        }
+
         var port = reqSide == "server" ? desc.ServerPort : desc.ClientPort;
         error = port.HasValue ? null : $"Session '{desc.SessionId}' has no {reqSide} bridge.";
         return port;
@@ -633,7 +705,8 @@ public sealed class DebugBridgeSessionService
         string side,
         JObject body,
         CancellationToken cancellationToken,
-        string? actionHint = null)
+        string? actionHint = null,
+        TimeSpan? httpTimeout = null)
     {
         var (desc, err) = LoadLiveDescriptor(sessionId);
         if (desc is null)
@@ -647,7 +720,7 @@ public sealed class DebugBridgeSessionService
             return new DebugSessionActionResult(false, action, sessionId, portErr!);
         }
 
-        var resp = await _httpClient.SendAsync(port.Value, desc.Token, "POST", route, body, TimeSpan.FromSeconds(20), cancellationToken).ConfigureAwait(false);
+        var resp = await _httpClient.SendAsync(port.Value, desc.Token, "POST", route, body, httpTimeout ?? TimeSpan.FromSeconds(20), cancellationToken).ConfigureAwait(false);
         return ToActionResult(action, sessionId, resolvedSide, resp);
     }
 
@@ -729,17 +802,44 @@ public sealed class DebugBridgeSessionService
     {
         try
         {
-            var report = _logAnalyzer.AnalyzeLogsIfPresent(logDir, null);
-            var first = report?.Findings.FirstOrDefault(f => f.Severity == Logging.LogFindingSeverity.Fatal)
-                        ?? report?.Findings.FirstOrDefault(f => f.Severity == Logging.LogFindingSeverity.Error);
-            if (first is null) return null;
-            var msg = first.Message.Length > 240 ? first.Message[..237] + "..." : first.Message;
-            return $"[{first.LogFile}:{first.Line}] {msg}";
+            return FormatFirstLogError(_logAnalyzer.AnalyzeLogsIfPresent(logDir, null));
         }
         catch
         {
             return null;
         }
+    }
+
+    internal static string? FormatFirstLogError(LogAnalysisReport? report)
+    {
+        var first = report?.Findings.FirstOrDefault(f => f.Severity == Logging.LogFindingSeverity.Fatal)
+                    ?? report?.Findings.FirstOrDefault(f => f.Severity == Logging.LogFindingSeverity.Error);
+        if (first is null) return null;
+
+        var msg = first.Message.Length > 600 ? first.Message[..597] + "..." : first.Message;
+        var frame = ExtractFirstStackFrame(first.Message);
+        if (frame is not null && !msg.Contains(frame, StringComparison.Ordinal))
+        {
+            msg = $"{msg} | {frame}";
+        }
+        return $"[{first.LogFile}:{first.Line}] {msg}";
+    }
+
+    private static string? ExtractFirstStackFrame(string message)
+    {
+        if (string.IsNullOrEmpty(message)) return null;
+        var idx = message.IndexOf(" at ", StringComparison.Ordinal);
+        if (idx < 0)
+        {
+            idx = message.IndexOf("\nat ", StringComparison.Ordinal);
+            if (idx >= 0) idx++;
+        }
+        if (idx < 0) return null;
+
+        var tail = message[(idx + (message[idx] == ' ' ? 1 : 0))..];
+        var end = tail.IndexOfAny(['\r', '\n']);
+        var line = (end >= 0 ? tail[..end] : tail).Trim();
+        return line.Length > 200 ? line[..197] + "..." : line;
     }
 
     private static bool LogDirContainsClientAuthRequired(string logDir)

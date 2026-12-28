@@ -938,4 +938,97 @@ public sealed class DebugBridgeTests : IDisposable
         Assert.Contains("First error: [server-main.log:1]", errRes.Summary);
         Assert.DoesNotContain("...", errRes.Summary);
     }
+
+    [Fact]
+    public void FormatFirstLogError_WidensTo600Chars_AndAppendsFirstStackFrame()
+    {
+        var padded = new string('x', 620);
+        var msgWithFrame = $"NullReferenceException: ShaderRegistry boom {padded}\n   at Vintagestory.Client.ShaderRegistry.Init() in ShaderRegistry.cs:line 42";
+        var finding = new LogFinding(
+            LogFindingSeverity.Fatal, "Exception", null, false, "client-crash.log", 7, "22:57:26", msgWithFrame);
+        var report = new LogAnalysisReport(
+            _tempRoot, ["client-crash.log"], "1.23.0-pre.3", null, [], [], null,
+            new SmokeMilestones(false, false, false, false, false),
+            [finding], 1, 0, 0, 0, 1, 0, 1);
+
+        var formatted = DebugBridgeSessionService.FormatFirstLogError(report);
+        Assert.NotNull(formatted);
+        Assert.Contains("[client-crash.log:7]", formatted);
+        Assert.Contains("ShaderRegistry boom", formatted);
+        Assert.Contains("at Vintagestory.Client.ShaderRegistry.Init()", formatted);
+        Assert.Contains("...", formatted);
+    }
+
+    [Theory]
+    [InlineData("interact:set_active_slot", "set_active_slot")]
+    [InlineData("interact:held_interact", "held_interact")]
+    [InlineData("interact:click_button", "click_button")]
+    public void MultiplayerSession_ExplicitServerRejectsClientOnlyInteract(string actionHint, string expectedKind)
+    {
+        var desc = new DebugSessionDescriptor(
+            "dbg_mp", 10, 11, "multiplayer", "test123", null, null,
+            ServerPort: 50001, ClientPort: 50002, Token: "tok",
+            RunDir: _tempRoot, DataPath: _tempRoot, LogPath: _tempRoot,
+            ClientLogPath: _tempRoot, ClientWorldName: null,
+            DateTime.UtcNow, DateTime.UtcNow.AddMinutes(5), false);
+
+        var port = DebugBridgeSessionService.ResolveTargetPort(desc, actionHint, "server", out var resolvedSide, out var error);
+        Assert.Null(port);
+        Assert.Equal("server", resolvedSide);
+        Assert.NotNull(error);
+        Assert.Contains(expectedKind, error);
+        Assert.Contains("side='auto'", error);
+        Assert.Contains("side='client'", error);
+    }
+
+    [Fact]
+    public async Task MultiplayerSession_AutoOpsConnectedClient_ByDefault_AndRespectsOptOut()
+    {
+        var profile = _registry.ResolveInstall("test123");
+        PreSeedBridgeCache(profile);
+        Directory.CreateDirectory(_paths.SandboxClientDataDirectory);
+        File.WriteAllText(Path.Combine(_paths.SandboxClientDataDirectory, "clientsettings.json"), "{}");
+
+        var http = new FakeBridgeHttpClient
+        {
+            Handler = (_, _, path, body) =>
+            {
+                if (path == "/inspect" && body?.Value<string>("target") == "player")
+                    return new DebugBridgeResponse(true, "client", new JObject { ["playerName"] = "SandboxTester" }, null, null, null);
+                if (path == "/exec")
+                    return new DebugBridgeResponse(true, "server", new JObject { ["executed"] = body?.Value<string>("command") }, null, null, null);
+                return new DebugBridgeResponse(true, "server", new JObject { ["ready"] = true }, null, null, null);
+            }
+        };
+        var launcher = new FakeProcessLauncher();
+        var service = new DebugBridgeSessionService(_registry, _logAnalyzer, _hygiene, http, launcher, _paths);
+
+        var mp = await service.StartSessionAsync(new DebugSessionStartRequest(Mode: "multiplayer", Version: "test123", TimeoutSeconds: 20));
+        Assert.True(mp.IsSuccess, mp.Summary);
+        Assert.Contains("Auto-opped 'SandboxTester'", mp.Summary);
+        Assert.Contains(http.Calls, c => c.Path == "/exec" && c.Body?.Value<string>("command") == "/op SandboxTester");
+        await service.StopSessionAsync(mp.SessionId!);
+
+        http.Calls.Clear();
+        var mpNoOp = await service.StartSessionAsync(new DebugSessionStartRequest(Mode: "multiplayer", Version: "test123", TimeoutSeconds: 20, AutoOpClient: false));
+        Assert.True(mpNoOp.IsSuccess, mpNoOp.Summary);
+        Assert.DoesNotContain(http.Calls, c => c.Path == "/exec");
+        await service.StopSessionAsync(mpNoOp.SessionId!);
+    }
+
+    [Fact]
+    public void DebugBridgeModTemplate_WaitTicksScaling_NreHint_AndHeldInteractHold()
+    {
+        Assert.Equal(15_000, DebugBridgeModTemplate.ComputeWaitTicksTimeoutMs(10));
+        Assert.Equal(30_000, DebugBridgeModTemplate.ComputeWaitTicksTimeoutMs(200));
+        Assert.Equal(45_000, DebugBridgeModTemplate.ComputeWaitTicksTimeoutMs(50, requestedTimeoutMs: 45_000));
+        Assert.Equal(120_000, DebugBridgeModTemplate.ComputeWaitTicksTimeoutMs(200, requestedTimeoutMs: 999_999));
+
+        var source = DebugBridgeModTemplate.BuildSourceCode();
+        Assert.Contains("/gamemode or /entity spawn", source);
+        Assert.Contains("ticksElapsed={elapsed}/{targetTicks}", source);
+        Assert.Contains("HandleHeldInteractAsync", source);
+        Assert.Contains("OnHeldInteractStep", source);
+        Assert.Contains("holdDurationMs", source);
+    }
 }
