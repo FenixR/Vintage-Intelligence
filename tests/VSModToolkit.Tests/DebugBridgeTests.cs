@@ -1035,5 +1035,9 @@ public sealed class DebugBridgeTests : IDisposable
         Assert.Contains("EnumHandInteractNw.StopHeldItemUse", source);
         Assert.Contains("EnumHandInteractNw.CancelHeldItemUse", source);
         Assert.Contains("serverSynced = sentStart", source);
+        Assert.Contains("InWorldMouseButton", source);
+        Assert.Contains("MouseWorldInteractAnyway", source);
+        Assert.Contains("controls.UsingBeginMS", source);
+        Assert.Contains("gameDriven = true", source);
     }
 }

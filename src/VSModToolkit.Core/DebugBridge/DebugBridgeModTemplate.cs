@@ -2009,6 +2009,15 @@ public static class DebugBridgeModTemplate
                     bool sentStart = false;
                     BlockSelection activeBlockSel = null;
                     EntityControls activeControls = null;
+                    MouseButtonState heldMouse = null;
+                    bool prevRight = false, prevAnyway = false;
+                    void RestoreMouse()
+                    {
+                        if (heldMouse == null) return;
+                        heldMouse.Right = prevRight;
+                        ((ICoreClientAPI)_capiObj).Input.MouseWorldInteractAnyway = prevAnyway;
+                        heldMouse = null;
+                    }
 
                     _api.Event.EnqueueMainThreadTask(() =>
                     {
@@ -2045,6 +2054,17 @@ public static class DebugBridgeModTemplate
                                 controls.HandUse = EnumHandInteract.HeldItemInteract;
                                 controls.UsingCount = 0;
                                 sentStart = _capiObj != null && SendHeldInteractPacket(_capiObj, blockSel, EnumHandInteractNw.StartHeldItemUse, true);
+                                if (sentStart)
+                                {
+                                    // The game's client loop cancels the use unless the right mouse is held; hold it so the game itself steps, releases and sends StopHeldItemUse.
+                                    var input = ((ICoreClientAPI)_capiObj).Input;
+                                    heldMouse = input.InWorldMouseButton;
+                                    prevRight = heldMouse.Right;
+                                    prevAnyway = input.MouseWorldInteractAnyway;
+                                    heldMouse.Right = true;
+                                    input.MouseWorldInteractAnyway = true;
+                                    controls.UsingBeginMS = _api.World.ElapsedMilliseconds;
+                                }
                             }
                             var startedUtc = DateTime.UtcNow;
                             int steps = 0;
@@ -2056,6 +2076,27 @@ public static class DebugBridgeModTemplate
                                     double elapsedMs = (DateTime.UtcNow - startedUtc).TotalMilliseconds;
                                     float secondsUsed = (float)(elapsedMs / 1000.0);
                                     steps++;
+                                    if (heldMouse != null)
+                                    {
+                                        if (elapsedMs >= holdDurationMs) heldMouse.Right = false;
+                                        if (elapsedMs >= holdDurationMs && controls.HandUse == EnumHandInteract.None)
+                                        {
+                                            _api.Event.UnregisterGameTickListener(listenerId);
+                                            RestoreMouse();
+                                            tcs.TrySetResult(OkPayload(new
+                                            {
+                                                handling = handling.ToString(),
+                                                stopped = true,
+                                                serverSynced = true,
+                                                gameDriven = true,
+                                                holdDurationMs,
+                                                secondsUsed,
+                                                steps = controls.UsingCount,
+                                                activeSlot = DescribeSlot(slot)
+                                            }));
+                                        }
+                                        return;
+                                    }
                                     if (handling != EnumHandHandling.NotHandled)
                                     {
                                         controls.UsingCount++;
@@ -2094,6 +2135,7 @@ public static class DebugBridgeModTemplate
                                 catch (Exception ex)
                                 {
                                     _api.Event.UnregisterGameTickListener(listenerId);
+                                    RestoreMouse();
                                     if (activeControls != null) activeControls.HandUse = EnumHandInteract.None;
                                     if (sentStart && _capiObj != null)
                                     {
@@ -2118,6 +2160,7 @@ public static class DebugBridgeModTemplate
                             _api.Event.EnqueueMainThreadTask(() =>
                             {
                                 _api.Event.UnregisterGameTickListener(listenerId);
+                                RestoreMouse();
                                 if (activeControls != null) activeControls.HandUse = EnumHandInteract.None;
                                 if (sentStart && _capiObj != null)
                                 {
