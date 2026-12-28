@@ -642,10 +642,11 @@ public sealed class DebugBridgeSessionService
 
     private async Task TrySendGracefulShutdownAsync(DebugSessionDescriptor desc, CancellationToken cancellationToken)
     {
-        if (!desc.ServerPort.HasValue || !_launcher.IsProcessAlive(desc.Pid)) return;
+        var shutdownPort = desc.ServerPort ?? desc.ClientPort;
+        if (!shutdownPort.HasValue || !_launcher.IsProcessAlive(desc.Pid)) return;
         try
         {
-            await _httpClient.SendAsync(desc.ServerPort.Value, desc.Token, "POST", "/shutdown", new JObject(), TimeSpan.FromSeconds(5), cancellationToken).ConfigureAwait(false);
+            await _httpClient.SendAsync(shutdownPort.Value, desc.Token, "POST", "/shutdown", new JObject(), TimeSpan.FromSeconds(5), cancellationToken).ConfigureAwait(false);
         }
         catch
         {

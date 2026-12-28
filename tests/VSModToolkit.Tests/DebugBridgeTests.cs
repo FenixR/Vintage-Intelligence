@@ -1040,6 +1040,8 @@ public sealed class DebugBridgeTests : IDisposable
         Assert.Contains("MouseWorldInteractAnyway", source);
         Assert.Contains("controls.UsingBeginMS", source);
         Assert.Contains("gameDriven = true", source);
+        Assert.Contains("LeaveAndSaveSinglePlayerWorld", source);
+        Assert.Contains("DestroyGameSession", source);
     }
 
     [Fact]
@@ -1111,6 +1113,7 @@ public sealed class DebugBridgeTests : IDisposable
 
         var stopped = await service.StopSessionAsync(started.SessionId!);
         Assert.True(stopped.IsSuccess, stopped.Summary);
+        Assert.Contains(http.Calls, c => c.Path == "/shutdown");
         Assert.True(File.Exists(saveFile));
         Assert.False(Directory.Exists(unpackDir));
 

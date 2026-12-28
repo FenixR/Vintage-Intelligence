@@ -277,6 +277,14 @@ public static class DebugBridgeModTemplate
                         {
                             _sapi.Event.EnqueueMainThreadTask(() => _sapi.Server.ShutDown(), "vsmodbridge-watchdog");
                         }
+                        else if (_api is ICoreClientAPI capi && capi.IsSinglePlayer)
+                        {
+                            capi.Event.EnqueueMainThreadTask(() =>
+                            {
+                                try { LeaveAndSaveSinglePlayerWorld(capi); }
+                                finally { Environment.Exit(0); }
+                            }, "vsmodbridge-shutdown");
+                        }
                         else
                         {
                             Environment.Exit(0);
@@ -285,6 +293,50 @@ public static class DebugBridgeModTemplate
                     catch
                     {
                         Environment.Exit(0);
+                    }
+                }
+
+                private static void LeaveAndSaveSinglePlayerWorld(ICoreClientAPI capi)
+                {
+                    var game = capi.World;
+                    if (game == null) return;
+                    var gt = game.GetType();
+                    try
+                    {
+                        var sendLeave = gt.GetMethod("SendLeave", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, new[] { typeof(int) }, null);
+                        sendLeave?.Invoke(game, new object[] { 0 });
+                    }
+                    catch { }
+
+                    var destroy2 = gt.GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+                        .FirstOrDefault(m => m.Name == "DestroyGameSession" && m.GetParameters().Length == 2);
+                    if (destroy2 != null)
+                    {
+                        var exitModeType = destroy2.GetParameters()[1].ParameterType;
+                        var exitModeVal = exitModeType.IsEnum ? Enum.Parse(exitModeType, "SoftExit") : null;
+                        destroy2.Invoke(game, new object[] { false, exitModeVal! });
+                        WaitForSinglePlayerServerStop(game);
+                        return;
+                    }
+
+                    var destroy1 = gt.GetMethod("DestroyGameSession", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, new[] { typeof(bool) }, null);
+                    destroy1?.Invoke(game, new object[] { false });
+                    WaitForSinglePlayerServerStop(game);
+                }
+
+                private static void WaitForSinglePlayerServerStop(object game)
+                {
+                    var gt = game.GetType();
+                    var platform = gt.GetProperty("Platform", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(game)
+                                   ?? gt.GetField("Platform", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(game);
+                    var isRunningProp = platform?.GetType().GetProperty("IsServerRunning", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                    if (isRunningProp == null) { Thread.Sleep(2000); return; }
+
+                    var deadline = DateTime.UtcNow.AddSeconds(12);
+                    while (DateTime.UtcNow < deadline)
+                    {
+                        if (isRunningProp.GetValue(platform) is bool running && !running) return;
+                        Thread.Sleep(50);
                     }
                 }
 
