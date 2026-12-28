@@ -1,6 +1,6 @@
 # VintageStoryModding (`VSModToolkit`) — Agent Instructions
 
-Last update-context: 26-12-27 22:13
+Last update-context: 26-12-27 22:38
 
 ## Stack & Layout
 - **Runtime:** `.NET 10.0` (`net10.0`, C#).
@@ -9,7 +9,7 @@ Last update-context: 26-12-27 22:13
   - `src/VSModToolkit.MCP/` — Stdio MCP server (`ModelContextProtocol`). All console logging MUST route to `stderr` so `stdout` stays pure JSON-RPC.
   - `src/VSModToolkit.CLI/` — Reflection-driven CLI (`vsmod`) that auto-mirrors every `[McpServerTool]` in `Core`. Never add manual per-tool wiring in `CLI`.
   - `tests/VSModToolkit.Tests/` — `xUnit` + `FsCheck.Xunit` tests (`scripts/test.ps1`). Set `$env:VINTAGE_STORY` to a local VS folder to include live integration tests.
-  - `scripts/` — `build.ps1`, `test.ps1`, `publish.ps1`, `setup.ps1` (plus local gitignored `scripts/localpublish.ps1` & `.agents/skills/local-vs-dev-workflow/`, `.agents/skills/local-audit-vsmodtoolkit/`).
+  - `scripts/` — `build.ps1`, `test.ps1`, `publish.ps1`, `setup.ps1` (plus local gitignored `scripts/localpublish.ps1` & `.agents/skills/local-vs-dev-workflow/`, `.agents/skills/local-audit-vsmodtoolkit/`, `.agents/skills/local-vs-plan-feature/`).
   - `templates/` — Embedded Tier 1–6 mod scaffolds (`theme`, `content`, `code` targeting `net10.0`).
   - `skills/` — 4 TDD-verified cross-harness skills (`modding-vintage-story`, `authoring-vs-json-assets`, `building-vs-code-mods`, `porting-and-debugging-vs-mods`).
   - `plugin.json`, `.claude-plugin/plugin.json`, `mcp_config.json`, `.mcp.json.example`, `assets/logo.svg`, `assets/logo.png`, `README.md` — Cross-harness plugin, MCP manifests & full documentation.
