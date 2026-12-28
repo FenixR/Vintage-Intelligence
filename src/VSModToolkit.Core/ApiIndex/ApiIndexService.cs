@@ -193,6 +193,7 @@ public sealed class ApiIndexService(InstallRegistryService _registry)
         int total;
         using (var countCmd = conn.CreateCommand())
         {
+            // safe-anything:ignore code.sql-injection -- whereSql holds hardcoded clauses with $ parameters
             countCmd.CommandText = $"SELECT COUNT(*) FROM api_types t {whereSql};";
             foreach (var (n, v) in parameters) countCmd.Parameters.AddWithValue(n, v);
             try
@@ -294,6 +295,7 @@ public sealed class ApiIndexService(InstallRegistryService _registry)
         using var cmd = conn.CreateCommand();
         var whereSql = string.IsNullOrWhiteSpace(assemblyName) ? "" : "WHERE lower(assembly_name) = lower($asm)";
         if (!string.IsNullOrWhiteSpace(assemblyName)) cmd.Parameters.AddWithValue("$asm", assemblyName.Trim());
+        // safe-anything:ignore code.sql-injection -- whereSql is empty or a static $asm predicate
         cmd.CommandText = $"SELECT DISTINCT full_type_name FROM api_types {whereSql} LIMIT 25000;";
         using var r = cmd.ExecuteReader();
         while (r.Read()) candidates.Add(r.GetString(0));

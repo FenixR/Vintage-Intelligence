@@ -237,6 +237,7 @@ public sealed class AssetIndexService(InstallRegistryService _registry)
         int total;
         using (var countCmd = conn.CreateCommand())
         {
+            // safe-anything:ignore code.sql-injection -- whereSql holds hardcoded clauses with $ parameters
             countCmd.CommandText = $"SELECT COUNT(*) FROM assets a {whereSql};";
             foreach (var (n, v) in parameters) countCmd.Parameters.AddWithValue(n, v);
             total = Convert.ToInt32(countCmd.ExecuteScalar());
@@ -369,10 +370,12 @@ public sealed class AssetIndexService(InstallRegistryService _registry)
         var pathIn = AddInParameters(cmd, "$p", ExpandAssetPathAliases(normalized).Select(p => p.ToLowerInvariant()).ToArray());
         if (string.IsNullOrWhiteSpace(sourceModId))
         {
+            // safe-anything:ignore code.sql-injection -- pathIn is generated $p0..$pN placeholders
             cmd.CommandText = $"SELECT 1 FROM assets WHERE lower(full_asset_path) IN ({pathIn}) LIMIT 1;";
         }
         else
         {
+            // safe-anything:ignore code.sql-injection -- pathIn is generated $p0..$pN placeholders
             cmd.CommandText = $"SELECT 1 FROM assets WHERE lower(full_asset_path) IN ({pathIn}) AND lower(source_mod_id) = lower($mod) LIMIT 1;";
             cmd.Parameters.AddWithValue("$mod", sourceModId.Trim());
         }
@@ -393,10 +396,12 @@ public sealed class AssetIndexService(InstallRegistryService _registry)
         var escapedPrefix = EscapeLike(relPathPrefix.TrimStart('/').Replace('\\', '/').ToLowerInvariant()) + "%";
         if (string.IsNullOrWhiteSpace(sourceModId))
         {
+            // safe-anything:ignore code.sql-injection -- domainIn is generated $d0..$dN placeholders
             cmd.CommandText = $"SELECT 1 FROM assets WHERE domain IN ({domainIn}) AND extension = $ext AND lower(rel_path) LIKE $prefix ESCAPE '\\' LIMIT 1;";
         }
         else
         {
+            // safe-anything:ignore code.sql-injection -- domainIn is generated $d0..$dN placeholders
             cmd.CommandText = $"SELECT 1 FROM assets WHERE domain IN ({domainIn}) AND extension = $ext AND lower(source_mod_id) = lower($mod) AND lower(rel_path) LIKE $prefix ESCAPE '\\' LIMIT 1;";
             cmd.Parameters.AddWithValue("$mod", sourceModId.Trim());
         }
@@ -578,6 +583,7 @@ public sealed class AssetIndexService(InstallRegistryService _registry)
         if (!string.IsNullOrWhiteSpace(domain)) { where.Add("domain = $d"); cmd.Parameters.AddWithValue("$d", domain.Trim().ToLowerInvariant()); }
         if (!string.IsNullOrWhiteSpace(category)) { where.Add("category = $c"); cmd.Parameters.AddWithValue("$c", category.Trim().ToLowerInvariant()); }
         var whereSql = where.Count == 0 ? "" : "WHERE " + string.Join(" AND ", where);
+        // safe-anything:ignore code.sql-injection -- whereSql holds hardcoded clauses with $d/$c parameters
         cmd.CommandText = $"SELECT DISTINCT full_asset_path FROM assets {whereSql} LIMIT 25000;";
         using var r = cmd.ExecuteReader();
         while (r.Read()) candidates.Add(r.GetString(0));
@@ -727,9 +733,16 @@ public sealed class AssetIndexService(InstallRegistryService _registry)
 
     private static IReadOnlyList<string> ReadDistinctColumn(SqliteConnection conn, string column, int limit)
     {
+        var sql = column switch
+        {
+            "domain" => "SELECT DISTINCT domain FROM assets ORDER BY domain LIMIT $limit;",
+            "category" => "SELECT DISTINCT category FROM assets ORDER BY category LIMIT $limit;",
+            _ => throw new ArgumentOutOfRangeException(nameof(column), column, "Unsupported column.")
+        };
         var list = new List<string>();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = $"SELECT DISTINCT {column} FROM assets ORDER BY {column} LIMIT {limit};";
+        cmd.CommandText = sql;
+        cmd.Parameters.AddWithValue("$limit", limit);
         using var r = cmd.ExecuteReader();
         while (r.Read()) list.Add(r.GetString(0));
         return list;
