@@ -33,15 +33,15 @@ public sealed record ModPackageReport(
 
 public sealed class ModPackagerService(InstallRegistryService _registry, ModValidatorService _validator)
 {
-    private static readonly HashSet<string> ExcludedDirNames = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "src", "obj", "bin", ".git", ".vs", "node_modules", "merged-assets", "_notes", "temp", "logs", "reports"
-    };
-
     private static readonly HashSet<string> ExcludedExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
         ".csproj", ".sln", ".slnx", ".cs", ".user", ".suo",
         ".py", ".pyc", ".ps1", ".sh", ".bat", ".cmd"
+    };
+
+    private static readonly HashSet<string> AllowedRootFiles = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "modinfo.json", "modicon.png"
     };
 
     public ModPackageReport PackageMod(ModPackageRequest request)
@@ -226,34 +226,38 @@ public sealed class ModPackagerService(InstallRegistryService _registry, ModVali
     private static bool ShouldExclude(string relPath, bool includePdb)
     {
         var segments = relPath.Split('/');
-        for (int i = 0; i < segments.Length - 1; i++)
-        {
-            if (ExcludedDirNames.Contains(segments[i]))
-            {
-                return true;
-            }
-        }
-
         var fileName = segments[^1];
         var ext = Path.GetExtension(fileName);
+
         if (ExcludedExtensions.Contains(ext))
-        {
             return true;
-        }
-
         if (!includePdb && ext.Equals(".pdb", StringComparison.OrdinalIgnoreCase))
-        {
             return true;
-        }
-
         if (ext.Equals(".dll", StringComparison.OrdinalIgnoreCase) &&
             ModValidatorService.GameProvidedDlls.Contains(fileName))
-        {
             return true;
-        }
 
-        return false;
+        return !IsAllowedPackageEntry(segments, fileName, ext);
     }
+
+    private static bool IsAllowedPackageEntry(string[] segments, string fileName, string ext)
+    {
+        if (segments.Length > 1)
+            return segments[0].Equals("assets", StringComparison.OrdinalIgnoreCase);
+
+        if (AllowedRootFiles.Contains(fileName))
+            return true;
+        if (ext.Equals(".dll", StringComparison.OrdinalIgnoreCase) || ext.Equals(".pdb", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        return MatchesDocPrefix(fileName, "LICENSE") || MatchesDocPrefix(fileName, "README");
+    }
+
+    private static bool MatchesDocPrefix(string fileName, string prefix) =>
+        fileName.Equals(prefix, StringComparison.OrdinalIgnoreCase) ||
+        (fileName.Length > prefix.Length &&
+         fileName.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
+         fileName[prefix.Length] is '.' or '-' or '_');
 
     private static List<string> AddBuiltCodeEntries(
         string fullModDir,
