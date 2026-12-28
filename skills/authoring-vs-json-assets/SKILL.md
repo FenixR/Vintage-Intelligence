@@ -1,6 +1,6 @@
 ---
 name: authoring-vs-json-assets
-description: Use when authoring or editing Vintage Story JSON mods, theme overrides, compatibility folders, JsonPatch files, variantgroups, byType blocks/items, recipes, entities, wearables/armor, or 1.23 abilities and statetrees
+description: Use when authoring or editing Vintage Story JSON mods, theme overrides, compatibility folders, JsonPatch files, variantgroups, byType blocks/items, recipes (cooking, pot, pie, bread, quern, barrel, stew), handbook guides, creative tabs, lang translations, textures/tints, seeds/crops, entities, wearables/armor, or 1.23 abilities and statetrees
 ---
 
 # Authoring Vintage Story JSON Assets & Patches (Tiers 1–3)

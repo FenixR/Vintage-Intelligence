@@ -1,6 +1,6 @@
 ---
 name: building-vs-code-mods
-description: Use when writing, compiling, or refactoring Vintage Story C# code mods, ModSystem classes, custom Blocks/Items/Behaviors/BlockEntities, Protobuf network packets, Cairo GuiDialogs, or 0Harmony patches
+description: Use when writing, compiling, or refactoring Vintage Story C# code mods, csproj files, ModSystem classes, custom Blocks/Items/Behaviors/BlockEntities, right-click interactions, worldgen, map overlays, Universal/side isolation, config sync, Protobuf network packets, Cairo GuiDialogs, or 0Harmony patches
 ---
 
 # Building Vintage Story C# Code Mods (Tiers 4–6, `.NET 10`)

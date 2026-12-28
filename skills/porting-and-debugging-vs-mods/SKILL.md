@@ -1,6 +1,6 @@
 ---
 name: porting-and-debugging-vs-mods
-description: Use when upgrading or porting Vintage Story mods between 1.21, 1.22.7, and 1.23.0, diagnosing server or client crashes, resolving JsonPatch failures, or troubleshooting mod conflicts in multi-mod packs
+description: Use when upgrading or porting Vintage Story mods between 1.21, 1.22.7, and 1.23.0, diagnosing crashes/errors/non-working or non-connecting features, resolving JsonPatch failures, troubleshooting modpack conflicts, or running smoke tests, in-game/interactive playtests, clean datapath checks, and feature screenshots
 ---
 
 # Porting & Debugging Vintage Story Mods (`1.22.7` ↔ `1.23.0` & Modpacks)

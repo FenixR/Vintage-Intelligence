@@ -1,6 +1,6 @@
 ---
 name: modding-vintage-story
-description: Use when creating, modifying, patching, porting, or debugging any Vintage Story mod, asset, JSON patch, or C# ModSystem, or when choosing between JSON overrides, patches, and C# DLLs
+description: Use when creating, modifying, planning, patching, porting, or debugging any Vintage Story mod, feature, asset, JSON patch, or C# ModSystem, or choosing between JSON overrides, patches, and C# DLLs
 ---
 
 # Modding Vintage Story (1.22.7 & 1.23.0)
@@ -14,6 +14,10 @@ description: Use when creating, modifying, patching, porting, or debugging any V
 | 1–3 | Overrides, `JsonPatch`, JSON blocks/items/entities, 1.23 `abilities`/`statetrees` | `authoring-vs-json-assets` |
 | 4–6 | C# `ModSystem`, behaviors, Protobuf, Cairo GUI, `0Harmony` | `building-vs-code-mods` |
 | Any | Porting (`1.21`/`1.22.7`↔`1.23.0`), conflicts, crash/log triage | `porting-and-debugging-vs-mods` |
+
+## Before Editing
+
+Use any available planning, grilling, or design skill to resolve mechanics, tier, and parity before coding. Summarize in chat; detail the plan.
 
 ## Red Flags — STOP
 
