@@ -1031,9 +1031,9 @@ public sealed class DebugBridgeTests : IDisposable
         Assert.Contains("OnHeldInteractStep", source);
         Assert.Contains("holdDurationMs", source);
         Assert.Contains("SendHeldInteractPacket", source);
-        Assert.Contains("EnumHandInteractNw.StartHeldItemUse", source);
-        Assert.Contains("EnumHandInteractNw.StopHeldItemUse", source);
-        Assert.Contains("EnumHandInteractNw.CancelHeldItemUse", source);
+        Assert.Contains("HandInteractStartHeldItemUse = 0", source);
+        Assert.Contains("HandInteractCancelHeldItemUse = 1", source);
+        Assert.Contains("HandInteractStopHeldItemUse = 2", source);
         Assert.Contains("serverSynced = sentStart", source);
         Assert.Contains("InWorldMouseButton", source);
         Assert.Contains("MouseWorldInteractAnyway", source);

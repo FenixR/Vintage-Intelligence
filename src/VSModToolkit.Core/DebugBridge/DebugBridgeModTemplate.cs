@@ -1168,7 +1168,7 @@ public static class DebugBridgeModTemplate
                                 {
                                     controls.HandUse = EnumHandInteract.HeldItemInteract;
                                     controls.UsingCount = 0;
-                                    sentStart = _capiObj != null && SendHeldInteractPacket(_capiObj, blockSel, EnumHandInteractNw.StartHeldItemUse, true);
+                                    sentStart = _capiObj != null && SendHeldInteractPacket(_capiObj, blockSel, HandInteractStartHeldItemUse, true);
                                 }
                                 bool stopped = false;
                                 if (body.Value<bool?>("callStop") ?? false)
@@ -1186,7 +1186,7 @@ public static class DebugBridgeModTemplate
                                     }
                                     if (sentStart && _capiObj != null)
                                     {
-                                        SendHeldInteractPacket(_capiObj, blockSel, EnumHandInteractNw.StopHeldItemUse, false);
+                                        SendHeldInteractPacket(_capiObj, blockSel, HandInteractStopHeldItemUse, false);
                                     }
                                     stopped = true;
                                 }
@@ -1987,7 +1987,11 @@ public static class DebugBridgeModTemplate
                     return new { hotkey = hk.Code, handled };
                 }
 
-                private static bool SendHeldInteractPacket(object capiObj, BlockSelection blockSel, EnumHandInteractNw state, bool firstEvent)
+                private const int HandInteractStartHeldItemUse = 0; // EnumHandInteractNw.StartHeldItemUse (namespace moved in 1.22+)
+                private const int HandInteractCancelHeldItemUse = 1; // EnumHandInteractNw.CancelHeldItemUse
+                private const int HandInteractStopHeldItemUse = 2; // EnumHandInteractNw.StopHeldItemUse
+
+                private static bool SendHeldInteractPacket(object capiObj, BlockSelection blockSel, int state, bool firstEvent)
                 {
                     var capi = (ICoreClientAPI)capiObj;
                     capi.Network.SendHandInteraction(
@@ -1995,7 +1999,7 @@ public static class DebugBridgeModTemplate
                         blockSel,
                         null,
                         EnumHandInteract.HeldItemInteract,
-                        (int)state,
+                        state,
                         firstEvent,
                         EnumItemUseCancelReason.ReleasedMouse);
                     return true;
@@ -2053,7 +2057,7 @@ public static class DebugBridgeModTemplate
                             {
                                 controls.HandUse = EnumHandInteract.HeldItemInteract;
                                 controls.UsingCount = 0;
-                                sentStart = _capiObj != null && SendHeldInteractPacket(_capiObj, blockSel, EnumHandInteractNw.StartHeldItemUse, true);
+                                sentStart = _capiObj != null && SendHeldInteractPacket(_capiObj, blockSel, HandInteractStartHeldItemUse, true);
                                 if (sentStart)
                                 {
                                     // The game's client loop cancels the use unless the right mouse is held; hold it so the game itself steps, releases and sends StopHeldItemUse.
@@ -2118,7 +2122,7 @@ public static class DebugBridgeModTemplate
                                         }
                                         if (sentStart && _capiObj != null)
                                         {
-                                            SendHeldInteractPacket(_capiObj, blockSel, EnumHandInteractNw.StopHeldItemUse, false);
+                                            SendHeldInteractPacket(_capiObj, blockSel, HandInteractStopHeldItemUse, false);
                                         }
                                         tcs.TrySetResult(OkPayload(new
                                         {
@@ -2139,7 +2143,7 @@ public static class DebugBridgeModTemplate
                                     if (activeControls != null) activeControls.HandUse = EnumHandInteract.None;
                                     if (sentStart && _capiObj != null)
                                     {
-                                        SendHeldInteractPacket(_capiObj, activeBlockSel, EnumHandInteractNw.CancelHeldItemUse, false);
+                                        SendHeldInteractPacket(_capiObj, activeBlockSel, HandInteractCancelHeldItemUse, false);
                                     }
                                     tcs.TrySetResult(ErrorPayload(ex.Message, ex.GetType().Name, ex.StackTrace));
                                 }
@@ -2164,7 +2168,7 @@ public static class DebugBridgeModTemplate
                                 if (activeControls != null) activeControls.HandUse = EnumHandInteract.None;
                                 if (sentStart && _capiObj != null)
                                 {
-                                    SendHeldInteractPacket(_capiObj, activeBlockSel, EnumHandInteractNw.CancelHeldItemUse, false);
+                                    SendHeldInteractPacket(_capiObj, activeBlockSel, HandInteractCancelHeldItemUse, false);
                                 }
                             }, "vsmodbridge-held-interact-cleanup");
                         }
