@@ -1140,16 +1140,19 @@ public sealed class SandboxSmokeRunnerService(
         return $" Process output: {snippet.Replace("\r", "").Replace("\n", " | ")}";
     }
 
-    internal static void CleanupRunArtifacts(string mode, string runDir, string dataPath, string clientWorldName, bool keepLogs)
+    internal static void CleanupRunArtifacts(string mode, string runDir, string dataPath, string clientWorldName, bool keepLogs, bool keepWorld = false)
     {
         if (mode == "client")
         {
             // Keep sandbox/client-data/clientsettings.json intact; delete throwaway world save & unpack cache.
-            TryDeleteFile(Path.Combine(dataPath, "Saves", clientWorldName + ".vcdbs"));
-            TryDeleteFile(Path.Combine(dataPath, "Saves", clientWorldName + ".vcdbs-wal"));
-            TryDeleteFile(Path.Combine(dataPath, "Saves", clientWorldName + ".vcdbs-shm"));
+            if (!keepWorld)
+            {
+                TryDeleteFile(Path.Combine(dataPath, "Saves", clientWorldName + ".vcdbs"));
+                TryDeleteFile(Path.Combine(dataPath, "Saves", clientWorldName + ".vcdbs-wal"));
+                TryDeleteFile(Path.Combine(dataPath, "Saves", clientWorldName + ".vcdbs-shm"));
+                TryDeleteDirectory(Path.Combine(dataPath, "BackupSaves"));
+            }
             TryDeleteDirectory(Path.Combine(dataPath, "Cache", "unpack"));
-            TryDeleteDirectory(Path.Combine(dataPath, "BackupSaves"));
         }
 
         if (!keepLogs)

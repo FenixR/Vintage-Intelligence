@@ -13,6 +13,7 @@ public sealed class ToolkitPaths
     public string SandboxRunsDirectory => Path.Combine(SandboxDirectory, "runs");
     public string SandboxClientDataDirectory => Path.Combine(SandboxDirectory, "client-data");
     public string SandboxClientLocksDirectory => Path.Combine(SandboxDirectory, "client-locks");
+    public string SandboxWorldsDirectory => Path.Combine(SandboxDirectory, "worlds");
     public string SandboxDumperCacheDirectory => Path.Combine(SandboxDirectory, "dumper-cache");
     public string SandboxDebugSessionsDirectory => Path.Combine(SandboxDirectory, "debug-sessions");
     public string SandboxDebugBridgeCacheDirectory => Path.Combine(SandboxDirectory, "debug-bridge-cache");

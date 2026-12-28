@@ -45,6 +45,8 @@ public sealed class DebugBridgeTools(DebugBridgeSessionService service)
         int maxLifetimeSeconds = 600,
         [Description("Auto-run '/op <playerName>' for the connected sandbox client in multiplayer mode (default true).")]
         bool autoOpClient = true,
+        [Description("Optional persistent sandbox world name to create and reuse across stop/start sessions (e.g. 'irrigation-repro') for verifying save/quit/reload state persistence.")]
+        string? worldName = null,
         [Description("Cancellation token for aborting the operation.")]
         CancellationToken cancellationToken = default)
     {
@@ -55,7 +57,7 @@ public sealed class DebugBridgeTools(DebugBridgeSessionService service)
         var result = await DispatchActionAsync(
             act, sessionId, modPath, version, mode, side, command, target, payload,
             includeInstalledModpack, extraModPathsCsv, buildCode, keepLogs, timeoutSeconds,
-            maxLifetimeSeconds, autoOpClient, cancellationToken).ConfigureAwait(false);
+            maxLifetimeSeconds, autoOpClient, worldName, cancellationToken).ConfigureAwait(false);
         return result is null
             ? $"ERROR: Unsupported action '{action}'. Use start, status, exec, inspect, probe_tooltip, interact, wait_ticks, screenshot, logs, or stop."
             : FormatResult(result);
@@ -97,13 +99,14 @@ public sealed class DebugBridgeTools(DebugBridgeSessionService service)
         int timeoutSeconds,
         int maxLifetimeSeconds,
         bool autoOpClient,
+        string? worldName,
         CancellationToken cancellationToken)
     {
         var sid = sessionId ?? "";
         var handlers = new Dictionary<string, Func<Task<DebugSessionActionResult?>>>(StringComparer.Ordinal)
         {
             ["start"] = () => Wrap(service.StartSessionAsync(
-                BuildStartRequest(modPath, version, mode, includeInstalledModpack, extraModPathsCsv, buildCode, keepLogs, timeoutSeconds, maxLifetimeSeconds, autoOpClient),
+                BuildStartRequest(modPath, version, mode, includeInstalledModpack, extraModPathsCsv, buildCode, keepLogs, timeoutSeconds, maxLifetimeSeconds, autoOpClient, worldName),
                 cancellationToken)),
             ["status"] = () => Wrap(service.GetStatusAsync(sid, side, cancellationToken)),
             ["exec"] = () => DispatchExecAsync(sid, command, side, payload, cancellationToken),
@@ -134,13 +137,14 @@ public sealed class DebugBridgeTools(DebugBridgeSessionService service)
         bool keepLogs,
         int timeoutSeconds,
         int maxLifetimeSeconds,
-        bool autoOpClient)
+        bool autoOpClient,
+        string? worldName)
     {
         var extraMods = string.IsNullOrWhiteSpace(extraModPathsCsv)
             ? null
             : extraModPathsCsv.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         return new DebugSessionStartRequest(
-            modPath, version, mode, includeInstalledModpack, extraMods, buildCode, keepLogs, timeoutSeconds, maxLifetimeSeconds, autoOpClient);
+            modPath, version, mode, includeInstalledModpack, extraMods, buildCode, keepLogs, timeoutSeconds, maxLifetimeSeconds, autoOpClient, worldName);
     }
 
     private Task<DebugSessionActionResult?> DispatchProbeTooltipAsync(string sid, JObject? payload, string side, CancellationToken cancellationToken)

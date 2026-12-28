@@ -21,7 +21,8 @@ public sealed record DebugSessionDescriptor(
     string? ClientWorldName,
     DateTime CreatedUtc,
     DateTime ExpiresAtUtc,
-    bool KeepLogs);
+    bool KeepLogs,
+    bool KeepWorld = false);
 
 public sealed record DebugSessionStartRequest(
     string? ModPath = null,
@@ -33,7 +34,8 @@ public sealed record DebugSessionStartRequest(
     bool KeepLogs = false,
     int TimeoutSeconds = 120,
     int MaxLifetimeSeconds = 600,
-    bool AutoOpClient = true);
+    bool AutoOpClient = true,
+    string? WorldName = null);
 
 public sealed record DebugBridgeResponse(
     bool Ok,

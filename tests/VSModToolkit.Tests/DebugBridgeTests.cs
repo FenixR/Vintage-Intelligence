@@ -4,6 +4,7 @@ using Newtonsoft.Json.Linq;
 using VSModToolkit.Core.DebugBridge;
 using VSModToolkit.Core.InstallRegistry;
 using VSModToolkit.Core.Logging;
+using VSModToolkit.Core.Smoke;
 using VSModToolkit.Core.Tools;
 
 namespace VSModToolkit.Tests;
@@ -1039,5 +1040,82 @@ public sealed class DebugBridgeTests : IDisposable
         Assert.Contains("MouseWorldInteractAnyway", source);
         Assert.Contains("controls.UsingBeginMS", source);
         Assert.Contains("gameDriven = true", source);
+    }
+
+    [Fact]
+    public async Task DebugSession_ServerWithWorldName_PersistsWorldDirAcrossStopAndRestart()
+    {
+        var profile = _registry.ResolveInstall("test123");
+        PreSeedBridgeCache(profile);
+
+        var http = new FakeBridgeHttpClient
+        {
+            Handler = (_, _, _, _) => new DebugBridgeResponse(true, "server", new JObject { ["ready"] = true }, null, null, null)
+        };
+        var launcher = new FakeProcessLauncher();
+        var service = new DebugBridgeSessionService(_registry, _logAnalyzer, _hygiene, http, launcher, _paths);
+
+        var s1 = await service.StartSessionAsync(new DebugSessionStartRequest(
+            Mode: "server", Version: "test123", TimeoutSeconds: 20, WorldName: "irrigation repro/1"));
+        Assert.True(s1.IsSuccess, s1.Summary);
+        Assert.Contains("world 'irrigation_repro_1', persistent", s1.Summary);
+        Assert.True(s1.Data?.Value<bool>("keepWorld"));
+        Assert.Equal("irrigation_repro_1", s1.Data?.Value<string>("worldName"));
+
+        var worldDir = Path.Combine(_paths.SandboxWorldsDirectory, "irrigation_repro_1");
+        Assert.True(Directory.Exists(worldDir));
+        var sentinel = Path.Combine(worldDir, "Saves", "default.vcdbs");
+        Directory.CreateDirectory(Path.GetDirectoryName(sentinel)!);
+        File.WriteAllText(sentinel, "saved-state");
+
+        var stop1 = await service.StopSessionAsync(s1.SessionId!);
+        Assert.True(stop1.IsSuccess, stop1.Summary);
+        Assert.True(File.Exists(sentinel));
+        Assert.False(Directory.Exists(Path.Combine(_paths.SandboxRunsDirectory, s1.SessionId!)));
+
+        var s2 = await service.StartSessionAsync(new DebugSessionStartRequest(
+            Mode: "server", Version: "test123", TimeoutSeconds: 20, WorldName: "irrigation repro/1"));
+        Assert.True(s2.IsSuccess, s2.Summary);
+        Assert.True(File.Exists(sentinel));
+        await service.StopSessionAsync(s2.SessionId!);
+        Assert.True(File.Exists(sentinel));
+    }
+
+    [Fact]
+    public async Task DebugSession_ClientWithWorldName_KeepsSaveAndRespectsCleanupFlag()
+    {
+        var profile = _registry.ResolveInstall("test123");
+        PreSeedBridgeCache(profile);
+        Directory.CreateDirectory(_paths.SandboxClientDataDirectory);
+        File.WriteAllText(Path.Combine(_paths.SandboxClientDataDirectory, "clientsettings.json"), "{}");
+
+        var http = new FakeBridgeHttpClient
+        {
+            Handler = (_, _, _, _) => new DebugBridgeResponse(true, "client", new JObject { ["ready"] = true }, null, null, null)
+        };
+        var launcher = new FakeProcessLauncher();
+        var service = new DebugBridgeSessionService(_registry, _logAnalyzer, _hygiene, http, launcher, _paths);
+
+        var started = await service.StartSessionAsync(new DebugSessionStartRequest(
+            Mode: "client", Version: "test123", TimeoutSeconds: 20, WorldName: "client-persist"));
+        Assert.True(started.IsSuccess, started.Summary);
+        Assert.True(started.Data?.Value<bool>("keepWorld"));
+        Assert.Equal("client-persist", started.Data?.Value<string>("worldName"));
+
+        var savesDir = Path.Combine(_paths.SandboxClientDataDirectory, "Saves");
+        var unpackDir = Path.Combine(_paths.SandboxClientDataDirectory, "Cache", "unpack");
+        Directory.CreateDirectory(savesDir);
+        Directory.CreateDirectory(unpackDir);
+        var saveFile = Path.Combine(savesDir, "client-persist.vcdbs");
+        File.WriteAllText(saveFile, "client-world");
+
+        var stopped = await service.StopSessionAsync(started.SessionId!);
+        Assert.True(stopped.IsSuccess, stopped.Summary);
+        Assert.True(File.Exists(saveFile));
+        Assert.False(Directory.Exists(unpackDir));
+
+        SandboxSmokeRunnerService.CleanupRunArtifacts(
+            "client", Path.Combine(_paths.SandboxRunsDirectory, "ephemeral"), _paths.SandboxClientDataDirectory, "client-persist", keepLogs: false, keepWorld: false);
+        Assert.False(File.Exists(saveFile));
     }
 }
