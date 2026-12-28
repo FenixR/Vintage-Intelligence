@@ -32,7 +32,8 @@ public sealed record DebugSessionStartRequest(
     bool BuildCode = true,
     bool KeepLogs = false,
     int TimeoutSeconds = 120,
-    int MaxLifetimeSeconds = 600);
+    int MaxLifetimeSeconds = 600,
+    bool AutoOpClient = true);
 
 public sealed record DebugBridgeResponse(
     bool Ok,

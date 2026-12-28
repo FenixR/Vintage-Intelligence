@@ -751,4 +751,40 @@ public sealed class ModValidatorTests : IDisposable
         Assert.Contains(report.Diagnostics, d => d.RuleId == "MISSING-ASSET-REF" && d.Message.Contains("missing1"));
         Assert.DoesNotContain(report.Diagnostics, d => d.RuleId == "MISSING-ASSET-REF" && d.Message.Contains("{dynamic}"));
     }
+
+    [Fact]
+    public void Validate_StrayScripts_EmitsWarning_InDirectoryAndZip()
+    {
+        var dir = Path.Combine(_tempRoot, "stray_scripts");
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir, "modinfo.json"), """{ "type": "Content", "modid": "straymod", "name": "Stray", "version": "1.0.0" }""");
+        File.WriteAllText(Path.Combine(dir, "tool.py"), "print('hi')");
+        File.WriteAllText(Path.Combine(dir, "run.ps1"), "Write-Host hi");
+
+        var dirReport = _validator.ValidateMod(dir, buildCode: false);
+        Assert.Contains(dirReport.Diagnostics, d => d.RuleId == "MOD-STRAY-SCRIPT" && d.Severity == ValidationSeverity.Warning && d.FilePath == "tool.py");
+        Assert.Contains(dirReport.Diagnostics, d => d.RuleId == "MOD-STRAY-SCRIPT" && d.Severity == ValidationSeverity.Warning && d.FilePath == "run.ps1");
+
+        var zipPath = Path.Combine(_tempRoot, "stray_scripts.zip");
+        using (var zip = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+        {
+            WriteZipEntry(zip, "modinfo.json", """{ "type": "Content", "modid": "straymod", "name": "Stray", "version": "1.0.0" }""");
+            WriteZipEntry(zip, "patch.sh", "echo hi");
+        }
+        var zipReport = _validator.ValidateMod(zipPath, buildCode: false);
+        Assert.Contains(zipReport.Diagnostics, d => d.RuleId == "MOD-STRAY-SCRIPT" && d.Severity == ValidationSeverity.Warning && d.FilePath == "patch.sh");
+    }
+
+    [Fact]
+    public void ValidationTools_InvalidAndMissingModPath_ReturnsActionableError()
+    {
+        var tools = new VSModToolkit.Core.Tools.ValidationTools(_validator);
+        var emptyErr = tools.ValidateMod(modPath: "");
+        Assert.StartsWith("ERROR:", emptyErr);
+        Assert.Contains("modPath", emptyErr);
+
+        var missingErr = tools.ValidateMod(modPath: Path.Combine(_tempRoot, "does-not-exist"));
+        Assert.StartsWith("ERROR:", missingErr);
+        Assert.Contains("does not exist", missingErr);
+    }
 }
