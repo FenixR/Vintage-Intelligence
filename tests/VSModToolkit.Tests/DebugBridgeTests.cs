@@ -961,6 +961,34 @@ public sealed class DebugBridgeTests : IDisposable
     }
 
     [Theory]
+    [InlineData("auto")]
+    [InlineData("client")]
+    public void ClientSession_RejectsSetBlock_WithPersistenceHint(string side)
+    {
+        var desc = new DebugSessionDescriptor(
+            "dbg_cli", 11, 11, "client", "test123", null, null,
+            ServerPort: null, ClientPort: 50002, Token: "tok",
+            RunDir: _tempRoot, DataPath: _tempRoot, LogPath: _tempRoot,
+            ClientLogPath: _tempRoot, ClientWorldName: null,
+            DateTime.UtcNow, DateTime.UtcNow.AddMinutes(5), false);
+
+        var port = DebugBridgeSessionService.ResolveTargetPort(desc, "interact:set_block", side, out var resolvedSide, out var error);
+        Assert.Null(port);
+        Assert.Equal("client", resolvedSide);
+        Assert.NotNull(error);
+        Assert.Contains("set_block", error);
+        Assert.Contains("multiplayer", error);
+        Assert.Contains("/setblock", error);
+
+        // Other client actions remain allowed in mode='client', and set_block remains allowed in mode='multiplayer'.
+        Assert.Equal(50002, DebugBridgeSessionService.ResolveTargetPort(desc, "interact:held_interact", side, out _, out var otherErr));
+        Assert.Null(otherErr);
+        var mpDesc = desc with { Mode = "multiplayer", ServerPort = 50001 };
+        Assert.Equal(50001, DebugBridgeSessionService.ResolveTargetPort(mpDesc, "interact:set_block", "auto", out _, out var mpErr));
+        Assert.Null(mpErr);
+    }
+
+    [Theory]
     [InlineData("interact:set_active_slot", "set_active_slot")]
     [InlineData("interact:held_interact", "held_interact")]
     [InlineData("interact:click_button", "click_button")]

@@ -673,6 +673,14 @@ public sealed class DebugBridgeSessionService
 
     internal static int? ResolveTargetPort(DebugSessionDescriptor desc, string actionHint, string side, out string resolvedSide, out string? error)
     {
+        if (string.Equals(desc.Mode, "client", StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(actionHint, "interact:set_block", StringComparison.OrdinalIgnoreCase))
+        {
+            resolvedSide = "client";
+            error = "Interaction 'set_block' only mutates the client cache in mode='client' and will not persist. Use mode='multiplayer' or 'server', or run exec '/setblock'.";
+            return null;
+        }
+
         var reqSide = (side ?? "auto").Trim().ToLowerInvariant();
         if (reqSide is "server" or "client")
         {

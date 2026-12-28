@@ -245,4 +245,34 @@ public sealed class ApiIndexTests : IDisposable
         Assert.True(corruptStats.TotalTypes > 0);
         Assert.Equal(0, corruptStats.XmlDocsLoaded);
     }
+
+    [Fact]
+    public void DecompilerService_SuggestCoreTypes_PrioritizesExactShortNameAcrossNamespaces()
+    {
+        string[] candidates =
+        [
+            "Vintagestory.API.Client.IEventSomethingElse",
+            "Vintagestory.API.Common.IEventAPI",
+            "Vintagestory.GameContent.EntityProjectile",
+            "Vintagestory.API.Common.Entities.EntityPlayer"
+        ];
+
+        var eventHints = DecompilerService.SuggestCoreTypes("Vintagestory.API.Client.IEventAPI", candidates, 5);
+        Assert.Equal("Vintagestory.API.Common.IEventAPI", eventHints[0]);
+
+        var projHints = DecompilerService.SuggestCoreTypes("Vintagestory.API.Common.Entities.EntityProjectile", candidates, 5);
+        Assert.Equal("Vintagestory.GameContent.EntityProjectile", projHints[0]);
+
+        var exactBare = DecompilerService.SuggestCoreTypes("EntityProjectile", candidates, 1);
+        Assert.Single(exactBare);
+        Assert.Equal("Vintagestory.GameContent.EntityProjectile", exactBare[0]);
+
+        string[] fuzzyExtra = ["Vintagestory.GameContent.EntityProjectile", "Vintagestory.GameContent.EntityProjectil2"];
+        var cappedOne = DecompilerService.SuggestCoreTypes("EntityProjectile", fuzzyExtra, 1);
+        Assert.Single(cappedOne);
+        var filledTwo = DecompilerService.SuggestCoreTypes("EntityProjectile", fuzzyExtra, 2);
+        Assert.Equal(2, filledTwo.Count);
+        Assert.Equal("Vintagestory.GameContent.EntityProjectile", filledTwo[0]);
+        Assert.Equal("Vintagestory.GameContent.EntityProjectil2", filledTwo[1]);
+    }
 }

@@ -23,7 +23,7 @@ public sealed class DecompilerService
         if (assemblyPath is null || !File.Exists(assemblyPath))
         {
             var hints = assemblyPathOverride is null
-                ? FuzzySuggester.Suggest(fullTypeName.Trim(), CollectCoreTypeNames(profile), 5)
+                ? SuggestCoreTypes(fullTypeName.Trim(), CollectCoreTypeNames(profile), 5)
                 : Array.Empty<string>();
             var hintSuffix = hints.Count > 0 ? $" Did you mean: {string.Join(", ", hints)}?" : "";
             throw new FileNotFoundException(
@@ -128,6 +128,26 @@ public sealed class DecompilerService
                 return (baseDef.FullName, handles);
         }
         return null;
+    }
+
+    internal static IReadOnlyList<string> SuggestCoreTypes(string requested, IReadOnlyCollection<string> candidates, int maxCount)
+    {
+        var shortName = requested.Contains('.') ? requested[(requested.LastIndexOf('.') + 1)..] : requested;
+        var suffix = "." + shortName;
+        var exactShort = candidates
+            .Where(c => string.Equals(c, shortName, StringComparison.OrdinalIgnoreCase) ||
+                        c.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(maxCount)
+            .ToList();
+        if (exactShort.Count == maxCount)
+            return exactShort;
+
+        return exactShort
+            .Concat(FuzzySuggester.Suggest(requested, candidates, maxCount))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(maxCount)
+            .ToList();
     }
 
     internal static List<string> CollectCoreTypeNames(VsInstallProfile profile)

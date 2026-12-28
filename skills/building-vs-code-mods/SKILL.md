@@ -5,7 +5,7 @@ description: Use when writing, compiling, or refactoring Vintage Story C# code m
 
 # Building Vintage Story C# Code Mods (Tiers 4–6, `.NET 10`)
 
-Scaffold C# mods via `vs_scaffold_mod` (`template: "code"`). Always run `vs_search_api` before `vs_decompile_type` (never guess types/members) and `vs_search_assets`/`vs_read_asset` (never guess disk paths).
+Scaffold C# mods via `vs_scaffold_mod` (`template: "code"`). Search short names via `vs_search_api` before `vs_decompile_type` and check assets via `vs_search_assets`/`vs_read_asset`.
 
 ## `.csproj` Rules
 
