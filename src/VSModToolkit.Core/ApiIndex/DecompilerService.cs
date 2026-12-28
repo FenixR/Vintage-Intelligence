@@ -98,15 +98,17 @@ public sealed class DecompilerService
                 return $"// Declared on {inherited.Value.DeclaringType}\n{decompiler.DecompileAsString(inherited.Value.Handles)}";
 
             var memberNames = typeDef.Members.Select(m => m.Name).Where(n => n != ".ctor").Distinct().ToList();
+            var allMemberNames = typeDef.GetAllBaseTypeDefinitions()
+                .SelectMany(b => b.Members.Select(m => m.Name))
+                .Where(n => n != ".ctor")
+                .Distinct()
+                .ToList();
             if (memberNames.Count == 0)
-                memberNames = typeDef.GetAllBaseTypeDefinitions()
-                    .Where(b => b != typeDef)
-                    .SelectMany(b => b.Members.Select(m => m.Name))
-                    .Where(n => n != ".ctor")
-                    .Distinct()
-                    .ToList();
+                memberNames = allMemberNames;
+            var suggestions = FuzzySuggester.Suggest(memberName, allMemberNames, 5);
+            var hint = suggestions.Count > 0 ? $" Did you mean: {string.Join(", ", suggestions)}?" : "";
             var available = string.Join(", ", memberNames.Take(30));
-            throw new InvalidOperationException($"Member '{memberName}' not found on '{fullTypeName}'. Available members: {available}");
+            throw new InvalidOperationException($"Member '{memberName}' not found on '{fullTypeName}'.{hint} Available members: {available}");
         }
 
         return decompiler.DecompileAsString(matchingHandles);

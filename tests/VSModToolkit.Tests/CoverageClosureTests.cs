@@ -341,8 +341,13 @@ public sealed class CoverageClosureTests : IDisposable
         var fullName = typeof(SampleEventAndFromBytesFixture).FullName!;
         var code = svc.DecompileType(profile, fullName, memberName: "RaiseAll", assemblyPathOverride: dllPath);
         Assert.Contains("InstanceChanged", code);
-        Assert.Throws<InvalidOperationException>(() =>
+        var ex = Assert.Throws<InvalidOperationException>(() =>
             svc.DecompileType(profile, fullName, memberName: "NoSuchMember", assemblyPathOverride: dllPath));
+        Assert.DoesNotContain("Did you mean:", ex.Message);
+
+        var typoEx = Assert.Throws<InvalidOperationException>(() =>
+            svc.DecompileType(profile, fullName, memberName: "RaiseAl", assemblyPathOverride: dllPath));
+        Assert.Contains("Did you mean: RaiseAll", typoEx.Message);
     }
 
     [Fact]
