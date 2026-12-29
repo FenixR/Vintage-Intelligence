@@ -1,6 +1,6 @@
 # VintageStoryModding (`VSModToolkit`) — Agent Instructions
 
-Last update-context: 26-12-28 19:40
+Last update-context: 26-12-28 20:41
 
 ## Stack & Layout
 - **Runtime:** `.NET 10.0` (`net10.0`, C#).
@@ -9,7 +9,7 @@ Last update-context: 26-12-28 19:40
   - `src/VSModToolkit.MCP/` — Stdio MCP server (`ModelContextProtocol`). All console logging MUST route to `stderr` so `stdout` stays pure JSON-RPC.
   - `src/VSModToolkit.CLI/` — Reflection-driven CLI (`vsmod`) that auto-mirrors every `[McpServerTool]` in `Core`. Never add manual per-tool wiring in `CLI`.
   - `tests/VSModToolkit.Tests/` — `xUnit` + `FsCheck.Xunit` tests (`scripts/test.ps1`). Set `$env:VINTAGE_STORY` to a local VS folder to include live integration tests.
-  - `scripts/` — `build.ps1`, `test.ps1`, `publish.ps1`, `setup.ps1` (plus local gitignored `scripts/localpublish.ps1` & `.agents/skills/local-vs-dev-workflow/`, `.agents/skills/local-audit-vsmodtoolkit/`, `.agents/skills/local-vs-plan-feature/`).
+  - `scripts/` — `build.ps1`, `test.ps1`, `publish.ps1` (prunes portable `runtimes/` to desktop RIDs: `win-x64`, `linux-x64`, `osx-x64`, `osx-arm64`), `setup.ps1` (plus local gitignored `scripts/localpublish.ps1` & `.agents/skills/local-vs-dev-workflow/`, `.agents/skills/local-audit-vsmodtoolkit/`, `.agents/skills/local-vs-plan-feature/`, `.agents/skills/update-localcontext/`).
   - `templates/` — Embedded Tier 1–6 mod scaffolds (`theme`, `content`, `code` targeting `net10.0`).
   - `skills/` — 4 TDD-verified cross-harness skills (`modding-vintage-story`, `authoring-vs-json-assets`, `building-vs-code-mods`, `porting-and-debugging-vs-mods`).
   - `plugin.json`, `.claude-plugin/plugin.json`, `mcp_config.json`, `.mcp.json.example`, `assets/logo.svg`, `assets/logo.png`, `README.md` — Cross-harness plugin, MCP manifests & full documentation.
@@ -40,7 +40,7 @@ Last update-context: 26-12-28 19:40
 1. **Relaxed JSON only for Vintage Story assets:** Vanilla VS `.json` files contain unquoted property names, `//` comments, and trailing commas. Always parse VS JSON via `VSModToolkit.Core.Assets.RelaxedJsonParser` (`Newtonsoft.Json`), never `System.Text.Json`.
 2. **Zero redistributed game files & zero hardcoded local paths:** Never commit `VintagestoryAPI.dll`, vanilla assets, `.db` caches, or user drive paths (`L:\`, `S:\`) in `src/`, `tests/`, or `scripts/`. Game installs live in `%LOCALAPPDATA%\VSModToolkit\installs.json` (overridable via `VSMODTOOLKIT_HOME` for tests).
 3. **Dual Non-Commercial License:** Code/tests/scripts (`src/`, `tests/`, `scripts/`) = PolyForm Noncommercial 1.0.0; Docs/skills/templates/assets/manifests (`moddb/`, `Specs.MD`, `skills/`, `templates/`, `assets/`, `plugin.json`, `.claude-plugin/plugin.json`, `mcp_config.json`, `.mcp.json.example`, `AGENTS.md`, `README.md`) = CC BY-NC-SA 4.0, plus an explicit **Anego Studios SIA / ModDB Hosting Permission** clause in `LICENSE` for `mods.vintagestory.at/terms` compatibility.
-4. **Gitflow:** `master` (releases, `v0.2.2` at `1533971`) + `dev` (integration, `v0.3.0` prepped locally ahead of `origin/dev`) + `feature/*`/`chore/*` branches; remote `origin` = `https://github.com/FenixR/Vintage-Intelligence` (private, local author `FNXR <17206779+FenixR@users.noreply.github.com>`). Never commit directly to `master` or `dev`, and never merge/push without explicit user permission.
+4. **Gitflow:** `master` (releases, `v0.3.0` at `e7114be`) + `dev` (integration, synced with `origin/dev` at `ef64e88`) + `feature/*`/`chore/*` branches; remote `origin` = `https://github.com/FenixR/Vintage-Intelligence` (**public**, `SECURITY.md`, `.github/dependabot.yml`, `.github/workflows/ci.yml`, full security settings enabled, local author `FNXR <17206779+FenixR@users.noreply.github.com>`). Local ModDB archives live in gitignored `releases/`. Never commit directly to `master` or `dev`, and never merge/push without explicit user permission.
 5. **CLI & MCP Parameter Binding:** `vsmod` binds JSON `--args` and `--flag` arguments to exact C# `camelCase` parameter names (case-insensitive, not `snake_case`, e.g., `vs_decompile_type --fullTypeName`), preserves value-type defaults on JSON `null`, and exits `1` on `"ERROR:"` responses. Primary MCP params `fullTypeName`/`assetPath`/`modPath` are nullable with explicit `ArgumentException` guards so misnamed calls (`typeName`, `path`) return actionable hints instead of opaque SDK errors.
 6. **Anego Studios ToS & ModDB Compliance (`External Tool`):**
    - Decompilation (`ICSharpCode.Decompiler`) is local-only for modding per `anegostudios/vsapi` "read and learn" terms; never publish raw decompiled Anego code, game binaries, or vanilla/mod assets in git, docs, skills, releases, or ModDB listings.
