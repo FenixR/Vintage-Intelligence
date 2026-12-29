@@ -36,6 +36,7 @@ bin/
 obj/
 publish/
 dist/
+releases/
 *.suo
 *.user
 .vs/
