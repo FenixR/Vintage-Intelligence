@@ -383,14 +383,14 @@ dotnet .\publish\cli\vsmod.dll vs_run_smoke_test --modPath "C:\Mods\LegacyMod" -
 
 ## 4 TDD-Verified Agent Skills (`skills/`)
 
-Every skill under `skills/` was authored and pressure-tested via `superpowers:writing-skills` (`RED -> GREEN -> REFACTOR`) so LLM coding agents use `VSModToolkit` tools instead of guessing schemas or grepping raw modpack logs:
+Every skill under `skills/` was authored and pressure-tested via `superpowers:writing-skills` (`RED -> GREEN -> REFACTOR`) so LLM coding agents use `VSModToolkit` tools instead of guessing schemas or grepping raw modpack logs. The three specialist skills use progressive disclosure — lean `SKILL.md` routers linking `7` on-demand `references/*.md` guides so deep engine rules, runtime traps, and visual/gameplay checklists stay out of context until needed:
 
-| Skill | Trigger & Scope | Word Budget |
-| :--- | :--- | :--- |
-| `modding-vintage-story` | Entry router: 6-tier decision ladder, anti-guessing discipline, routes to specialist skills. | `< 200` words |
-| `authoring-vs-json-assets` | Tiers 1-3: `ModID`, relaxed JSON (`BR-02`), `*byType` ordering (`BR-06`), `variantgroups`, VS `JsonPatch` (`fromPath`, `dependsOn`, `condition`, `compatibility/`), 1.23 `Wearable` + `ArmorBitStats`, `multiply` (`requiresNearbyEntityCodes`, `spawnEntityCodes`, `spawnEntityCode`), `$type` assets, and `vs_validate_mod` + `vs_simulate_patches` gate. | `< 500` words |
-| `building-vs-code-mods` | Tiers 4-6: `.NET 10` `.csproj` + `<Private>false</Private>`, `ModSystem` lifecycle, `AssetsLoaded` tag registration before post-recipe lock, 1.23 strict server side-isolation (`BR-05`), `BinarySpanReader` (`CS0619`), `0Harmony` `UnpatchAll` in `Dispose()`. | `< 500` words |
-| `porting-and-debugging-vs-mods` | 6-step pipeline: `vs_diff_versions` (`BR-09`), all 9 `PORT-123-*` rules (including `[MethodImpl(MethodImplOptions.NoInlining)]` and `PORT-123-TRANSITION-INATFLOAT`), modpack `vs_simulate_patches`, isolated `vs_run_smoke_test` (`BR-07`/`BR-08`), `vs_debug_session` (including `screenshot`), and 6-source `vs_analyze_logs`. | `< 500` words |
+| Skill | Trigger & Scope | References (`references/*.md`) | Word Budget |
+| :--- | :--- | :--- | :--- |
+| `modding-vintage-story` | Entry router: 6-tier decision ladder, anti-guessing discipline, routes to specialist skills. | — | `< 200` words |
+| `authoring-vs-json-assets` | Tiers 1-3: `ModID`, relaxed JSON (`BR-02`), `*byType` ordering (`BR-06`), `variantgroups`, VS `JsonPatch` (`dependsOn`, `condition`, `compatibility/`), and verification gate. | `schemas-and-recipes.md`, `visual-assets-guide.md` | `< 500` words |
+| `building-vs-code-mods` | Tiers 4-6: `.NET 10` `.csproj` + `<Private>false</Private>`, `ModSystem` lifecycle, 1.23 strict server side-isolation (`BR-05`), offline testing boundary, and verification gate. | `networking-and-config.md`, `engine-gotchas.md` | `< 500` words |
+| `porting-and-debugging-vs-mods` | 6-step pipeline: `vs_diff_versions` (`BR-09`), modpack `vs_simulate_patches`, isolated `vs_run_smoke_test` (`BR-07`/`BR-08`), `vs_debug_session` (screenshots + persistent `worldName`), and 6-source `vs_analyze_logs`. | `port-123-rules.md`, `runtime-traps.md`, `gameplay-and-visual-testing.md` | `< 500` words |
 
 ---
 
