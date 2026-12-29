@@ -5,6 +5,8 @@ using VSModToolkit.Core.Assets;
 using VSModToolkit.Core.InstallRegistry;
 using VSModToolkit.Core.Validation;
 
+using VSModToolkit.Core.Shared;
+
 namespace VSModToolkit.Core.Packaging;
 
 public sealed record ModPackageRequest(
@@ -29,56 +31,22 @@ public sealed record ModPackageReport(
     int ValidationWarningCount,
     string SummaryMessage);
 
-public sealed class ModPackagerService
+public sealed class ModPackagerService(InstallRegistryService _registry, ModValidatorService _validator)
 {
-    private static readonly HashSet<string> ExcludedDirNames = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "src", "obj", "bin", ".git", ".vs", "node_modules", "merged-assets", "_notes", "temp", "logs", "reports"
-    };
-
     private static readonly HashSet<string> ExcludedExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".csproj", ".sln", ".slnx", ".cs", ".user", ".suo"
+        ".csproj", ".sln", ".slnx", ".cs", ".user", ".suo",
+        ".py", ".pyc", ".ps1", ".sh", ".bat", ".cmd"
     };
 
-    private readonly InstallRegistryService _registry;
-    private readonly ModValidatorService _validator;
-
-    public ModPackagerService(InstallRegistryService registry, ModValidatorService validator)
+    private static readonly HashSet<string> AllowedRootFiles = new(StringComparer.OrdinalIgnoreCase)
     {
-        _registry = registry;
-        _validator = validator;
-    }
+        "modinfo.json", "modicon.png"
+    };
 
     public ModPackageReport PackageMod(ModPackageRequest request)
     {
-        ArgumentNullException.ThrowIfNull(request);
-        if (string.IsNullOrWhiteSpace(request.ModPath))
-        {
-            throw new InvalidOperationException("modPath must not be empty.");
-        }
-
-        var fullModDir = Path.GetFullPath(request.ModPath);
-        if (!Directory.Exists(fullModDir))
-        {
-            throw new InvalidOperationException($"Mod directory '{fullModDir}' does not exist.");
-        }
-
-        var modInfoPath = Path.Combine(fullModDir, "modinfo.json");
-        if (!File.Exists(modInfoPath))
-        {
-            throw new InvalidOperationException($"Missing root 'modinfo.json' in '{fullModDir}'.");
-        }
-
-        var (modId, modVersion) = ReadModIdentity(modInfoPath);
-        var profile = TryResolveInstall(request.Version);
-        var outputZipPath = ResolveAndValidateOutputZipPath(request.OutputPath, fullModDir, modId, modVersion, profile);
-
-        if (File.Exists(outputZipPath) && !request.Overwrite)
-        {
-            throw new InvalidOperationException($"Output archive '{outputZipPath}' already exists. Pass overwrite=true to replace it.");
-        }
-
+        var (fullModDir, modId, modVersion, profile, outputZipPath) = ValidatePackageRequest(request);
         int validationErrors = 0;
         int validationWarnings = 0;
         if (request.ValidateFirst)
@@ -88,21 +56,47 @@ public sealed class ModPackagerService
             validationWarnings = valReport.WarningCount;
             if (validationErrors > 0)
             {
-                return new ModPackageReport(
-                    IsSuccess: false,
-                    ModId: modId,
-                    ModVersion: modVersion,
-                    OutputZipPath: outputZipPath,
-                    SizeBytes: 0,
-                    Sha256: "",
-                    IncludedFileCount: 0,
-                    ExcludedFileCount: 0,
-                    ValidationErrorCount: validationErrors,
-                    ValidationWarningCount: validationWarnings,
-                    SummaryMessage: $"Packaging aborted: validation reported {validationErrors} error(s) and {validationWarnings} warning(s). Run vs_validate_mod for details.");
+                return BuildAbortedReport(modId, modVersion, outputZipPath, 0, validationErrors, validationWarnings,
+                    $"Packaging aborted: validation reported {validationErrors} error(s) and {validationWarnings} warning(s). Run vs_validate_mod for details.");
             }
         }
 
+        return ExecutePackaging(request, fullModDir, modId, modVersion, profile, outputZipPath, validationErrors, validationWarnings);
+    }
+
+    private (string FullModDir, string ModId, string ModVersion, VsInstallProfile? Profile, string OutputZipPath) ValidatePackageRequest(ModPackageRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (string.IsNullOrWhiteSpace(request.ModPath))
+            throw new InvalidOperationException("modPath must not be empty.");
+
+        var fullModDir = Path.GetFullPath(request.ModPath);
+        if (!Directory.Exists(fullModDir))
+            throw new InvalidOperationException($"Mod directory '{fullModDir}' does not exist.");
+
+        var modInfoPath = Path.Combine(fullModDir, "modinfo.json");
+        if (!File.Exists(modInfoPath))
+            throw new InvalidOperationException($"Missing root 'modinfo.json' in '{fullModDir}'.");
+
+        var (modId, modVersion) = ReadModIdentity(modInfoPath);
+        var profile = TryResolveInstall(request.Version);
+        var outputZipPath = ResolveAndValidateOutputZipPath(request.OutputPath, fullModDir, modId, modVersion, profile);
+        if (File.Exists(outputZipPath) && !request.Overwrite)
+            throw new InvalidOperationException($"Output archive '{outputZipPath}' already exists. Pass overwrite=true to replace it.");
+
+        return (fullModDir, modId, modVersion, profile, outputZipPath);
+    }
+
+    private static ModPackageReport ExecutePackaging(
+        ModPackageRequest request,
+        string fullModDir,
+        string modId,
+        string modVersion,
+        VsInstallProfile? profile,
+        string outputZipPath,
+        int validationErrors,
+        int validationWarnings)
+    {
         var (entries, excludedCount) = CollectSourceEntries(fullModDir, request.IncludePdb);
         var tempDirs = new List<string>();
         try
@@ -112,39 +106,17 @@ public sealed class ModPackagerService
                 var buildErrors = AddBuiltCodeEntries(fullModDir, profile, request.IncludePdb, entries, tempDirs);
                 if (buildErrors.Count > 0)
                 {
-                    return new ModPackageReport(
-                        IsSuccess: false,
-                        ModId: modId,
-                        ModVersion: modVersion,
-                        OutputZipPath: outputZipPath,
-                        SizeBytes: 0,
-                        Sha256: "",
-                        IncludedFileCount: 0,
-                        ExcludedFileCount: excludedCount,
-                        ValidationErrorCount: validationErrors + buildErrors.Count,
-                        ValidationWarningCount: validationWarnings,
-                        SummaryMessage: $"Packaging aborted: {string.Join(" | ", buildErrors)}");
+                    return BuildAbortedReport(modId, modVersion, outputZipPath, excludedCount, validationErrors + buildErrors.Count, validationWarnings,
+                        $"Packaging aborted: {string.Join(" | ", buildErrors)}");
                 }
             }
 
             if (!entries.ContainsKey("modinfo.json"))
-            {
                 throw new InvalidOperationException("Archive is missing root 'modinfo.json'.");
-            }
 
             var (sizeBytes, sha256) = WriteZipAtomically(outputZipPath, entries, request.Overwrite);
-            return new ModPackageReport(
-                IsSuccess: true,
-                ModId: modId,
-                ModVersion: modVersion,
-                OutputZipPath: outputZipPath,
-                SizeBytes: sizeBytes,
-                Sha256: sha256,
-                IncludedFileCount: entries.Count,
-                ExcludedFileCount: excludedCount,
-                ValidationErrorCount: validationErrors,
-                ValidationWarningCount: validationWarnings,
-                SummaryMessage: $"Packaged '{modId}' v{modVersion} ({entries.Count} included, {excludedCount} excluded, {sizeBytes} bytes, SHA-256: {sha256}).");
+            return new ModPackageReport(true, modId, modVersion, outputZipPath, sizeBytes, sha256, entries.Count, excludedCount, validationErrors, validationWarnings,
+                $"Packaged '{modId}' v{modVersion} ({entries.Count} included, {excludedCount} excluded, {sizeBytes} bytes, SHA-256: {sha256}).");
         }
         finally
         {
@@ -154,6 +126,10 @@ public sealed class ModPackagerService
             }
         }
     }
+
+    private static ModPackageReport BuildAbortedReport(
+        string modId, string modVersion, string outputZipPath, int excludedCount, int validationErrors, int validationWarnings, string summary) =>
+        new(false, modId, modVersion, outputZipPath, 0, "", 0, excludedCount, validationErrors, validationWarnings, summary);
 
     private static (string ModId, string ModVersion) ReadModIdentity(string modInfoPath)
     {
@@ -176,17 +152,8 @@ public sealed class ModPackagerService
             .FirstOrDefault(p => string.Equals(p.Name, key, StringComparison.OrdinalIgnoreCase))
             ?.Value?.ToString();
 
-    private VsInstallProfile? TryResolveInstall(string? version)
-    {
-        try
-        {
-            return _registry.ResolveInstall(version);
-        }
-        catch (InvalidOperationException)
-        {
-            return null;
-        }
-    }
+    private VsInstallProfile? TryResolveInstall(string? version) =>
+        _registry.TryResolveInstall(version);
 
     private static string ResolveAndValidateOutputZipPath(
         string? outputPath,
@@ -212,43 +179,29 @@ public sealed class ModPackagerService
         }
 
         if (IsInsideDirectory(target, fullModDir))
-        {
             throw new InvalidOperationException($"Refusing to write package '{target}' inside source mod directory '{fullModDir}'.");
-        }
 
-        var forbiddenRoots = new List<string?>
-        {
-            profile?.GamePath,
-            profile?.DefaultDataPath,
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData) is { Length: > 0 } appData
-                ? Path.Combine(appData, "VintagestoryData")
-                : null
-        };
-
-        foreach (var root in forbiddenRoots)
-        {
-            if (!string.IsNullOrWhiteSpace(root) && IsInsideDirectory(target, Path.GetFullPath(root)))
-            {
-                throw new InvalidOperationException($"Refusing to write package '{target}' inside protected Vintage Story directory '{root}'.");
-            }
-        }
-
-        var exactForbidden = new[]
-        {
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)
-        };
-        var targetDir = Path.GetDirectoryName(target) ?? target;
-        foreach (var f in exactForbidden)
-        {
-            if (!string.IsNullOrWhiteSpace(f) &&
-                string.Equals(NormalizeDir(targetDir), NormalizeDir(f), StringComparison.OrdinalIgnoreCase))
-            {
-                throw new InvalidOperationException($"Refusing to write package directly into '{f}'.");
-            }
-        }
-
+        ValidateNotInProtectedVsRoots(target, profile);
         return target;
+    }
+
+    private static void ValidateNotInProtectedVsRoots(string target, VsInstallProfile? profile)
+    {
+        var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        var forbiddenRoots = new[] { profile?.GamePath, profile?.DefaultDataPath, string.IsNullOrEmpty(appData) ? null : Path.Combine(appData, "VintagestoryData") };
+        foreach (var root in forbiddenRoots.Where(r => !string.IsNullOrWhiteSpace(r)))
+        {
+            if (IsInsideDirectory(target, Path.GetFullPath(root!)))
+                throw new InvalidOperationException($"Refusing to write package '{target}' inside protected Vintage Story directory '{root}'.");
+        }
+
+        var targetDir = NormalizeDir(Path.GetDirectoryName(target) ?? target);
+        var exactForbidden = new[] { appData, Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData) };
+        foreach (var f in exactForbidden.Where(r => !string.IsNullOrWhiteSpace(r)))
+        {
+            if (string.Equals(targetDir, NormalizeDir(f), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException($"Refusing to write package directly into '{f}'.");
+        }
     }
 
     private static (Dictionary<string, string> Entries, int ExcludedCount) CollectSourceEntries(string fullModDir, bool includePdb)
@@ -273,34 +226,38 @@ public sealed class ModPackagerService
     private static bool ShouldExclude(string relPath, bool includePdb)
     {
         var segments = relPath.Split('/');
-        for (int i = 0; i < segments.Length - 1; i++)
-        {
-            if (ExcludedDirNames.Contains(segments[i]))
-            {
-                return true;
-            }
-        }
-
         var fileName = segments[^1];
         var ext = Path.GetExtension(fileName);
+
         if (ExcludedExtensions.Contains(ext))
-        {
             return true;
-        }
-
         if (!includePdb && ext.Equals(".pdb", StringComparison.OrdinalIgnoreCase))
-        {
             return true;
-        }
-
         if (ext.Equals(".dll", StringComparison.OrdinalIgnoreCase) &&
             ModValidatorService.GameProvidedDlls.Contains(fileName))
-        {
             return true;
-        }
 
-        return false;
+        return !IsAllowedPackageEntry(segments, fileName, ext);
     }
+
+    private static bool IsAllowedPackageEntry(string[] segments, string fileName, string ext)
+    {
+        if (segments.Length > 1)
+            return segments[0].Equals("assets", StringComparison.OrdinalIgnoreCase);
+
+        if (AllowedRootFiles.Contains(fileName))
+            return true;
+        if (ext.Equals(".dll", StringComparison.OrdinalIgnoreCase) || ext.Equals(".pdb", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        return MatchesDocPrefix(fileName, "LICENSE") || MatchesDocPrefix(fileName, "README");
+    }
+
+    private static bool MatchesDocPrefix(string fileName, string prefix) =>
+        fileName.Equals(prefix, StringComparison.OrdinalIgnoreCase) ||
+        (fileName.Length > prefix.Length &&
+         fileName.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
+         fileName[prefix.Length] is '.' or '-' or '_');
 
     private static List<string> AddBuiltCodeEntries(
         string fullModDir,
@@ -324,38 +281,39 @@ public sealed class ModPackagerService
         }
 
         foreach (var csproj in csprojs)
-        {
-            var buildOut = Path.Combine(Path.GetTempPath(), "vsmodtoolkit_pkg_" + Guid.NewGuid().ToString("N"));
-            tempDirs.Add(buildOut);
-
-            var builtDlls = new List<(string DisplayPath, string DiskPath, bool IsTemp)>();
-            var diags = new List<ValidationDiagnostic>();
-            ModValidatorService.TryBuildCsproj(csproj, gamePath, buildOut, fullModDir, builtDlls, diags);
-            foreach (var d in diags.Where(d => d.Severity == ValidationSeverity.Error))
-            {
-                errors.Add(d.Message);
-            }
-
-            foreach (var (_, diskPath, _) in builtDlls)
-            {
-                var fileName = Path.GetFileName(diskPath);
-                if (ModValidatorService.GameProvidedDlls.Contains(fileName))
-                {
-                    continue;
-                }
-                entries[fileName] = diskPath;
-            }
-
-            if (includePdb && Directory.Exists(buildOut))
-            {
-                foreach (var pdb in Directory.EnumerateFiles(buildOut, "*.pdb", SearchOption.TopDirectoryOnly))
-                {
-                    entries[Path.GetFileName(pdb)] = pdb;
-                }
-            }
-        }
+            BuildAndCollectCsprojEntries(csproj, gamePath, fullModDir, includePdb, entries, tempDirs, errors);
 
         return errors;
+    }
+
+    private static void BuildAndCollectCsprojEntries(
+        string csproj,
+        string gamePath,
+        string fullModDir,
+        bool includePdb,
+        Dictionary<string, string> entries,
+        List<string> tempDirs,
+        List<string> errors)
+    {
+        var buildOut = Path.Combine(Path.GetTempPath(), "vsmodtoolkit_pkg_" + Guid.NewGuid().ToString("N"));
+        tempDirs.Add(buildOut);
+
+        var builtDlls = new List<(string DisplayPath, string DiskPath, bool IsTemp)>();
+        var diags = new List<ValidationDiagnostic>();
+        ModValidatorService.TryBuildCsproj(csproj, gamePath, buildOut, fullModDir, builtDlls, diags);
+        foreach (var d in diags.Where(d => d.Severity == ValidationSeverity.Error))
+            errors.Add(d.Message);
+
+        foreach (var (_, diskPath, _) in builtDlls)
+        {
+            var fileName = Path.GetFileName(diskPath);
+            if (!ModValidatorService.GameProvidedDlls.Contains(fileName))
+                entries[fileName] = diskPath;
+        }
+
+        if (!includePdb || !Directory.Exists(buildOut)) return;
+        foreach (var pdb in Directory.EnumerateFiles(buildOut, "*.pdb", SearchOption.TopDirectoryOnly))
+            entries[Path.GetFileName(pdb)] = pdb;
     }
 
     private static (long SizeBytes, string Sha256) WriteZipAtomically(

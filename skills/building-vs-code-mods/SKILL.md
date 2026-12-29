@@ -1,16 +1,16 @@
 ---
 name: building-vs-code-mods
-description: Use when writing, compiling, or refactoring Vintage Story C# code mods, ModSystem classes, custom Blocks/Items/Behaviors/BlockEntities, Protobuf network packets, Cairo GuiDialogs, or 0Harmony patches
+description: Use when writing, compiling, or refactoring Vintage Story C# code mods, csproj files, ModSystem classes, custom Blocks/Items/Behaviors/BlockEntities, right-click interactions, worldgen, map overlays, Universal/side isolation, config sync, Protobuf network packets, Cairo GuiDialogs, or 0Harmony patches
 ---
 
 # Building Vintage Story C# Code Mods (Tiers 4–6, `.NET 10`)
 
-Scaffold new C# mods via `vs_scaffold_mod` (`template: "code"`). Always inspect target vanilla classes via `vs_search_api` and `vs_decompile_type` before overriding methods or writing `[HarmonyPatch]`.
+Scaffold C# mods via `vs_scaffold_mod` (`template: "code"`). Search short names via `vs_search_api` before `vs_decompile_type` and check assets via `vs_search_assets`/`vs_read_asset`.
 
 ## `.csproj` Rules
 
 - Target `<TargetFramework>net10.0</TargetFramework>`; set `<Private>false</Private>` on every game/Lib `<Reference>` (`VintagestoryAPI`, `VSSurvivalMod`, `VSEssentials`, `0Harmony`, `protobuf-net`, `cairo-sharp`).
-- Add explicit `using System;` and package Release builds as `<ModName>.zip` (`<ZipDirectory>`) for distribution/`vs_run_smoke_test(buildCode: false)` — Roslyn source loader lacks `0Harmony.dll` and `<ImplicitUsings>`.
+- Add explicit `using System;` and zip Release builds (`<ZipDirectory>`) for `vs_run_smoke_test(buildCode: false)` — Roslyn source loader lacks `0Harmony.dll` and `<ImplicitUsings>`.
 
 ## `ModSystem` Lifecycle Contract
 
@@ -52,14 +52,15 @@ For server-side logic without singleplayer `SIDE-DISABLED` warnings, set `"side"
 
 ## Cross-Version (`1.22.7` ↔ `1.23.0`) & Engine Gotchas
 
-- **Map zoom:** Use `mapElem.ZoomLevel` (`ScaledZoomLevel` is `1.23`-only; `CS1061` on `1.22.7`).
-- **Map texture RGBA:** `LoadOrUpdateTextureFromRgba` expects `ColorUtil.ColorFromRgba(r,g,b,a)` (not `ToRgba(a,r,g,b)`, swaps R↔B).
-- **Worldgen order:** `GenBlockLayers` (`Terrain`) runs before `GenDeposits` (`TerrainFeatures`), which replaces soil under grass (e.g. compost). Sync on `EnumWorldGenPass.Vegetation`, `ExecuteOrder = 0.3` (before `GenVegetationAndPatches` at `0.5`).
+- **Map zoom:** Use `mapElem.ZoomLevel` (`ScaledZoomLevel` is `1.23`-only).
+- **Map RGBA:** `LoadOrUpdateTextureFromRgba` expects `ColorUtil.ColorFromRgba(r,g,b,a)` (not `ToRgba(a,r,g,b)`).
+- **Worldgen:** `GenDeposits` (`TerrainFeatures`) overwrites `GenBlockLayers` (`Terrain`) soil. Sync at `EnumWorldGenPass.Vegetation`, `ExecuteOrder = 0.3`.
 
 ## Offline Testing & Coverage
 
-- Classic `.sln` (`dotnet new sln --format sln`), `<ProjectReference>` to mod `.csproj` (not linked `.cs`), `coverlet.collector` `6.0.4`.
+- Classic `.sln` (`dotnet new sln --format sln`), `<ProjectReference>` to mod `.csproj`, `coverlet.collector` `6.0.4`.
 - Offline restore: `dotnet restore --source "$env:USERPROFILE\.nuget\packages"`.
+- **Logic vs glue:** Keep parsing, math, validation, and state transitions in pure C# helpers for headless unit tests; keep `ModSystem`, `BlockEntity`, and `[HarmonyPatch]` hooks thin (tested via `vs_debug_session`).
 
 ## Mandatory Verification Gate
 

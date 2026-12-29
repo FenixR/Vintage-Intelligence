@@ -243,4 +243,95 @@ public sealed class LogAnalyzerTests : IDisposable
         Assert.Equal(1, report.TargetModErrorCount);
         Assert.True(report.Milestones.ClientLoginRequired);
     }
+
+    [Fact]
+    public void AnalyzeLogs_CoversAttributionEdgeCases_WarningsFlag_AndCrashHarmony()
+    {
+        var mainLog = new System.Text.StringBuilder();
+        mainLog.AppendLine("15.12.2026 00:20:00 [Notification] Mods, sorted by dependency: game, survival, alphamod, beta-mod");
+        // Warning entry excluded when includeWarnings: false
+        mainLog.AppendLine("15.12.2026 00:20:01 [Warning] [alphamod] Benign warning");
+        // Mod logger prefix with .dll and .cs extensions
+        mainLog.AppendLine("15.12.2026 00:20:02 [Error] [alphamod.dll] Failed in dll");
+        mainLog.AppendLine("15.12.2026 00:20:03 [Error] [beta-mod.cs] Failed in cs");
+        // Two-part error with HarmonyLib / ProtoBuf payload
+        mainLog.AppendLine("15.12.2026 00:20:04 [Error] [alphamod] An exception was thrown when trying to start the mod:");
+        mainLog.AppendLine("15.12.2026 00:20:04 [Error] [alphamod] HarmonyLib.HarmonyException: Bad patch");
+        // Namespace fuzzy alphanumeric match (BetaMod -> beta-mod)
+        mainLog.AppendLine("15.12.2026 00:20:05 [Error] Unexpected failure in tick");
+        mainLog.AppendLine("   at BetaMod.Systems.TickSystem.Step()");
+        // Asset domain attribution (not vanilla 'game')
+        mainLog.AppendLine("15.12.2026 00:20:06 [Error] Asset not found: alphamod:shapes/missing.json");
+        // Side-load error with 1.23 token
+        mainLog.AppendLine("15.12.2026 00:20:07 [Error] ReflectionTypeLoadException referencing OpenTK.Mathematics");
+        // Very long message > 450 chars triggers SummarizeMessage truncation
+        mainLog.AppendLine("15.12.2026 00:20:08 [Error] [alphamod] " + new string('x', 460));
+        // Crash file attributed strictly via Involved Harmony IDs (no Critical error mod line)
+        var crashLog = """
+            Game Version: 1.23.0-pre.3
+            Loaded Mods: game@1.23.0, alphamod@1.0.0, beta-mod@1.0.0
+            Involved Harmony IDs: com.author.alphamod.patches
+            System.InvalidOperationException: Crash via harmony id
+            """;
+        // Include disabled mod with includeWarnings: false
+        mainLog.AppendLine("15.12.2026 00:20:09 [Notification] Mod alphamod is disabled because it is not compatible with the current side (Server)");
+        File.WriteAllText(Path.Combine(_tempDir, "server-main.log"), mainLog.ToString());
+        File.WriteAllText(Path.Combine(_tempDir, "server-crash.log"), crashLog);
+
+        var noWarn = _analyzer.AnalyzeLogs(_tempDir, targetModId: "alphamod", includeWarnings: false);
+        Assert.Equal(0, noWarn.TotalWarningCount);
+        Assert.DoesNotContain(noWarn.Findings, f => f.Severity == LogFindingSeverity.Warning);
+        Assert.Contains(noWarn.Findings, f => f.Category == "CRASH" && f.AttributedModId == "alphamod");
+        Assert.Contains(noWarn.Findings, f => f.Message.Contains("Failed in dll") && f.AttributedModId == "alphamod");
+        Assert.Contains(noWarn.Findings, f => f.Message.Contains("Failed in cs") && f.AttributedModId == "beta-mod");
+        Assert.Contains(noWarn.Findings, f => f.Message.Contains("HarmonyException") && f.AttributedModId == "alphamod");
+        Assert.Contains(noWarn.Findings, f => f.Message.Contains("Unexpected failure") && f.AttributedModId == "beta-mod");
+        Assert.Contains(noWarn.Findings, f => f.Message.Contains("shapes/missing.json") && f.AttributedModId == "alphamod");
+        Assert.Contains(noWarn.Findings, f => f.Category == "1.23-SIDE-LOAD");
+        Assert.Contains(noWarn.Findings, f => f.Message.EndsWith("...", StringComparison.Ordinal));
+
+        var withWarn = _analyzer.AnalyzeLogs(_tempDir, targetModId: "alphamod", includeWarnings: true);
+        Assert.True(withWarn.TotalWarningCount >= 2);
+        Assert.Contains(withWarn.Findings, f => f.Severity == LogFindingSeverity.Warning && f.Message.Contains("Benign warning"));
+    }
+
+    [Fact]
+    public void FindMatchingLines_AndLogToolsPattern_SupportsRegexSubstringAndCap()
+    {
+        var logFile = Path.Combine(_tempDir, "server-main.log");
+        File.WriteAllText(logFile, """
+            15.12.2026 00:20:00 [Notification] [wildwildcrops] Boot step 1
+            15.12.2026 00:20:01 [Notification] unrelated line
+            15.12.2026 00:20:02 [Notification] [wildwildcrops] SELFTEST ok
+            15.12.2026 00:20:03 [Notification] [wildwildcrops] SELFTEST line 2
+            """);
+
+        // Invalid regex falls back to case-insensitive substring matching
+        var literal = _analyzer.FindMatchingLines(logFile, "wildwildcrops]", maxLines: 2);
+        Assert.Equal(2, literal.Count);
+        Assert.Equal(1, literal[0].Line);
+        Assert.Contains("Boot step 1", literal[0].Text);
+
+        Assert.Empty(_analyzer.FindMatchingLines("", "SELFTEST"));
+        Assert.Empty(_analyzer.FindMatchingLines(logFile, ""));
+        Assert.Empty(_analyzer.FindMatchingLines(logFile, "SELFTEST", maxLines: 0));
+
+        // Multi-file cap stops scanning once maxLines reached
+        var secondLog = Path.Combine(_tempDir, "server-debug.log");
+        File.WriteAllText(secondLog, "15.12.2026 00:20:04 [Notification] SELFTEST extra\n");
+        var cappedMulti = _analyzer.FindMatchingLines(_tempDir, "SELFTEST", maxLines: 2);
+        Assert.Equal(2, cappedMulti.Count);
+
+        var regex = _analyzer.FindMatchingLines(logFile, @"SELFTEST\s+\w+", maxLines: 10);
+        Assert.Equal(2, regex.Count);
+
+        var tools = new VSModToolkit.Core.Tools.LogTools(_analyzer);
+        var formatted = tools.AnalyzeLogs(logFile, pattern: "SELFTEST", maxFindings: 1);
+        Assert.Contains("## Pattern Matches (`SELFTEST`) — 1 (capped)", formatted);
+        Assert.Contains("SELFTEST ok", formatted);
+
+        // maxFindings: 0 clamps to 1
+        var clamped = tools.AnalyzeLogs(logFile, pattern: "SELFTEST", maxFindings: 0);
+        Assert.Contains("— 1 (capped)", clamped);
+    }
 }

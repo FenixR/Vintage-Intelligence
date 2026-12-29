@@ -146,7 +146,7 @@ public sealed class SystemDebugProcessLauncher : IDebugProcessLauncher
         sb.Append('"');
     }
 
-    private static string BuildUnicodeEnvironmentBlock(ProcessStartInfo psi)
+    internal static string BuildUnicodeEnvironmentBlock(ProcessStartInfo psi)
     {
         var env = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var kv in psi.Environment)
@@ -230,30 +230,7 @@ public sealed class SystemDebugProcessLauncher : IDebugProcessLauncher
         try
         {
             using var proc = Process.GetProcessById(pid);
-            if (proc.HasExited)
-            {
-                return true;
-            }
-
-            if (isClientWindow)
-            {
-                try
-                {
-                    proc.CloseMainWindow();
-                }
-                catch
-                {
-                    // Fall through to wait/kill.
-                }
-            }
-
-            if (gracefulWaitMs > 0 && proc.WaitForExit(gracefulWaitMs))
-            {
-                return true;
-            }
-
-            proc.Kill(entireProcessTree: true);
-            return proc.WaitForExit(5_000);
+            return TerminateProcess(proc, isClientWindow, gracefulWaitMs);
         }
         catch (ArgumentException)
         {
@@ -263,5 +240,22 @@ public sealed class SystemDebugProcessLauncher : IDebugProcessLauncher
         {
             return false;
         }
+    }
+
+    private static bool TerminateProcess(Process proc, bool isClientWindow, int gracefulWaitMs)
+    {
+        if (proc.HasExited) return true;
+        if (isClientWindow)
+            TryCloseWindowSafe(proc);
+        if (gracefulWaitMs > 0 && proc.WaitForExit(gracefulWaitMs))
+            return true;
+        proc.Kill(entireProcessTree: true);
+        return proc.WaitForExit(5_000);
+    }
+
+    private static void TryCloseWindowSafe(Process proc)
+    {
+        try { proc.CloseMainWindow(); }
+        catch { /* Fall through to wait/kill. */ }
     }
 }

@@ -36,39 +36,37 @@ public sealed partial class LogAnalyzerService
         string Message
     );
 
+    private sealed class LogScanState
+    {
+        public string? GameVersion { get; set; }
+        public List<string> LoadedModIds { get; } = [];
+        public HashSet<string> LoadedModSet { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public List<DisabledModEntry> DisabledMods { get; } = [];
+        public JsonPatchLoaderSummary? PatchSummary { get; set; }
+        public bool TagsLocked { get; set; }
+        public bool AssetsFinalized { get; set; }
+        public bool ServerRunning { get; set; }
+        public bool ClientLevelFinalized { get; set; }
+        public bool ClientLoginRequired { get; set; }
+    }
+
     public LogAnalysisReport AnalyzeLogs(
         string logPath,
         string? targetModId = null,
         bool includeWarnings = true)
     {
         if (string.IsNullOrWhiteSpace(logPath))
-        {
             throw new InvalidOperationException("logPath must not be empty.");
-        }
 
         var fullPath = Path.GetFullPath(logPath.Trim());
         var files = ResolveLogFiles(fullPath);
         if (files.Count == 0)
-        {
             throw new InvalidOperationException($"No .log files found at '{fullPath}'.");
-        }
 
         var normalizedTarget = string.IsNullOrWhiteSpace(targetModId) ? null : targetModId.Trim().ToLowerInvariant();
         var filesParsed = files.Select(Path.GetFileName).Where(n => n is not null).Cast<string>().ToList();
-
-        string? gameVersion = null;
-        var loadedModIds = new List<string>();
-        var loadedModSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var disabledMods = new List<DisabledModEntry>();
-        JsonPatchLoaderSummary? patchSummary = null;
-
-        bool tagsLocked = false;
-        bool assetsFinalized = false;
-        bool serverRunning = false;
-        bool clientLevelFinalized = false;
-        bool clientLoginRequired = false;
-
-        var rawEntriesByFile = new List<(string FileName, List<RawLogEntry> Entries)>();
+        var state = new LogScanState();
+        var rawEntriesByFile = new List<List<RawLogEntry>>();
         var crashBlocks = new List<(string FileName, int Line, string Content)>();
 
         foreach (var file in files)
@@ -76,143 +74,179 @@ public sealed partial class LogAnalyzerService
             var fileName = Path.GetFileName(file);
             if (fileName.Contains("crash", StringComparison.OrdinalIgnoreCase))
             {
-                var lines = ReadAllLinesShared(file);
-                ParseCrashFile(fileName, lines, ref gameVersion, loadedModIds, loadedModSet, crashBlocks);
-                continue;
+                string? gv = state.GameVersion;
+                ParseCrashFile(fileName, ReadAllLinesShared(file), ref gv, state.LoadedModIds, state.LoadedModSet, crashBlocks);
+                state.GameVersion = gv;
             }
-
-            var entries = StreamAndExtractStandardEntries(
-                fileName,
-                file,
-                ref gameVersion,
-                loadedModIds,
-                loadedModSet,
-                disabledMods,
-                ref patchSummary,
-                ref tagsLocked,
-                ref assetsFinalized,
-                ref serverRunning,
-                ref clientLevelFinalized,
-                ref clientLoginRequired);
-            rawEntriesByFile.Add((fileName, entries));
-        }
-
-        var findings = new List<LogFinding>();
-        int crashCount = 0;
-
-        foreach (var (fileName, lineNum, blockText) in crashBlocks)
-        {
-            crashCount++;
-            var attributed = AttributeCrashBlock(blockText, loadedModSet, normalizedTarget);
-            var isTarget = IsTargetMatch(attributed, normalizedTarget);
-            findings.Add(new LogFinding(
-                LogFindingSeverity.Fatal,
-                "CRASH",
-                attributed,
-                isTarget,
-                fileName,
-                lineNum,
-                ExtractCrashTimestamp(blockText),
-                SummarizeMessage(blockText, 450)));
-        }
-
-        var seenFindings = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var (_, entries) in rawEntriesByFile)
-        {
-            var coalesced = CoalesceTwoPartErrors(entries);
-            foreach (var entry in coalesced)
+            else
             {
-                var severity = MapSeverity(entry.Level);
-                if (severity is null)
-                {
-                    continue;
-                }
-
-                if (severity == LogFindingSeverity.Warning && !includeWarnings)
-                {
-                    continue;
-                }
-
-                var summaryMsg = SummarizeMessage(entry.Message, 450);
-                var dedupKey = $"{entry.Timestamp}|{severity.Value}|{summaryMsg}";
-                if (!seenFindings.Add(dedupKey))
-                {
-                    continue;
-                }
-
-                if (severity == LogFindingSeverity.Fatal)
-                {
-                    crashCount++;
-                }
-
-                var attributed = AttributeStandardEntry(entry.Message, loadedModSet, normalizedTarget);
-                var category = ClassifyCategory(severity.Value, entry.Message);
-                var isTarget = IsTargetMatch(attributed, normalizedTarget);
-
-                findings.Add(new LogFinding(
-                    severity.Value,
-                    category,
-                    attributed,
-                    isTarget,
-                    entry.LogFile,
-                    entry.Line,
-                    entry.Timestamp,
-                    summaryMsg));
+                rawEntriesByFile.Add(StreamAndExtractStandardEntries(fileName, file, state));
             }
         }
 
-        if (includeWarnings && normalizedTarget is not null)
-        {
-            foreach (var disabled in disabledMods.Where(d => d.ModId.Equals(normalizedTarget, StringComparison.OrdinalIgnoreCase)))
-            {
-                findings.Add(new LogFinding(
-                    LogFindingSeverity.Warning,
-                    "SIDE-DISABLED",
-                    disabled.ModId,
-                    IsTargetMod: true,
-                    disabled.LogFile,
-                    disabled.Line,
-                    "",
-                    $"Mod '{disabled.ModId}' was disabled because it is not compatible with side '{disabled.Side}'."));
-            }
-        }
-
-        var sortedFindings = findings
+        var (findings, crashCount) = BuildFindings(crashBlocks, rawEntriesByFile, state, normalizedTarget, includeWarnings);
+        var sorted = findings
             .OrderByDescending(f => f.IsTargetMod)
             .ThenByDescending(f => f.Severity)
             .ThenBy(f => f.LogFile, StringComparer.OrdinalIgnoreCase)
             .ThenBy(f => f.Line)
             .ToList();
 
+        return BuildReport(fullPath, filesParsed, normalizedTarget, state, sorted, crashCount);
+    }
+
+    public IReadOnlyList<LogPatternMatch> FindMatchingLines(string logPath, string pattern, int maxLines = 100)
+    {
+        if (string.IsNullOrWhiteSpace(logPath) || string.IsNullOrWhiteSpace(pattern) || maxLines <= 0)
+            return [];
+
+        var files = ResolveLogFiles(Path.GetFullPath(logPath.Trim()));
+        var regex = TryCompilePattern(pattern);
+        var matches = new List<LogPatternMatch>();
+        foreach (var file in files)
+        {
+            if (matches.Count >= maxLines) break;
+            ScanFileForPattern(file, pattern, regex, maxLines, matches);
+        }
+        return matches;
+    }
+
+    private static Regex? TryCompilePattern(string pattern)
+    {
+        try
+        {
+            return new Regex(pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(200));
+        }
+        catch (ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    private static void ScanFileForPattern(string file, string pattern, Regex? regex, int maxLines, List<LogPatternMatch> matches)
+    {
+        var fileName = Path.GetFileName(file);
+        var lineNo = 0;
+        using var fs = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        using var sr = new StreamReader(fs, Encoding.UTF8);
+        string? line;
+        while (matches.Count < maxLines && (line = sr.ReadLine()) is not null)
+        {
+            lineNo++;
+            if (MatchesPattern(line, pattern, regex))
+                matches.Add(new LogPatternMatch(fileName, lineNo, line));
+        }
+    }
+
+    private static bool MatchesPattern(string line, string pattern, Regex? regex)
+    {
+        if (regex is null)
+            return line.Contains(pattern, StringComparison.OrdinalIgnoreCase);
+
+        try
+        {
+            return regex.IsMatch(line);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return false;
+        }
+    }
+
+    private static (List<LogFinding> Findings, int CrashCount) BuildFindings(
+        List<(string FileName, int Line, string Content)> crashBlocks,
+        List<List<RawLogEntry>> rawEntriesByFile,
+        LogScanState state,
+        string? normalizedTarget,
+        bool includeWarnings)
+    {
+        var findings = new List<LogFinding>();
+        int crashCount = AppendCrashFindings(crashBlocks, state.LoadedModSet, normalizedTarget, findings);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var entries in rawEntriesByFile)
+            crashCount += AppendStandardFindings(entries, state.LoadedModSet, normalizedTarget, includeWarnings, seen, findings);
+
+        if (includeWarnings && normalizedTarget is not null)
+            AppendDisabledModWarnings(state.DisabledMods, normalizedTarget, findings);
+
+        return (findings, crashCount);
+    }
+
+    private static int AppendCrashFindings(
+        List<(string FileName, int Line, string Content)> crashBlocks,
+        HashSet<string> loadedModSet,
+        string? normalizedTarget,
+        List<LogFinding> findings)
+    {
+        foreach (var (fileName, lineNum, blockText) in crashBlocks)
+        {
+            var attributed = AttributeCrashBlock(blockText, loadedModSet, normalizedTarget);
+            findings.Add(new LogFinding(
+                LogFindingSeverity.Fatal, "CRASH", attributed, IsTargetMatch(attributed, normalizedTarget),
+                fileName, lineNum, ExtractCrashTimestamp(blockText), SummarizeMessage(blockText, 450)));
+        }
+        return crashBlocks.Count;
+    }
+
+    private static int AppendStandardFindings(
+        List<RawLogEntry> entries,
+        HashSet<string> loadedModSet,
+        string? normalizedTarget,
+        bool includeWarnings,
+        HashSet<string> seen,
+        List<LogFinding> findings)
+    {
+        int crashes = 0;
+        foreach (var entry in CoalesceTwoPartErrors(entries))
+        {
+            var severity = MapSeverity(entry.Level);
+            if (severity is null || (severity == LogFindingSeverity.Warning && !includeWarnings)) continue;
+
+            var summaryMsg = SummarizeMessage(entry.Message, 450);
+            if (!seen.Add($"{entry.Timestamp}|{severity.Value}|{summaryMsg}")) continue;
+            if (severity == LogFindingSeverity.Fatal) crashes++;
+
+            var attributed = AttributeStandardEntry(entry.Message, loadedModSet, normalizedTarget);
+            findings.Add(new LogFinding(
+                severity.Value, ClassifyCategory(severity.Value, entry.Message), attributed,
+                IsTargetMatch(attributed, normalizedTarget), entry.LogFile, entry.Line, entry.Timestamp, summaryMsg));
+        }
+        return crashes;
+    }
+
+    private static void AppendDisabledModWarnings(List<DisabledModEntry> disabledMods, string normalizedTarget, List<LogFinding> findings)
+    {
+        foreach (var disabled in disabledMods.Where(d => d.ModId.Equals(normalizedTarget, StringComparison.OrdinalIgnoreCase)))
+        {
+            findings.Add(new LogFinding(
+                LogFindingSeverity.Warning, "SIDE-DISABLED", disabled.ModId, IsTargetMod: true,
+                disabled.LogFile, disabled.Line, "",
+                $"Mod '{disabled.ModId}' was disabled because it is not compatible with side '{disabled.Side}'."));
+        }
+    }
+
+    private static LogAnalysisReport BuildReport(
+        string fullPath,
+        List<string> filesParsed,
+        string? normalizedTarget,
+        LogScanState state,
+        List<LogFinding> sortedFindings,
+        int crashCount)
+    {
         int totalErrors = sortedFindings.Count(f => f.Severity is LogFindingSeverity.Error or LogFindingSeverity.Fatal);
         int totalWarnings = sortedFindings.Count(f => f.Severity == LogFindingSeverity.Warning);
         int targetErrors = sortedFindings.Count(f => f.IsTargetMod && f.Severity is LogFindingSeverity.Error or LogFindingSeverity.Fatal);
         int targetWarnings = sortedFindings.Count(f => f.IsTargetMod && f.Severity == LogFindingSeverity.Warning);
-        int bgErrors = totalErrors - targetErrors;
-        int bgWarnings = totalWarnings - targetWarnings;
 
         return new LogAnalysisReport(
-            AnalyzedPath: fullPath,
-            FilesParsed: filesParsed,
-            GameVersion: gameVersion,
-            TargetModId: normalizedTarget,
-            LoadedModIds: loadedModIds,
-            DisabledMods: disabledMods,
-            PatchSummary: patchSummary,
-            Milestones: new SmokeMilestones(
-                TagsRegistriesLocked: tagsLocked,
-                ServerAssetsFinalized: assetsFinalized,
-                ServerRunning: serverRunning,
-                ClientLevelFinalized: clientLevelFinalized,
-                ClientLoginRequired: clientLoginRequired),
-            Findings: sortedFindings,
-            TotalErrorCount: totalErrors,
-            TotalWarningCount: totalWarnings,
-            TargetModErrorCount: targetErrors,
-            TargetModWarningCount: targetWarnings,
-            BackgroundErrorCount: bgErrors,
-            BackgroundWarningCount: bgWarnings,
+            AnalyzedPath: fullPath, FilesParsed: filesParsed, GameVersion: state.GameVersion,
+            TargetModId: normalizedTarget, LoadedModIds: state.LoadedModIds, DisabledMods: state.DisabledMods,
+            PatchSummary: state.PatchSummary,
+            Milestones: new SmokeMilestones(state.TagsLocked, state.AssetsFinalized, state.ServerRunning, state.ClientLevelFinalized, state.ClientLoginRequired),
+            Findings: sortedFindings, TotalErrorCount: totalErrors, TotalWarningCount: totalWarnings,
+            TargetModErrorCount: targetErrors, TargetModWarningCount: targetWarnings,
+            BackgroundErrorCount: totalErrors - targetErrors, BackgroundWarningCount: totalWarnings - targetWarnings,
             CrashCount: crashCount);
     }
 
@@ -258,19 +292,7 @@ public sealed partial class LogAnalyzerService
         return lines;
     }
 
-    private static List<RawLogEntry> StreamAndExtractStandardEntries(
-        string fileName,
-        string path,
-        ref string? gameVersion,
-        List<string> loadedModIds,
-        HashSet<string> loadedModSet,
-        List<DisabledModEntry> disabledMods,
-        ref JsonPatchLoaderSummary? patchSummary,
-        ref bool tagsLocked,
-        ref bool assetsFinalized,
-        ref bool serverRunning,
-        ref bool clientLevelFinalized,
-        ref bool clientLoginRequired)
+    private static List<RawLogEntry> StreamAndExtractStandardEntries(string fileName, string path, LogScanState state)
     {
         var retained = new List<RawLogEntry>();
         RawLogEntry? current = null;
@@ -288,69 +310,34 @@ public sealed partial class LogAnalyzerService
             var match = LogHeaderRegex().Match(line);
             if (match.Success)
             {
-                if (current is not null && currentMsg is not null)
-                {
-                    var completed = current with { Message = currentMsg.ToString() };
-                    ExtractMetadata(
-                        completed,
-                        ref gameVersion,
-                        loadedModIds,
-                        loadedModSet,
-                        disabledMods,
-                        ref patchSummary,
-                        ref tagsLocked,
-                        ref assetsFinalized,
-                        ref serverRunning,
-                        ref clientLevelFinalized,
-                        ref clientLoginRequired);
-                    if (!currentIsDebug)
-                    {
-                        retained.Add(completed);
-                    }
-                }
-
+                FlushEntry(current, currentMsg, currentIsDebug, state, retained);
                 var level = match.Groups["level"].Value;
                 currentIsDebug = level.Equals("Debug", StringComparison.OrdinalIgnoreCase) ||
                                  level.Equals("VerboseDebug", StringComparison.OrdinalIgnoreCase);
-                current = new RawLogEntry(
-                    fileName,
-                    lineNumber,
-                    match.Groups["ts"].Value,
-                    level,
-                    "");
+                current = new RawLogEntry(fileName, lineNumber, match.Groups["ts"].Value, level, "");
                 currentMsg = new StringBuilder(match.Groups["msg"].Value);
             }
-            else if (current is not null && currentMsg is not null)
+            else if (currentMsg is not null && (!currentIsDebug || currentMsg.Length < 1024))
             {
-                if (!currentIsDebug || currentMsg.Length < 1024)
-                {
-                    currentMsg.Append('\n').Append(line);
-                }
+                currentMsg.Append('\n').Append(line);
             }
         }
 
-        if (current is not null && currentMsg is not null)
-        {
-            var completed = current with { Message = currentMsg.ToString() };
-            ExtractMetadata(
-                completed,
-                ref gameVersion,
-                loadedModIds,
-                loadedModSet,
-                disabledMods,
-                ref patchSummary,
-                ref tagsLocked,
-                ref assetsFinalized,
-                ref serverRunning,
-                ref clientLevelFinalized,
-                ref clientLoginRequired);
-            if (!currentIsDebug)
-            {
-                retained.Add(completed);
-            }
-        }
-
+        FlushEntry(current, currentMsg, currentIsDebug, state, retained);
         return retained;
+    }
+
+    private static void FlushEntry(
+        RawLogEntry? current,
+        StringBuilder? currentMsg,
+        bool currentIsDebug,
+        LogScanState state,
+        List<RawLogEntry> retained)
+    {
+        if (current is null || currentMsg is null) return;
+        var completed = current with { Message = currentMsg.ToString() };
+        ExtractMetadata(completed, state);
+        if (!currentIsDebug) retained.Add(completed);
     }
 
     private static void ParseCrashFile(
@@ -402,93 +389,53 @@ public sealed partial class LogAnalyzerService
         }
     }
 
-    private static void ExtractMetadata(
-        RawLogEntry entry,
-        ref string? gameVersion,
-        List<string> loadedModIds,
-        HashSet<string> loadedModSet,
-        List<DisabledModEntry> disabledMods,
-        ref JsonPatchLoaderSummary? patchSummary,
-        ref bool tagsLocked,
-        ref bool assetsFinalized,
-        ref bool serverRunning,
-        ref bool clientLevelFinalized,
-        ref bool clientLoginRequired)
+    private static void ExtractMetadata(RawLogEntry entry, LogScanState state)
     {
         var msg = entry.Message;
-
-        if (gameVersion is null)
-        {
-            var gvMatch = GameVersionRegex().Match(msg);
-            if (gvMatch.Success)
-            {
-                gameVersion = gvMatch.Groups["ver"].Value.Trim();
-            }
-            else
-            {
-                var srvVerMatch = ServerVersionRegex().Match(msg);
-                if (srvVerMatch.Success)
-                {
-                    gameVersion = srvVerMatch.Groups["ver"].Value.Trim();
-                }
-            }
-        }
+        state.GameVersion ??= MatchGameVersion(msg);
 
         var sortedMatch = ModsSortedRegex().Match(msg);
         if (sortedMatch.Success)
-        {
-            AddLoadedModsFromCsv(sortedMatch.Groups["mods"].Value, loadedModIds, loadedModSet);
-        }
+            AddLoadedModsFromCsv(sortedMatch.Groups["mods"].Value, state.LoadedModIds, state.LoadedModSet);
 
         var disabledMatch = SideDisabledRegex().Match(msg);
         if (disabledMatch.Success)
-        {
-            disabledMods.Add(new DisabledModEntry(
-                disabledMatch.Groups["modid"].Value.Trim(),
-                disabledMatch.Groups["side"].Value.Trim(),
-                entry.LogFile,
-                entry.Line));
-        }
+            state.DisabledMods.Add(new DisabledModEntry(disabledMatch.Groups["modid"].Value.Trim(), disabledMatch.Groups["side"].Value.Trim(), entry.LogFile, entry.Line));
 
         var patchMatch = PatchLoaderSummaryRegex().Match(msg);
         if (patchMatch.Success)
         {
             var raw = patchMatch.Groups["summary"].Value.Trim();
-            int applied = ExtractInt(AppliedCountRegex(), raw);
-            int notFound = ExtractInt(NotFoundCountRegex(), raw);
-            int unmet = ExtractInt(UnmetCountRegex(), raw);
-            int errors = ExtractInt(PatchErrorCountRegex(), raw);
-            patchSummary = new JsonPatchLoaderSummary(applied, notFound, unmet, errors, raw);
+            state.PatchSummary = new JsonPatchLoaderSummary(
+                ExtractInt(AppliedCountRegex(), raw),
+                ExtractInt(NotFoundCountRegex(), raw),
+                ExtractInt(UnmetCountRegex(), raw),
+                ExtractInt(PatchErrorCountRegex(), raw),
+                raw);
         }
 
-        if (msg.Contains("Tags registries are now locked.", StringComparison.OrdinalIgnoreCase))
-        {
-            tagsLocked = true;
-        }
-
-        if (msg.Contains("Server assets loaded, parsed, registered and finalized", StringComparison.OrdinalIgnoreCase))
-        {
-            assetsFinalized = true;
-        }
-
-        if (msg.Contains("Dedicated Server now running", StringComparison.OrdinalIgnoreCase) ||
-            msg.Contains("Singleplayer Server now running", StringComparison.OrdinalIgnoreCase) ||
-            msg.Contains("Threaded Server now running", StringComparison.OrdinalIgnoreCase))
-        {
-            serverRunning = true;
-        }
-
-        if (msg.Contains("Received level finalize", StringComparison.OrdinalIgnoreCase))
-        {
-            clientLevelFinalized = true;
-        }
-
-        if (msg.Contains("Cached session key is invalid, require login", StringComparison.OrdinalIgnoreCase) ||
-            msg.Contains("Server validation response: Bad", StringComparison.OrdinalIgnoreCase))
-        {
-            clientLoginRequired = true;
-        }
+        UpdateMilestones(msg, state);
     }
+
+    private static string? MatchGameVersion(string msg)
+    {
+        var gvMatch = GameVersionRegex().Match(msg);
+        if (gvMatch.Success) return gvMatch.Groups["ver"].Value.Trim();
+        var srvVerMatch = ServerVersionRegex().Match(msg);
+        return srvVerMatch.Success ? srvVerMatch.Groups["ver"].Value.Trim() : null;
+    }
+
+    private static void UpdateMilestones(string msg, LogScanState state)
+    {
+        if (ContainsAny(msg, "Tags registries are now locked.")) state.TagsLocked = true;
+        if (ContainsAny(msg, "Server assets loaded, parsed, registered and finalized")) state.AssetsFinalized = true;
+        if (ContainsAny(msg, "Dedicated Server now running", "Singleplayer Server now running", "Threaded Server now running")) state.ServerRunning = true;
+        if (ContainsAny(msg, "Received level finalize")) state.ClientLevelFinalized = true;
+        if (ContainsAny(msg, "Cached session key is invalid, require login", "Server validation response: Bad")) state.ClientLoginRequired = true;
+    }
+
+    private static bool ContainsAny(string text, params string[] markers) =>
+        markers.Any(m => text.Contains(m, StringComparison.OrdinalIgnoreCase));
 
     private static List<RawLogEntry> CoalesceTwoPartErrors(List<RawLogEntry> entries)
     {
@@ -502,38 +449,56 @@ public sealed partial class LogAnalyzerService
             }
 
             var cur = entries[i];
-            var curSev = MapSeverity(cur.Level);
-            if (curSev is LogFindingSeverity.Error or LogFindingSeverity.Fatal &&
-                cur.Message.TrimEnd().EndsWith(':'))
+            if (TryCoalesceFollowingError(entries, i, cur, consumed, out var combined))
             {
-                // Skip interleaved Debug/VerboseDebug entries (common in *-debug.log) when looking for the exception part.
-                int nextIdx = i + 1;
-                while (nextIdx < entries.Count &&
-                       (entries[nextIdx].Level.Equals("Debug", StringComparison.OrdinalIgnoreCase) ||
-                        entries[nextIdx].Level.Equals("VerboseDebug", StringComparison.OrdinalIgnoreCase)))
-                {
-                    nextIdx++;
-                }
-
-                if (nextIdx < entries.Count)
-                {
-                    var next = entries[nextIdx];
-                    if (string.Equals(cur.Level, next.Level, StringComparison.OrdinalIgnoreCase) &&
-                        SameOrCompatibleModPrefix(cur.Message, next.Message) &&
-                        LooksLikeExceptionPayload(StripModPrefix(next.Message)))
-                    {
-                        var combinedMsg = cur.Message.TrimEnd() + " " + StripModPrefix(next.Message).TrimStart();
-                        result.Add(cur with { Message = combinedMsg });
-                        consumed.Add(nextIdx);
-                        continue;
-                    }
-                }
+                result.Add(combined);
+                continue;
             }
 
             result.Add(cur);
         }
 
         return result;
+    }
+
+    private static bool TryCoalesceFollowingError(
+        List<RawLogEntry> entries,
+        int index,
+        RawLogEntry cur,
+        HashSet<int> consumed,
+        out RawLogEntry combined)
+    {
+        combined = cur;
+        var curSev = MapSeverity(cur.Level);
+        if (curSev is not (LogFindingSeverity.Error or LogFindingSeverity.Fatal) || !cur.Message.TrimEnd().EndsWith(':'))
+            return false;
+
+        // Skip interleaved Debug/VerboseDebug entries (common in *-debug.log) when looking for the exception part.
+        int nextIdx = SkipDebugEntries(entries, index + 1);
+        if (nextIdx >= entries.Count) return false;
+        var next = entries[nextIdx];
+        if (!string.Equals(cur.Level, next.Level, StringComparison.OrdinalIgnoreCase) ||
+            !SameOrCompatibleModPrefix(cur.Message, next.Message) ||
+            !LooksLikeExceptionPayload(StripModPrefix(next.Message)))
+        {
+            return false;
+        }
+
+        combined = cur with { Message = cur.Message.TrimEnd() + " " + StripModPrefix(next.Message).TrimStart() };
+        consumed.Add(nextIdx);
+        return true;
+    }
+
+    private static int SkipDebugEntries(List<RawLogEntry> entries, int startIndex)
+    {
+        int i = startIndex;
+        while (i < entries.Count &&
+               (entries[i].Level.Equals("Debug", StringComparison.OrdinalIgnoreCase) ||
+                entries[i].Level.Equals("VerboseDebug", StringComparison.OrdinalIgnoreCase)))
+        {
+            i++;
+        }
+        return i;
     }
 
     private static bool SameOrCompatibleModPrefix(string first, string second)
@@ -573,139 +538,109 @@ public sealed partial class LogAnalyzerService
         return ExceptionTypeStartRegex().IsMatch(trimmed);
     }
 
-    private static string? AttributeCrashBlock(string blockText, HashSet<string> loadedModSet, string? normalizedTarget)
+    private static string? AttributeCrashBlock(string blockText, HashSet<string> loadedModSet, string? normalizedTarget) =>
+        AttributeFromCrashModList(blockText, loadedModSet, normalizedTarget)
+        ?? AttributeFromHarmonyIds(blockText, loadedModSet)
+        ?? AttributeFromStackTrace(blockText, loadedModSet);
+
+    private static string? AttributeFromCrashModList(string blockText, HashSet<string> loadedModSet, string? normalizedTarget)
     {
         var critMatch = CrashModRegex().Match(blockText);
-        if (critMatch.Success)
-        {
-            var mods = critMatch.Groups["mods"].Value
-                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .Select(m => NormalizeModToken(m, loadedModSet))
-                .Where(m => !string.IsNullOrWhiteSpace(m))
-                .ToList();
+        if (!critMatch.Success) return null;
 
-            if (normalizedTarget is not null && mods.Any(m => m.Equals(normalizedTarget, StringComparison.OrdinalIgnoreCase)))
-            {
-                return normalizedTarget;
-            }
+        var mods = critMatch.Groups["mods"].Value
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(m => NormalizeModToken(m, loadedModSet))
+            .Where(m => !string.IsNullOrWhiteSpace(m))
+            .ToList();
 
-            var nonVanilla = mods.FirstOrDefault(m => !VanillaDomains.Contains(m));
-            if (nonVanilla is not null)
-            {
-                return nonVanilla;
-            }
-
-            if (mods.Count > 0)
-            {
-                return mods[0];
-            }
-        }
-
-        var harmonyMatch = CrashHarmonyIdsRegex().Match(blockText);
-        if (harmonyMatch.Success)
-        {
-            var ids = harmonyMatch.Groups["ids"].Value
-                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            foreach (var id in ids)
-            {
-                var matched = MatchHarmonyIdToMod(id, loadedModSet);
-                if (matched is not null)
-                {
-                    return matched;
-                }
-            }
-
-            if (ids.Length > 0)
-            {
-                return ids[0].ToLowerInvariant();
-            }
-        }
-
-        return AttributeFromStackTrace(blockText, loadedModSet);
+        if (normalizedTarget is not null && mods.Any(m => m.Equals(normalizedTarget, StringComparison.OrdinalIgnoreCase)))
+            return normalizedTarget;
+        return mods.FirstOrDefault(m => !VanillaDomains.Contains(m)) ?? mods.FirstOrDefault();
     }
 
-    private static string? AttributeStandardEntry(string message, HashSet<string> loadedModSet, string? normalizedTarget)
+    private static string? AttributeFromHarmonyIds(string blockText, HashSet<string> loadedModSet)
     {
-        // 1. ModLogger bracket prefix: [modid] or [modfile_1.0.0.zip] (skip non-mod engine subsystem tags like [WorldGen])
+        var harmonyMatch = CrashHarmonyIdsRegex().Match(blockText);
+        if (!harmonyMatch.Success) return null;
+
+        var ids = harmonyMatch.Groups["ids"].Value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        foreach (var id in ids)
+        {
+            var matched = MatchHarmonyIdToMod(id, loadedModSet);
+            if (matched is not null) return matched;
+        }
+        return ids.Length > 0 ? ids[0].ToLowerInvariant() : null;
+    }
+
+    private static string? AttributeStandardEntry(string message, HashSet<string> loadedModSet, string? normalizedTarget) =>
+        TryAttributeModLoggerPrefix(message, loadedModSet)
+        ?? TryAttributeInlineCrash(message, loadedModSet, normalizedTarget)
+        ?? TryAttributePatchDomain(message)
+        ?? TryAttributeModLoaderLifecycle(message, loadedModSet)
+        ?? AttributeFromStackTrace(message, loadedModSet)
+        ?? TryAttributeAssetDomain(message);
+
+    private static string? TryAttributeModLoggerPrefix(string message, HashSet<string> loadedModSet)
+    {
         var modPrefix = ModLoggerPrefixRegex().Match(message);
-        if (modPrefix.Success)
-        {
-            var rawTag = modPrefix.Groups["mod"].Value.Trim();
-            if (!NonModLogTags.Contains(rawTag))
-            {
-                var normalized = NormalizeModToken(rawTag, loadedModSet);
-                bool looksLikeArchive = rawTag.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) ||
-                                        rawTag.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ||
-                                        rawTag.EndsWith(".cs", StringComparison.OrdinalIgnoreCase);
-                if (loadedModSet.Count == 0 || loadedModSet.Contains(normalized) || looksLikeArchive)
-                {
-                    return normalized;
-                }
-            }
-        }
+        if (!modPrefix.Success) return null;
 
-        // 2. CrashReporter inline fatal dump
-        if (message.Contains("Critical error occurred", StringComparison.OrdinalIgnoreCase) ||
-            message.Contains("Involved Harmony IDs:", StringComparison.OrdinalIgnoreCase))
-        {
-            var crashAttr = AttributeCrashBlock(message, loadedModSet, normalizedTarget);
-            if (crashAttr is not null) return crashAttr;
-        }
+        var rawTag = modPrefix.Groups["mod"].Value.Trim();
+        if (NonModLogTags.Contains(rawTag)) return null;
 
-        // 3. ModJsonPatchLoader source domain ("in <domain>:patches/..." or "Failed loading patches file <domain>:...")
+        var normalized = NormalizeModToken(rawTag, loadedModSet);
+        bool looksLikeArchive = rawTag.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) ||
+                                rawTag.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ||
+                                rawTag.EndsWith(".cs", StringComparison.OrdinalIgnoreCase);
+        return loadedModSet.Count == 0 || loadedModSet.Contains(normalized) || looksLikeArchive ? normalized : null;
+    }
+
+    private static string? TryAttributeInlineCrash(string message, HashSet<string> loadedModSet, string? normalizedTarget)
+    {
+        if (!message.Contains("Critical error occurred", StringComparison.OrdinalIgnoreCase) &&
+            !message.Contains("Involved Harmony IDs:", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+        return AttributeCrashBlock(message, loadedModSet, normalizedTarget);
+    }
+
+    private static string? TryAttributePatchDomain(string message)
+    {
         var patchInMatch = PatchSourceRegex().Match(message);
         if (patchInMatch.Success)
         {
             var domain = patchInMatch.Groups["domain"].Value.Trim().ToLowerInvariant();
-            if (!VanillaDomains.Contains(domain))
-            {
-                return domain;
-            }
+            if (!VanillaDomains.Contains(domain)) return domain;
         }
 
         var patchFileMatch = PatchLoadFailRegex().Match(message);
         if (patchFileMatch.Success)
         {
             var domain = patchFileMatch.Groups["domain"].Value.Trim().ToLowerInvariant();
-            if (!VanillaDomains.Contains(domain))
-            {
-                return domain;
-            }
+            if (!VanillaDomains.Contains(domain)) return domain;
         }
+        return null;
+    }
 
-        // 4. Explicit ModLoader lifecycle messages
+    private static string? TryAttributeModLoaderLifecycle(string message, HashSet<string> loadedModSet)
+    {
         var dupMatch = DuplicateModIdRegex().Match(message);
-        if (dupMatch.Success)
-        {
-            return dupMatch.Groups["modid"].Value.Trim().ToLowerInvariant();
-        }
+        if (dupMatch.Success) return dupMatch.Groups["modid"].Value.Trim().ToLowerInvariant();
 
         var phaseFailMatch = ModPhaseFailRegex().Match(message);
-        if (phaseFailMatch.Success)
-        {
-            var matched = MatchNamespaceToMod(phaseFailMatch.Groups["sys"].Value, loadedModSet);
-            if (matched is not null) return matched;
-        }
+        return phaseFailMatch.Success ? MatchNamespaceToMod(phaseFailMatch.Groups["sys"].Value, loadedModSet) : null;
+    }
 
-        // 5. Stack trace / assembly namespace match (two-pass: loaded mods first)
-        var stackAttr = AttributeFromStackTrace(message, loadedModSet);
-        if (stackAttr is not null)
-        {
-            return stackAttr;
-        }
-
-        // 6. Missing asset / domain:path/subpath token in message (requires '/' to avoid host:port / line:42)
+    private static string? TryAttributeAssetDomain(string message)
+    {
         foreach (Match assetMatch in AssetDomainRegex().Matches(message))
         {
             var domain = assetMatch.Groups["domain"].Value.Trim().ToLowerInvariant();
-            if (!VanillaDomains.Contains(domain) &&
-                !NonModUriSchemes.Contains(domain) &&
-                domain.Length > 1)
-            {
+            if (!VanillaDomains.Contains(domain) && !NonModUriSchemes.Contains(domain) && domain.Length > 1)
                 return domain;
-            }
         }
-
         return null;
     }
 
@@ -789,6 +724,14 @@ public sealed partial class LogAnalyzerService
         return null;
     }
 
+    private static string? MatchKnownModPrefix(string token, HashSet<string> loadedModSet) =>
+        loadedModSet.OrderByDescending(k => k.Length)
+            .FirstOrDefault(known =>
+                token.StartsWith(known + "_", StringComparison.OrdinalIgnoreCase) ||
+                token.StartsWith(known + "-", StringComparison.OrdinalIgnoreCase) ||
+                token.StartsWith(known + ".", StringComparison.OrdinalIgnoreCase))
+            ?.ToLowerInvariant();
+
     private static string NormalizeModToken(string raw, HashSet<string> loadedModSet)
     {
         var token = raw.Trim();
@@ -806,88 +749,48 @@ public sealed partial class LogAnalyzerService
         }
 
         if (loadedModSet.Contains(token))
-        {
             return token.ToLowerInvariant();
-        }
 
-        foreach (var known in loadedModSet.OrderByDescending(k => k.Length))
-        {
-            if (token.StartsWith(known + "_", StringComparison.OrdinalIgnoreCase) ||
-                token.StartsWith(known + "-", StringComparison.OrdinalIgnoreCase) ||
-                token.StartsWith(known + ".", StringComparison.OrdinalIgnoreCase))
-            {
-                return known.ToLowerInvariant();
-            }
-        }
+        var prefixMatch = MatchKnownModPrefix(token, loadedModSet);
+        if (prefixMatch is not null)
+            return prefixMatch;
 
         var stripped = VersionSuffixRegex().Replace(token, "");
         return (string.IsNullOrWhiteSpace(stripped) ? token : stripped).ToLowerInvariant();
     }
 
+    private static readonly (string Category, string[] Markers)[] CategoryRules =
+    [
+        ("HARMONY-ERROR", ["HarmonyException", "HarmonyLib", "Involved Harmony IDs"]),
+        ("DEPENDENCY", ["Could not resolve some dependencies", "Possible cyclic dependencies"]),
+        ("DUPLICATE-MODID", ["Multiple mods share the mod ID"]),
+        ("MOD-LOAD-COMPILE", [
+            "trying to start the mod", "trying to load assembly", "load the ModInfo",
+            "source code mods failed to compile", "not in the mod's root folder",
+            "Found both .cs and .dll", "Failed to run mod phase", "Failed to start system"
+        ]),
+        ("MISSING-ASSET", [
+            "Unable to find texture", "Missing texture", "Could not find shape",
+            "Failed to load asset", "Asset not found", "Sound file not found"
+        ])
+    ];
+
+    private static readonly string[] SideLoadExceptions =
+        ["ReflectionTypeLoadException", "TypeLoadException", "FileNotFoundException", "Loader exceptions"];
+
+    private static readonly string[] SideLoadClientTokens =
+        ["OpenTK", "Cairo", "Vintagestory.API.Client"];
+
     private static string ClassifyCategory(LogFindingSeverity severity, string message)
     {
-        if (severity == LogFindingSeverity.Fatal)
-        {
-            return "CRASH";
-        }
+        if (severity == LogFindingSeverity.Fatal) return "CRASH";
+        if (ContainsAny(message, SideLoadExceptions) && ContainsAny(message, SideLoadClientTokens)) return "1.23-SIDE-LOAD";
+        if (PatchLineCategoryRegex().IsMatch(message) || ContainsAny(message, "Failed loading patches file")) return "JSON-PATCH";
 
-        if ((message.Contains("ReflectionTypeLoadException", StringComparison.OrdinalIgnoreCase) ||
-             message.Contains("TypeLoadException", StringComparison.OrdinalIgnoreCase) ||
-             message.Contains("FileNotFoundException", StringComparison.OrdinalIgnoreCase) ||
-             message.Contains("Loader exceptions", StringComparison.OrdinalIgnoreCase)) &&
-            (message.Contains("OpenTK", StringComparison.OrdinalIgnoreCase) ||
-             message.Contains("Cairo", StringComparison.OrdinalIgnoreCase) ||
-             message.Contains("Vintagestory.API.Client", StringComparison.OrdinalIgnoreCase)))
+        foreach (var (category, markers) in CategoryRules)
         {
-            return "1.23-SIDE-LOAD";
+            if (ContainsAny(message, markers)) return category;
         }
-
-        if (message.Contains("HarmonyException", StringComparison.OrdinalIgnoreCase) ||
-            message.Contains("HarmonyLib", StringComparison.OrdinalIgnoreCase) ||
-            message.Contains("Involved Harmony IDs", StringComparison.OrdinalIgnoreCase))
-        {
-            return "HARMONY-ERROR";
-        }
-
-        if (PatchLineCategoryRegex().IsMatch(message) ||
-            message.Contains("Failed loading patches file", StringComparison.OrdinalIgnoreCase))
-        {
-            return "JSON-PATCH";
-        }
-
-        if (message.Contains("Could not resolve some dependencies", StringComparison.OrdinalIgnoreCase) ||
-            message.Contains("Possible cyclic dependencies", StringComparison.OrdinalIgnoreCase))
-        {
-            return "DEPENDENCY";
-        }
-
-        if (message.Contains("Multiple mods share the mod ID", StringComparison.OrdinalIgnoreCase))
-        {
-            return "DUPLICATE-MODID";
-        }
-
-        if (message.Contains("trying to start the mod", StringComparison.OrdinalIgnoreCase) ||
-            message.Contains("trying to load assembly", StringComparison.OrdinalIgnoreCase) ||
-            message.Contains("load the ModInfo", StringComparison.OrdinalIgnoreCase) ||
-            message.Contains("source code mods failed to compile", StringComparison.OrdinalIgnoreCase) ||
-            message.Contains("not in the mod's root folder", StringComparison.OrdinalIgnoreCase) ||
-            message.Contains("Found both .cs and .dll", StringComparison.OrdinalIgnoreCase) ||
-            message.Contains("Failed to run mod phase", StringComparison.OrdinalIgnoreCase) ||
-            message.Contains("Failed to start system", StringComparison.OrdinalIgnoreCase))
-        {
-            return "MOD-LOAD-COMPILE";
-        }
-
-        if (message.Contains("Unable to find texture", StringComparison.OrdinalIgnoreCase) ||
-            message.Contains("Missing texture", StringComparison.OrdinalIgnoreCase) ||
-            message.Contains("Could not find shape", StringComparison.OrdinalIgnoreCase) ||
-            message.Contains("Failed to load asset", StringComparison.OrdinalIgnoreCase) ||
-            message.Contains("Asset not found", StringComparison.OrdinalIgnoreCase) ||
-            message.Contains("Sound file not found", StringComparison.OrdinalIgnoreCase))
-        {
-            return "MISSING-ASSET";
-        }
-
         return "GENERAL";
     }
 

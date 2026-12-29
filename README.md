@@ -1,6 +1,6 @@
 # VSModToolkit -- Vintage Story Modding Toolkit (`1.21.x`, `1.22.7` & `1.23.0`)
 
-> **Latest Release: `v0.2.2`** — Adds `vs_debug_session` block/slot primitives (`break_block`, `insert_slot`, `set_active_slot`, `interact_block`, enhanced `held_interact`), movement/aim (`teleport`, `look_at`), GUI read/click (`read_gui`, `click_button`), recursive `set_block_entity_attr` (`persistedKeys`/`droppedKeys`), `inspect:recipes` (grid + barrel), and client `inspect:block` render metadata (`drawType`, `shape`, color maps, `tintColorHex`).
+> **Latest Release: `v0.3.0`** — Adds `vs_debug_session` persistent `worldName` reuse + `EnumExitMode.SoftExit` save-on-quit, game-driven `held_interact` mouse sync, `inspect:codes` runtime search, strict `vs_package_mod` root allowlist, `vs_decompile_type` exact short-name + fuzzy member hints, `set_block` client fail-fast guard, `set_block_entity_attr` numeric type preservation, `look_at` pitch fix, `read_gui` `GuiElementRichtext` extraction, and pie filling localization guidance.
 
 `VSModToolkit` is a portable `.NET 10` stdio MCP server, reflection-parity CLI (`vsmod`), embedded Tier 1-6 mod scaffolder, and 4-skill cross-harness agent plugin for creating, maintaining, debugging, and porting **Vintage Story** mods across `1.21.x`, `1.22.7` (stable), and `1.23.0` (preview).
 
@@ -402,4 +402,4 @@ This repository is dual-licensed for free, non-commercial use (see [LICENSE](LIC
 - **Skills, Documentation, Vector Assets, Manifests, and Mod Templates** (`skills/`, `moddb/`, `Specs.MD`, `templates/`, `assets/`, `plugin.json`, `.claude-plugin/plugin.json`, `mcp_config.json`, `.mcp.json.example`, `AGENTS.md`, `README.md`): **Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International (CC BY-NC-SA 4.0)**
 - **ModDB Hosting Permission:** `LICENSE` explicitly grants Anego Studios SIA free hosting and distribution rights on `mods.vintagestory.at` in compliance with the ModDB Terms of Use.
 
-Vintage Story is a trademark and copyrighted work of Anego Studios. This is an unofficial community tool and is not affiliated with Anego Studios. This project redistributes zero Vintage Story binaries, vanilla assets, or third-party mods.
+Vintage Story is a trademark and copyrighted work of Anego Studios. This is an unofficial community tool and is not affiliated with Anego Studios. This project redistributes zero Vintage Story binaries, vanilla assets, or third-party mods. It is a deterministic `.NET 10` verification and inspection toolkit — not an AI content generator.

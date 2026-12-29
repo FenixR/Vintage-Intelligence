@@ -19,10 +19,16 @@ public interface IDebugBridgeHttpClient
 
 public sealed class LoopbackDebugBridgeHttpClient : IDebugBridgeHttpClient
 {
-    private static readonly HttpClient SharedClient = new()
+    private static readonly HttpClient SharedClient = new(new SocketsHttpHandler { UseProxy = false })
     {
         Timeout = Timeout.InfiniteTimeSpan
     };
+
+    private readonly HttpClient _client;
+
+    public LoopbackDebugBridgeHttpClient() : this(SharedClient) { }
+
+    internal LoopbackDebugBridgeHttpClient(HttpClient client) => _client = client;
 
     public async Task<DebugBridgeResponse> SendAsync(
         int port,
@@ -51,7 +57,7 @@ public sealed class LoopbackDebugBridgeHttpClient : IDebugBridgeHttpClient
 
         try
         {
-            using var response = await SharedClient.SendAsync(request, cts.Token).ConfigureAwait(false);
+            using var response = await _client.SendAsync(request, cts.Token).ConfigureAwait(false);
             var raw = await response.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
             return ParseResponse(raw, (int)response.StatusCode);
         }

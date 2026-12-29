@@ -4,6 +4,7 @@ using Newtonsoft.Json.Linq;
 using VSModToolkit.Core.DebugBridge;
 using VSModToolkit.Core.InstallRegistry;
 using VSModToolkit.Core.Logging;
+using VSModToolkit.Core.Smoke;
 using VSModToolkit.Core.Tools;
 
 namespace VSModToolkit.Tests;
@@ -803,6 +804,21 @@ public sealed class DebugBridgeTests : IDisposable
     }
 
     [Fact]
+    public void WindowsClientSilencer_ShouldRestoreForeground_AndGuards()
+    {
+        Assert.Equal((false, false), WindowsClientSilencer.SuppressWindowAndAudio(0, IntPtr.Zero));
+        Assert.Equal((false, false), WindowsClientSilencer.SuppressWindowAndAudio(-1, IntPtr.Zero));
+
+        var hwnd = new IntPtr(0x123456);
+        var other = new IntPtr(0x654321);
+        Assert.False(WindowsClientSilencer.ShouldRestoreForeground(hwnd, other, other));
+        Assert.False(WindowsClientSilencer.ShouldRestoreForeground(hwnd, hwnd, IntPtr.Zero));
+        Assert.False(WindowsClientSilencer.ShouldRestoreForeground(hwnd, hwnd, hwnd));
+        // Fake non-window handle fails IsWindow check.
+        Assert.False(WindowsClientSilencer.ShouldRestoreForeground(hwnd, hwnd, other));
+    }
+
+    [Fact]
     public void DebugBridgeModTemplate_ContainsClientGuiInteractHandlers()
     {
         var source = DebugBridgeModTemplate.BuildSourceCode();
@@ -823,6 +839,16 @@ public sealed class DebugBridgeTests : IDisposable
         Assert.Contains("persistedKeys", source);
         Assert.Contains("droppedKeys", source);
         Assert.Contains("CollectKeyPersistence", source);
+        Assert.Contains("TreeValueMatches", source);
+        Assert.Contains("SetNumericAttribute", source);
+        Assert.Contains("existing is IntAttribute", source);
+        Assert.Contains("existing is FloatAttribute", source);
+        Assert.Contains("Math.PI - Math.Atan2", source);
+        Assert.Contains("DisplayText", source);
+        Assert.Contains("CollectTexts(interactive)", source);
+        Assert.Contains("\"codes\" => InspectCodes(body)", source);
+        Assert.Contains("FindSimilarCodes", source);
+        Assert.Contains("Did you mean:", source);
         Assert.Contains("\"recipes\" => InspectRecipes(body)", source);
         Assert.Contains("tintColorHex", source);
         Assert.Contains("GetBlockTintHexOnClient", source);
@@ -833,5 +859,294 @@ public sealed class DebugBridgeTests : IDisposable
         Assert.Contains("MuteClientAudio", source);
         Assert.Contains("RestoreClientAudio", source);
         Assert.Contains("RequireClientApi", source);
+        // Task 2: payloadJson validation and safe aliases
+        Assert.Contains("Missing 'itemCode' or 'blockCode' in payloadJson", source);
+        Assert.Contains("body.Value<string>(\"code\")", source);
+        Assert.Contains("body.Value<string>(\"dialog\")", source);
+        Assert.Contains("{\\\"x\\\":0,\\\"y\\\":0,\\\"z\\\":0,\\\"attributes\\\":{\\\"key\\\":1}}", source);
+        // Task 4: server InjectConsole NullReferenceException guard
+        Assert.Contains("catch (NullReferenceException)", source);
+        Assert.Contains("console commands have no calling player", source);
+        // Task 5: verify both read_gui and click_button enumerate multi-composer dialogs
+        Assert.Equal(2, source.Split("foreach (var comp in EnumerateComposers(gui))").Length - 1);
+    }
+
+    [Fact]
+    public async Task DebugBridgeTools_ProbeTooltipWithoutPayload_FailsFastWithExample()
+    {
+        var service = new DebugBridgeSessionService(_registry, _logAnalyzer, _hygiene, new FakeBridgeHttpClient(), new FakeProcessLauncher(), _paths);
+        var tools = new DebugBridgeTools(service);
+        var res = await tools.DebugSession("probe_tooltip", sessionId: "dbg_missing");
+        Assert.Contains("ERROR:", res);
+        Assert.Contains("probe_tooltip requires payloadJson", res);
+        Assert.Contains("game:seeds-flax", res);
+    }
+
+    [Fact]
+    public async Task StartSession_EarlyExit_AppendsFirstLogErrorInline()
+    {
+        var profile = _registry.ResolveInstall("test123");
+        var tfm = string.IsNullOrWhiteSpace(profile.Tfm) ? "net8.0" : profile.Tfm.Trim();
+        var cacheKey = $"{ToolkitPaths.SanitizeVersionId(profile.VersionId)}_{ToolkitPaths.SanitizeVersionId(tfm)}_{DebugBridgeModTemplate.ComputeTemplateHash()}";
+        var modOutDir = Path.Combine(_paths.SandboxDebugBridgeCacheDirectory, cacheKey, "mods", DebugBridgeModTemplate.ModId);
+        Directory.CreateDirectory(modOutDir);
+        File.WriteAllText(Path.Combine(modOutDir, $"{DebugBridgeModTemplate.ModId}.dll"), "dll");
+        File.WriteAllText(Path.Combine(modOutDir, "modinfo.json"), "{}");
+
+        var launcher = new FakeProcessLauncher();
+        var http = new FakeBridgeHttpClient
+        {
+            Handler = (_, _, _, _) =>
+            {
+                foreach (var runDir in Directory.EnumerateDirectories(_paths.SandboxRunsDirectory))
+                {
+                    var logDir = Path.Combine(runDir, "logs");
+                    Directory.CreateDirectory(logDir);
+                    File.WriteAllText(Path.Combine(logDir, "server-crash.log"),
+                        "Game Version: 1.23.0-pre.3\nSystem.InvalidOperationException: Boom on startup\n");
+                }
+                launcher.AlivePids.Clear();
+                return new DebugBridgeResponse(false, "server", null, "exiting", null, null);
+            }
+        };
+        var service = new DebugBridgeSessionService(_registry, _logAnalyzer, _hygiene, http, launcher, _paths);
+        var res = await service.StartSessionAsync(new DebugSessionStartRequest(Mode: "server", Version: "test123", TimeoutSeconds: 15));
+        Assert.False(res.IsSuccess);
+        Assert.Contains("exited before debug bridge became ready. First error:", res.Summary);
+        Assert.Contains("Boom on startup", res.Summary);
+
+        // Non-fatal Error fallback with exact 240-char message (not truncated) and >240 truncation
+        var errLauncher = new FakeProcessLauncher();
+        var exact240 = new string('e', 240);
+        var errHttp = new FakeBridgeHttpClient
+        {
+            Handler = (_, _, _, _) =>
+            {
+                foreach (var runDir in Directory.EnumerateDirectories(_paths.SandboxRunsDirectory))
+                {
+                    var logDir = Path.Combine(runDir, "logs");
+                    Directory.CreateDirectory(logDir);
+                    File.WriteAllText(Path.Combine(logDir, "server-main.log"),
+                        $"15.12.2026 00:20:00 [Error] {exact240}\n");
+                }
+                errLauncher.AlivePids.Clear();
+                return new DebugBridgeResponse(false, "server", null, "exiting", null, null);
+            }
+        };
+        var errService = new DebugBridgeSessionService(_registry, _logAnalyzer, _hygiene, errHttp, errLauncher, _paths);
+        var errRes = await errService.StartSessionAsync(new DebugSessionStartRequest(Mode: "server", Version: "test123", TimeoutSeconds: 15));
+        Assert.False(errRes.IsSuccess);
+        Assert.Contains("First error: [server-main.log:1]", errRes.Summary);
+        Assert.DoesNotContain("...", errRes.Summary);
+    }
+
+    [Fact]
+    public void FormatFirstLogError_WidensTo600Chars_AndAppendsFirstStackFrame()
+    {
+        var padded = new string('x', 620);
+        var msgWithFrame = $"NullReferenceException: ShaderRegistry boom {padded}\n   at Vintagestory.Client.ShaderRegistry.Init() in ShaderRegistry.cs:line 42";
+        var finding = new LogFinding(
+            LogFindingSeverity.Fatal, "Exception", null, false, "client-crash.log", 7, "22:57:26", msgWithFrame);
+        var report = new LogAnalysisReport(
+            _tempRoot, ["client-crash.log"], "1.23.0-pre.3", null, [], [], null,
+            new SmokeMilestones(false, false, false, false, false),
+            [finding], 1, 0, 0, 0, 1, 0, 1);
+
+        var formatted = DebugBridgeSessionService.FormatFirstLogError(report);
+        Assert.NotNull(formatted);
+        Assert.Contains("[client-crash.log:7]", formatted);
+        Assert.Contains("ShaderRegistry boom", formatted);
+        Assert.Contains("at Vintagestory.Client.ShaderRegistry.Init()", formatted);
+        Assert.Contains("...", formatted);
+    }
+
+    [Theory]
+    [InlineData("auto")]
+    [InlineData("client")]
+    public void ClientSession_RejectsSetBlock_WithPersistenceHint(string side)
+    {
+        var desc = new DebugSessionDescriptor(
+            "dbg_cli", 11, 11, "client", "test123", null, null,
+            ServerPort: null, ClientPort: 50002, Token: "tok",
+            RunDir: _tempRoot, DataPath: _tempRoot, LogPath: _tempRoot,
+            ClientLogPath: _tempRoot, ClientWorldName: null,
+            DateTime.UtcNow, DateTime.UtcNow.AddMinutes(5), false);
+
+        var port = DebugBridgeSessionService.ResolveTargetPort(desc, "interact:set_block", side, out var resolvedSide, out var error);
+        Assert.Null(port);
+        Assert.Equal("client", resolvedSide);
+        Assert.NotNull(error);
+        Assert.Contains("set_block", error);
+        Assert.Contains("multiplayer", error);
+        Assert.Contains("/setblock", error);
+
+        // Other client actions remain allowed in mode='client', and set_block remains allowed in mode='multiplayer'.
+        Assert.Equal(50002, DebugBridgeSessionService.ResolveTargetPort(desc, "interact:held_interact", side, out _, out var otherErr));
+        Assert.Null(otherErr);
+        var mpDesc = desc with { Mode = "multiplayer", ServerPort = 50001 };
+        Assert.Equal(50001, DebugBridgeSessionService.ResolveTargetPort(mpDesc, "interact:set_block", "auto", out _, out var mpErr));
+        Assert.Null(mpErr);
+    }
+
+    [Theory]
+    [InlineData("interact:set_active_slot", "set_active_slot")]
+    [InlineData("interact:held_interact", "held_interact")]
+    [InlineData("interact:click_button", "click_button")]
+    public void MultiplayerSession_ExplicitServerRejectsClientOnlyInteract(string actionHint, string expectedKind)
+    {
+        var desc = new DebugSessionDescriptor(
+            "dbg_mp", 10, 11, "multiplayer", "test123", null, null,
+            ServerPort: 50001, ClientPort: 50002, Token: "tok",
+            RunDir: _tempRoot, DataPath: _tempRoot, LogPath: _tempRoot,
+            ClientLogPath: _tempRoot, ClientWorldName: null,
+            DateTime.UtcNow, DateTime.UtcNow.AddMinutes(5), false);
+
+        var port = DebugBridgeSessionService.ResolveTargetPort(desc, actionHint, "server", out var resolvedSide, out var error);
+        Assert.Null(port);
+        Assert.Equal("server", resolvedSide);
+        Assert.NotNull(error);
+        Assert.Contains(expectedKind, error);
+        Assert.Contains("side='auto'", error);
+        Assert.Contains("side='client'", error);
+    }
+
+    [Fact]
+    public async Task MultiplayerSession_AutoOpsConnectedClient_ByDefault_AndRespectsOptOut()
+    {
+        var profile = _registry.ResolveInstall("test123");
+        PreSeedBridgeCache(profile);
+        Directory.CreateDirectory(_paths.SandboxClientDataDirectory);
+        File.WriteAllText(Path.Combine(_paths.SandboxClientDataDirectory, "clientsettings.json"), "{}");
+
+        var http = new FakeBridgeHttpClient
+        {
+            Handler = (_, _, path, body) =>
+            {
+                if (path == "/inspect" && body?.Value<string>("target") == "player")
+                    return new DebugBridgeResponse(true, "client", new JObject { ["playerName"] = "SandboxTester" }, null, null, null);
+                if (path == "/exec")
+                    return new DebugBridgeResponse(true, "server", new JObject { ["executed"] = body?.Value<string>("command") }, null, null, null);
+                return new DebugBridgeResponse(true, "server", new JObject { ["ready"] = true }, null, null, null);
+            }
+        };
+        var launcher = new FakeProcessLauncher();
+        var service = new DebugBridgeSessionService(_registry, _logAnalyzer, _hygiene, http, launcher, _paths);
+
+        var mp = await service.StartSessionAsync(new DebugSessionStartRequest(Mode: "multiplayer", Version: "test123", TimeoutSeconds: 20));
+        Assert.True(mp.IsSuccess, mp.Summary);
+        Assert.Contains("Auto-opped 'SandboxTester'", mp.Summary);
+        Assert.Contains(http.Calls, c => c.Path == "/exec" && c.Body?.Value<string>("command") == "/op SandboxTester");
+        await service.StopSessionAsync(mp.SessionId!);
+
+        http.Calls.Clear();
+        var mpNoOp = await service.StartSessionAsync(new DebugSessionStartRequest(Mode: "multiplayer", Version: "test123", TimeoutSeconds: 20, AutoOpClient: false));
+        Assert.True(mpNoOp.IsSuccess, mpNoOp.Summary);
+        Assert.DoesNotContain(http.Calls, c => c.Path == "/exec");
+        await service.StopSessionAsync(mpNoOp.SessionId!);
+    }
+
+    [Fact]
+    public void DebugBridgeModTemplate_WaitTicksScaling_NreHint_AndHeldInteractHold()
+    {
+        Assert.Equal(15_000, DebugBridgeModTemplate.ComputeWaitTicksTimeoutMs(10));
+        Assert.Equal(30_000, DebugBridgeModTemplate.ComputeWaitTicksTimeoutMs(200));
+        Assert.Equal(45_000, DebugBridgeModTemplate.ComputeWaitTicksTimeoutMs(50, requestedTimeoutMs: 45_000));
+        Assert.Equal(120_000, DebugBridgeModTemplate.ComputeWaitTicksTimeoutMs(200, requestedTimeoutMs: 999_999));
+
+        var source = DebugBridgeModTemplate.BuildSourceCode();
+        Assert.Contains("/gamemode or /entity spawn", source);
+        Assert.Contains("ticksElapsed={elapsed}/{targetTicks}", source);
+        Assert.Contains("HandleHeldInteractAsync", source);
+        Assert.Contains("OnHeldInteractStep", source);
+        Assert.Contains("holdDurationMs", source);
+        Assert.Contains("SendHeldInteractPacket", source);
+        Assert.Contains("HandInteractStartHeldItemUse = 0", source);
+        Assert.Contains("HandInteractCancelHeldItemUse = 1", source);
+        Assert.Contains("HandInteractStopHeldItemUse = 2", source);
+        Assert.Contains("serverSynced = sentStart", source);
+        Assert.Contains("InWorldMouseButton", source);
+        Assert.Contains("MouseWorldInteractAnyway", source);
+        Assert.Contains("controls.UsingBeginMS", source);
+        Assert.Contains("gameDriven = true", source);
+        Assert.Contains("LeaveAndSaveSinglePlayerWorld", source);
+        Assert.Contains("DestroyGameSession", source);
+    }
+
+    [Fact]
+    public async Task DebugSession_ServerWithWorldName_PersistsWorldDirAcrossStopAndRestart()
+    {
+        var profile = _registry.ResolveInstall("test123");
+        PreSeedBridgeCache(profile);
+
+        var http = new FakeBridgeHttpClient
+        {
+            Handler = (_, _, _, _) => new DebugBridgeResponse(true, "server", new JObject { ["ready"] = true }, null, null, null)
+        };
+        var launcher = new FakeProcessLauncher();
+        var service = new DebugBridgeSessionService(_registry, _logAnalyzer, _hygiene, http, launcher, _paths);
+
+        var s1 = await service.StartSessionAsync(new DebugSessionStartRequest(
+            Mode: "server", Version: "test123", TimeoutSeconds: 20, WorldName: "irrigation repro/1"));
+        Assert.True(s1.IsSuccess, s1.Summary);
+        Assert.Contains("world 'irrigation_repro_1', persistent", s1.Summary);
+        Assert.True(s1.Data?.Value<bool>("keepWorld"));
+        Assert.Equal("irrigation_repro_1", s1.Data?.Value<string>("worldName"));
+
+        var worldDir = Path.Combine(_paths.SandboxWorldsDirectory, "irrigation_repro_1");
+        Assert.True(Directory.Exists(worldDir));
+        var sentinel = Path.Combine(worldDir, "Saves", "default.vcdbs");
+        Directory.CreateDirectory(Path.GetDirectoryName(sentinel)!);
+        File.WriteAllText(sentinel, "saved-state");
+
+        var stop1 = await service.StopSessionAsync(s1.SessionId!);
+        Assert.True(stop1.IsSuccess, stop1.Summary);
+        Assert.True(File.Exists(sentinel));
+        Assert.False(Directory.Exists(Path.Combine(_paths.SandboxRunsDirectory, s1.SessionId!)));
+
+        var s2 = await service.StartSessionAsync(new DebugSessionStartRequest(
+            Mode: "server", Version: "test123", TimeoutSeconds: 20, WorldName: "irrigation repro/1"));
+        Assert.True(s2.IsSuccess, s2.Summary);
+        Assert.True(File.Exists(sentinel));
+        await service.StopSessionAsync(s2.SessionId!);
+        Assert.True(File.Exists(sentinel));
+    }
+
+    [Fact]
+    public async Task DebugSession_ClientWithWorldName_KeepsSaveAndRespectsCleanupFlag()
+    {
+        var profile = _registry.ResolveInstall("test123");
+        PreSeedBridgeCache(profile);
+        Directory.CreateDirectory(_paths.SandboxClientDataDirectory);
+        File.WriteAllText(Path.Combine(_paths.SandboxClientDataDirectory, "clientsettings.json"), "{}");
+
+        var http = new FakeBridgeHttpClient
+        {
+            Handler = (_, _, _, _) => new DebugBridgeResponse(true, "client", new JObject { ["ready"] = true }, null, null, null)
+        };
+        var launcher = new FakeProcessLauncher();
+        var service = new DebugBridgeSessionService(_registry, _logAnalyzer, _hygiene, http, launcher, _paths);
+
+        var started = await service.StartSessionAsync(new DebugSessionStartRequest(
+            Mode: "client", Version: "test123", TimeoutSeconds: 20, WorldName: "client-persist"));
+        Assert.True(started.IsSuccess, started.Summary);
+        Assert.True(started.Data?.Value<bool>("keepWorld"));
+        Assert.Equal("client-persist", started.Data?.Value<string>("worldName"));
+
+        var savesDir = Path.Combine(_paths.SandboxClientDataDirectory, "Saves");
+        var unpackDir = Path.Combine(_paths.SandboxClientDataDirectory, "Cache", "unpack");
+        Directory.CreateDirectory(savesDir);
+        Directory.CreateDirectory(unpackDir);
+        var saveFile = Path.Combine(savesDir, "client-persist.vcdbs");
+        File.WriteAllText(saveFile, "client-world");
+
+        var stopped = await service.StopSessionAsync(started.SessionId!);
+        Assert.True(stopped.IsSuccess, stopped.Summary);
+        Assert.Contains(http.Calls, c => c.Path == "/shutdown");
+        Assert.True(File.Exists(saveFile));
+        Assert.False(Directory.Exists(unpackDir));
+
+        SandboxSmokeRunnerService.CleanupRunArtifacts(
+            "client", Path.Combine(_paths.SandboxRunsDirectory, "ephemeral"), _paths.SandboxClientDataDirectory, "client-persist", keepLogs: false, keepWorld: false);
+        Assert.False(File.Exists(saveFile));
     }
 }

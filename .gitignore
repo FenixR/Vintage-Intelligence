@@ -68,6 +68,9 @@ merged-assets/
 .ps_local_history
 researcher/
 .agents/statusline-*.json
+.agents/skills/local-*
+.agents/skills/update-localcontext/
+scripts/local*.ps1
 *.pyc
 __pycache__/
 .venv/

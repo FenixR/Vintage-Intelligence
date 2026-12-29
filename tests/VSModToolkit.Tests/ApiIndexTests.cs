@@ -85,6 +85,65 @@ public sealed class ApiIndexTests : IDisposable
         public sealed class NestedInnerForTest { }
     }
 
+    public abstract class BaseSampleForDecompile
+    {
+        public string InheritedHelper() => "ok";
+    }
+
+    public sealed class DerivedSampleForDecompile : BaseSampleForDecompile
+    {
+    }
+
+    public sealed class UniqueHintSentinel7391
+    {
+    }
+
+    [Fact]
+    public void DecompilerService_ResolvesInheritedMember_AndSuggestsSimilarTypes()
+    {
+        var home = Path.Combine(_tempRoot, "home_inherit");
+        var gameDir = Path.Combine(_tempRoot, "vs_inherit");
+        Directory.CreateDirectory(gameDir);
+        File.Copy(typeof(ApiIndexTests).Assembly.Location, Path.Combine(gameDir, "VintagestoryAPI.dll"), overwrite: true);
+        File.WriteAllText(Path.Combine(gameDir, "Vintagestory.runtimeconfig.json"), """{"runtimeOptions":{"tfm":"net10.0"}}""");
+
+        var registry = new InstallRegistryService(new ToolkitPaths(home));
+        var profile = registry.RegisterInstall(gameDir, setAsDefault: true);
+        var decompiler = new DecompilerService();
+
+        var inheritedCode = decompiler.DecompileType(
+            profile,
+            typeof(DerivedSampleForDecompile).FullName!,
+            memberName: nameof(BaseSampleForDecompile.InheritedHelper));
+        Assert.Contains("// Declared on ", inheritedCode);
+        Assert.Contains(nameof(BaseSampleForDecompile), inheritedCode);
+        Assert.Contains(nameof(BaseSampleForDecompile.InheritedHelper), inheritedCode);
+
+        var ex = Assert.Throws<FileNotFoundException>(() =>
+            decompiler.DecompileType(profile, "DerivedSampleForDecompil"));
+        Assert.Contains("Did you mean:", ex.Message);
+        Assert.Contains(nameof(DerivedSampleForDecompile), ex.Message);
+
+        var noHintEx = Assert.Throws<FileNotFoundException>(() =>
+            decompiler.DecompileType(profile, "ZzzQqq999NoSuchType"));
+        Assert.DoesNotContain("Did you mean:", noHintEx.Message);
+
+        var missingMemberEx = Assert.Throws<InvalidOperationException>(() =>
+            decompiler.DecompileType(profile, typeof(DerivedSampleForDecompile).FullName!, memberName: "NoSuchMember"));
+        Assert.Contains(nameof(BaseSampleForDecompile.InheritedHelper), missingMemberEx.Message);
+
+        // L147: compiler-generated '<Module>' must be excluded from CollectCoreTypeNames
+        var coreNames = DecompilerService.CollectCoreTypeNames(profile);
+        Assert.DoesNotContain(coreNames, n => n.StartsWith('<'));
+
+        // L28 (0 -> 1): single fuzzy hint must still emit "Did you mean:"
+        var singleMatch = VSModToolkit.Core.FuzzySuggester.Suggest("UniqueHintSentinel739", coreNames, 5);
+        Assert.Single(singleMatch);
+        var singleHintEx = Assert.Throws<FileNotFoundException>(() =>
+            decompiler.DecompileType(profile, "UniqueHintSentinel739"));
+        Assert.Contains("Did you mean:", singleHintEx.Message);
+    }
+
     [Fact]
     public void ApiIndexService_NestedPublicType_PreservesNamespaceAndEnclosingType()
     {
@@ -185,5 +244,35 @@ public sealed class ApiIndexTests : IDisposable
         var corruptStats = svc.BuildOrRefreshIndex(profile);
         Assert.True(corruptStats.TotalTypes > 0);
         Assert.Equal(0, corruptStats.XmlDocsLoaded);
+    }
+
+    [Fact]
+    public void DecompilerService_SuggestCoreTypes_PrioritizesExactShortNameAcrossNamespaces()
+    {
+        string[] candidates =
+        [
+            "Vintagestory.API.Client.IEventSomethingElse",
+            "Vintagestory.API.Common.IEventAPI",
+            "Vintagestory.GameContent.EntityProjectile",
+            "Vintagestory.API.Common.Entities.EntityPlayer"
+        ];
+
+        var eventHints = DecompilerService.SuggestCoreTypes("Vintagestory.API.Client.IEventAPI", candidates, 5);
+        Assert.Equal("Vintagestory.API.Common.IEventAPI", eventHints[0]);
+
+        var projHints = DecompilerService.SuggestCoreTypes("Vintagestory.API.Common.Entities.EntityProjectile", candidates, 5);
+        Assert.Equal("Vintagestory.GameContent.EntityProjectile", projHints[0]);
+
+        var exactBare = DecompilerService.SuggestCoreTypes("EntityProjectile", candidates, 1);
+        Assert.Single(exactBare);
+        Assert.Equal("Vintagestory.GameContent.EntityProjectile", exactBare[0]);
+
+        string[] fuzzyExtra = ["Vintagestory.GameContent.EntityProjectile", "Vintagestory.GameContent.EntityProjectil2"];
+        var cappedOne = DecompilerService.SuggestCoreTypes("EntityProjectile", fuzzyExtra, 1);
+        Assert.Single(cappedOne);
+        var filledTwo = DecompilerService.SuggestCoreTypes("EntityProjectile", fuzzyExtra, 2);
+        Assert.Equal(2, filledTwo.Count);
+        Assert.Equal("Vintagestory.GameContent.EntityProjectile", filledTwo[0]);
+        Assert.Equal("Vintagestory.GameContent.EntityProjectil2", filledTwo[1]);
     }
 }

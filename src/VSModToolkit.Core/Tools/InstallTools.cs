@@ -6,48 +6,32 @@ using VSModToolkit.Core.InstallRegistry;
 namespace VSModToolkit.Core.Tools;
 
 [McpServerToolType]
-public sealed class InstallTools
+public sealed class InstallTools(InstallRegistryService registry)
 {
-    private readonly InstallRegistryService _registry;
-
-    public InstallTools(InstallRegistryService registry)
-    {
-        _registry = registry;
-    }
-
     [McpServerTool(Name = "vs_list_installs", Title = "List Registered Vintage Story Installs")]
     [Description(
         "List all locally registered Vintage Story game installations, their detected .NET TFM, API version, data/mod paths, and cache status. " +
         "Call this first if unsure which game version is active; call vs_register_install to add a local game folder.")]
     public string ListInstalls()
     {
-        var installs = _registry.ListInstalls();
-        var defaultId = _registry.GetDefaultVersionId();
-        var envInstall = _registry.TryGetEnvironmentInstall();
+        var installs = registry.ListInstalls();
+        var defaultId = registry.GetDefaultVersionId();
+        var envInstall = registry.TryGetEnvironmentInstall();
 
         if (installs.Count == 0 && envInstall is null)
-        {
-            return $"No Vintage Story installations registered in '{_registry.Paths.InstallsFilePath}'. " +
+            return $"No Vintage Story installations registered in '{registry.Paths.InstallsFilePath}'. " +
                    "Run vs_register_install with a local folder containing VintagestoryAPI.dll.";
-        }
 
         var sb = new StringBuilder();
         sb.AppendLine("| Default | Version | Alias | TFM | API | Game Path | Mod Paths |");
         sb.AppendLine("| :--- | :--- | :--- | :--- | :--- | :--- | :--- |");
-        if (installs.Count == 0 && envInstall is not null)
-        {
-            var mods = envInstall.ModPaths.Count == 0 ? "-" : string.Join("; ", envInstall.ModPaths);
-            sb.AppendLine($"| env | {envInstall.VersionId} | env (VINTAGE_STORY) | {envInstall.Tfm} | {envInstall.ApiFileVersion} | {envInstall.GamePath} | {mods} |");
-            sb.AppendLine();
-            sb.Append($"Note: 0 persisted installs in '{_registry.Paths.InstallsFilePath}'; using VINTAGE_STORY env fallback. Run vs_register_install to persist.");
-            return sb.ToString().TrimEnd();
-        }
+        if (installs.Count == 0)
+            return FormatEnvOnlyTable(sb, envInstall!, registry.Paths.InstallsFilePath);
 
         foreach (var i in installs)
         {
             var def = string.Equals(i.VersionId, defaultId, StringComparison.OrdinalIgnoreCase) ? "*" : "";
-            var mods = i.ModPaths.Count == 0 ? "-" : string.Join("; ", i.ModPaths);
-            sb.AppendLine($"| {def} | {i.VersionId} | {i.Alias ?? "-"} | {i.Tfm} | {i.ApiFileVersion} | {i.GamePath} | {mods} |");
+            sb.AppendLine($"| {def} | {i.VersionId} | {i.Alias ?? "-"} | {i.Tfm} | {i.ApiFileVersion} | {i.GamePath} | {FormatModPaths(i.ModPaths)} |");
         }
         if (envInstall is not null)
         {
@@ -56,6 +40,17 @@ public sealed class InstallTools
         }
         return sb.ToString().TrimEnd();
     }
+
+    private static string FormatEnvOnlyTable(StringBuilder sb, VsInstallProfile envInstall, string installsPath)
+    {
+        sb.AppendLine($"| env | {envInstall.VersionId} | env (VINTAGE_STORY) | {envInstall.Tfm} | {envInstall.ApiFileVersion} | {envInstall.GamePath} | {FormatModPaths(envInstall.ModPaths)} |");
+        sb.AppendLine();
+        sb.Append($"Note: 0 persisted installs in '{installsPath}'; using VINTAGE_STORY env fallback. Run vs_register_install to persist.");
+        return sb.ToString().TrimEnd();
+    }
+
+    private static string FormatModPaths(IReadOnlyList<string> modPaths) =>
+        modPaths.Count == 0 ? "-" : string.Join("; ", modPaths);
 
     [McpServerTool(Name = "vs_register_install", Title = "Register Vintage Story Install")]
     [Description(
@@ -76,11 +71,11 @@ public sealed class InstallTools
                 ? null
                 : modPathsCsv.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
-            var profile = _registry.RegisterInstall(gamePath, alias, defaultDataPath, modPaths, setAsDefault);
+            var profile = registry.RegisterInstall(gamePath, alias, defaultDataPath, modPaths, setAsDefault);
             return $"Registered Vintage Story {profile.VersionId} (alias: {profile.Alias ?? "-"}, TFM: {profile.Tfm}, API: {profile.ApiFileVersion})\n" +
                    $"GamePath: {profile.GamePath}\n" +
                    $"DataPath: {profile.DefaultDataPath ?? "-"}\n" +
-                   $"ModPaths: {(profile.ModPaths.Count == 0 ? "-" : string.Join("; ", profile.ModPaths))}";
+                   $"ModPaths: {FormatModPaths(profile.ModPaths)}";
         }
         catch (InvalidOperationException ex)
         {

@@ -6,9 +6,11 @@ using Microsoft.Data.Sqlite;
 using Newtonsoft.Json.Linq;
 using VSModToolkit.Core.InstallRegistry;
 
+using VSModToolkit.Core.Shared;
+
 namespace VSModToolkit.Core.Assets;
 
-public sealed class AssetIndexService
+public sealed class AssetIndexService(InstallRegistryService _registry)
 {
     private const int MaxJsonSnippetBytes = 128 * 1024;
     private const int MaxSnippetChars = 4000;
@@ -20,12 +22,6 @@ public sealed class AssetIndexService
         ".dll", ".exe", ".pdb", ".zip", ".vcdbs"
     };
     private static readonly ConcurrentDictionary<string, object> CacheLocks = new(StringComparer.OrdinalIgnoreCase);
-    private readonly InstallRegistryService _registry;
-
-    public AssetIndexService(InstallRegistryService registry)
-    {
-        _registry = registry;
-    }
 
     public AssetIndexStats BuildOrRefreshIndex(VsInstallProfile profile, bool includeModPaths = false)
     {
@@ -36,6 +32,7 @@ public sealed class AssetIndexService
 
         lock (cacheLock)
         {
+            using var fileLock = CrossProcessFileLock.Acquire(dbPath + ".lock");
             var tmpDbPath = $"{dbPath}.{Guid.NewGuid():N}.building.db";
             TryDeleteFile(tmpDbPath);
 
@@ -45,7 +42,7 @@ public sealed class AssetIndexService
 
             using (var conn = OpenConnection(tmpDbPath))
             {
-                CreateSchema(conn);
+                SqliteHelper.ExecuteNonQuery(conn, SchemaSql);
                 using var tx = conn.BeginTransaction();
                 using var insertAsset = conn.CreateCommand();
                 insertAsset.Transaction = tx;
@@ -240,6 +237,7 @@ public sealed class AssetIndexService
         int total;
         using (var countCmd = conn.CreateCommand())
         {
+            // safe-anything:ignore code.sql-injection -- whereSql holds hardcoded clauses with $ parameters
             countCmd.CommandText = $"SELECT COUNT(*) FROM assets a {whereSql};";
             foreach (var (n, v) in parameters) countCmd.Parameters.AddWithValue(n, v);
             total = Convert.ToInt32(countCmd.ExecuteScalar());
@@ -372,10 +370,12 @@ public sealed class AssetIndexService
         var pathIn = AddInParameters(cmd, "$p", ExpandAssetPathAliases(normalized).Select(p => p.ToLowerInvariant()).ToArray());
         if (string.IsNullOrWhiteSpace(sourceModId))
         {
+            // safe-anything:ignore code.sql-injection -- pathIn is generated $p0..$pN placeholders
             cmd.CommandText = $"SELECT 1 FROM assets WHERE lower(full_asset_path) IN ({pathIn}) LIMIT 1;";
         }
         else
         {
+            // safe-anything:ignore code.sql-injection -- pathIn is generated $p0..$pN placeholders
             cmd.CommandText = $"SELECT 1 FROM assets WHERE lower(full_asset_path) IN ({pathIn}) AND lower(source_mod_id) = lower($mod) LIMIT 1;";
             cmd.Parameters.AddWithValue("$mod", sourceModId.Trim());
         }
@@ -396,10 +396,12 @@ public sealed class AssetIndexService
         var escapedPrefix = EscapeLike(relPathPrefix.TrimStart('/').Replace('\\', '/').ToLowerInvariant()) + "%";
         if (string.IsNullOrWhiteSpace(sourceModId))
         {
+            // safe-anything:ignore code.sql-injection -- domainIn is generated $d0..$dN placeholders
             cmd.CommandText = $"SELECT 1 FROM assets WHERE domain IN ({domainIn}) AND extension = $ext AND lower(rel_path) LIKE $prefix ESCAPE '\\' LIMIT 1;";
         }
         else
         {
+            // safe-anything:ignore code.sql-injection -- domainIn is generated $d0..$dN placeholders
             cmd.CommandText = $"SELECT 1 FROM assets WHERE domain IN ({domainIn}) AND extension = $ext AND lower(source_mod_id) = lower($mod) AND lower(rel_path) LIKE $prefix ESCAPE '\\' LIMIT 1;";
             cmd.Parameters.AddWithValue("$mod", sourceModId.Trim());
         }
@@ -581,6 +583,7 @@ public sealed class AssetIndexService
         if (!string.IsNullOrWhiteSpace(domain)) { where.Add("domain = $d"); cmd.Parameters.AddWithValue("$d", domain.Trim().ToLowerInvariant()); }
         if (!string.IsNullOrWhiteSpace(category)) { where.Add("category = $c"); cmd.Parameters.AddWithValue("$c", category.Trim().ToLowerInvariant()); }
         var whereSql = where.Count == 0 ? "" : "WHERE " + string.Join(" AND ", where);
+        // safe-anything:ignore code.sql-injection -- whereSql holds hardcoded clauses with $d/$c parameters
         cmd.CommandText = $"SELECT DISTINCT full_asset_path FROM assets {whereSql} LIMIT 25000;";
         using var r = cmd.ExecuteReader();
         while (r.Read()) candidates.Add(r.GetString(0));
@@ -730,62 +733,45 @@ public sealed class AssetIndexService
 
     private static IReadOnlyList<string> ReadDistinctColumn(SqliteConnection conn, string column, int limit)
     {
+        var sql = column switch
+        {
+            "domain" => "SELECT DISTINCT domain FROM assets ORDER BY domain LIMIT $limit;",
+            "category" => "SELECT DISTINCT category FROM assets ORDER BY category LIMIT $limit;",
+            _ => throw new ArgumentOutOfRangeException(nameof(column), column, "Unsupported column.")
+        };
         var list = new List<string>();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = $"SELECT DISTINCT {column} FROM assets ORDER BY {column} LIMIT {limit};";
+        cmd.CommandText = sql;
+        cmd.Parameters.AddWithValue("$limit", limit);
         using var r = cmd.ExecuteReader();
         while (r.Read()) list.Add(r.GetString(0));
         return list;
     }
 
-    private static SqliteConnection OpenConnection(string dbPath, bool readOnly = false)
-    {
-        var csb = new SqliteConnectionStringBuilder
-        {
-            DataSource = dbPath,
-            Mode = readOnly ? SqliteOpenMode.ReadOnly : SqliteOpenMode.ReadWriteCreate,
-            Pooling = false
-        };
-        var conn = new SqliteConnection(csb.ConnectionString);
-        conn.Open();
-        if (!readOnly)
-        {
-            using var pragma = conn.CreateCommand();
-            pragma.CommandText = "PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA temp_store=MEMORY;";
-            pragma.ExecuteNonQuery();
-        }
-        return conn;
-    }
+    private static SqliteConnection OpenConnection(string dbPath, bool readOnly = false) =>
+        SqliteHelper.OpenConnection(dbPath, readOnly);
 
-    private static void CreateSchema(SqliteConnection conn)
-    {
-        using var cmd = conn.CreateCommand();
-        cmd.CommandText = """
-            CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-            CREATE TABLE assets (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                domain TEXT NOT NULL,
-                category TEXT NOT NULL,
-                rel_path TEXT NOT NULL,
-                full_asset_path TEXT NOT NULL,
-                source_mod_id TEXT NOT NULL,
-                origin_type TEXT NOT NULL,
-                origin_path TEXT NOT NULL,
-                entry_path TEXT NOT NULL,
-                extension TEXT NOT NULL,
-                size_bytes INTEGER NOT NULL,
-                snippet TEXT NOT NULL
-            );
-            CREATE INDEX idx_assets_domain_cat ON assets(domain, category);
-            CREATE INDEX idx_assets_full_path ON assets(lower(full_asset_path));
-            CREATE INDEX idx_assets_mod ON assets(source_mod_id);
-            CREATE VIRTUAL TABLE assets_fts USING fts5(full_asset_path, snippet, content='');
-            """;
-        cmd.ExecuteNonQuery();
-    }
+    private const string SchemaSql = """
+        CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE assets (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            domain TEXT NOT NULL,
+            category TEXT NOT NULL,
+            rel_path TEXT NOT NULL,
+            full_asset_path TEXT NOT NULL,
+            source_mod_id TEXT NOT NULL,
+            origin_type TEXT NOT NULL,
+            origin_path TEXT NOT NULL,
+            entry_path TEXT NOT NULL,
+            extension TEXT NOT NULL,
+            size_bytes INTEGER NOT NULL,
+            snippet TEXT NOT NULL
+        );
+        CREATE INDEX idx_assets_domain_cat ON assets(domain, category);
+        CREATE INDEX idx_assets_full_path ON assets(lower(full_asset_path));
+        CREATE INDEX idx_assets_mod ON assets(source_mod_id);
+        CREATE VIRTUAL TABLE assets_fts USING fts5(full_asset_path, snippet, content='');
+        """;
 
-    private static void TryDeleteFile(string path)
-    {
-        try { if (File.Exists(path)) File.Delete(path); } catch { }
-    }
+    private static void TryDeleteFile(string path) => FileSystemHelpers.TryDeleteFile(path);
 }

@@ -9,6 +9,81 @@ public sealed class SystemSmokeProcessRunner : ISmokeProcessRunner
 
     public SmokeProcessResult Run(SmokeProcessSpec spec, Func<SmokeMonitorContext, SmokeSignal> monitor)
     {
+        using var proc = StartProcess(spec);
+
+        var stdoutSb = new StringBuilder();
+        var stderrSb = new StringBuilder();
+        var sync = new object();
+        string? latestLine = null;
+        var lineSignal = new SemaphoreSlim(0);
+        int signalDisposed = 0;
+
+        var stdoutTask = StartStreamReader(proc.StandardOutput, stdoutSb, sync, line =>
+        {
+            latestLine = line;
+            if (Volatile.Read(ref signalDisposed) == 0 && lineSignal.CurrentCount == 0)
+            {
+                try { lineSignal.Release(); } catch (ObjectDisposedException) { }
+            }
+        });
+        var stderrTask = StartStreamReader(proc.StandardError, stderrSb, sync, null);
+
+        var state = new RunLoopState(
+            DateTime.UtcNow.AddSeconds(Math.Clamp(spec.TimeoutSeconds, 10, 600)),
+            Path.Combine(spec.LogDirectory, spec.PrimaryLogFileName));
+
+        try
+        {
+            while (!proc.HasExited)
+            {
+                lineSignal.Wait(250);
+                if (proc.HasExited) break;
+
+                if (ShouldStopLoop(proc, spec, monitor, sync, ref latestLine, state)) break;
+            }
+
+            try { proc.WaitForExit(3000); } catch { }
+        }
+        finally
+        {
+            CleanupProcess(proc, stdoutTask, stderrTask, lineSignal, ref signalDisposed);
+        }
+
+        lock (sync)
+        {
+            return new SmokeProcessResult(TryGetExitCode(proc), state.TimedOut, state.StopSent, stdoutSb.ToString(), stderrSb.ToString());
+        }
+    }
+
+    private static bool ShouldStopLoop(
+        Process proc,
+        SmokeProcessSpec spec,
+        Func<SmokeMonitorContext, SmokeSignal> monitor,
+        object sync,
+        ref string? latestLine,
+        RunLoopState state)
+    {
+        if (!state.StopSent)
+            PollAndHandleMonitor(proc, spec, monitor, sync, ref latestLine, state);
+        else if (state.TerminatingClient)
+            TryCloseMainWindow(proc);
+        return ShouldBreakForDeadline(proc, spec, state);
+    }
+
+    private sealed class RunLoopState(DateTime timeoutDeadline, string primaryLogPath)
+    {
+        public DateTime TimeoutDeadline { get; } = timeoutDeadline;
+        public string PrimaryLogPath { get; } = primaryLogPath;
+        public DateTime? GracefulDeadline { get; set; }
+        public bool StopSent { get; set; }
+        public bool TerminatingClient { get; set; }
+        public bool TimedOut { get; set; }
+        public long LogOffset;
+        public DateTime LastLogPollUtc { get; set; } = DateTime.MinValue;
+    }
+
+    private static Process StartProcess(SmokeProcessSpec spec)
+    {
         var psi = new ProcessStartInfo
         {
             FileName = spec.FileName,
@@ -25,197 +100,143 @@ public sealed class SystemSmokeProcessRunner : ISmokeProcessRunner
             psi.ArgumentList.Add(arg);
         }
 
-        using var proc = Process.Start(psi)
+        return Process.Start(psi)
             ?? throw new InvalidOperationException($"Failed to start process '{spec.FileName}'.");
+    }
 
-        var stdoutSb = new StringBuilder();
-        var stderrSb = new StringBuilder();
-        var sync = new object();
-        string? latestLine = null;
-        var lineSignal = new SemaphoreSlim(0);
-        int signalDisposed = 0;
-
-        var stdoutTask = Task.Run(async () =>
+    private static Task StartStreamReader(StreamReader reader, StringBuilder buffer, object sync, Action<string>? onLine) =>
+        Task.Run(async () =>
         {
             try
             {
                 string? line;
-                while ((line = await proc.StandardOutput.ReadLineAsync().ConfigureAwait(false)) is not null)
+                while ((line = await reader.ReadLineAsync().ConfigureAwait(false)) is not null)
                 {
                     lock (sync)
                     {
-                        if (stdoutSb.Length < MaxCapturedChars)
+                        if (buffer.Length < MaxCapturedChars)
                         {
-                            stdoutSb.AppendLine(line);
+                            buffer.AppendLine(line);
                         }
-                        latestLine = line;
-                    }
-                    if (Volatile.Read(ref signalDisposed) == 0 && lineSignal.CurrentCount == 0)
-                    {
-                        try { lineSignal.Release(); } catch (ObjectDisposedException) { }
+                        onLine?.Invoke(line);
                     }
                 }
             }
             catch { }
         });
 
-        var stderrTask = Task.Run(async () =>
-        {
-            try
-            {
-                string? line;
-                while ((line = await proc.StandardError.ReadLineAsync().ConfigureAwait(false)) is not null)
-                {
-                    lock (sync)
-                    {
-                        if (stderrSb.Length < MaxCapturedChars)
-                        {
-                            stderrSb.AppendLine(line);
-                        }
-                    }
-                }
-            }
-            catch { }
-        });
-
-        var timeoutDeadline = DateTime.UtcNow.AddSeconds(Math.Clamp(spec.TimeoutSeconds, 10, 600));
-        DateTime? gracefulDeadline = null;
-        bool stopSent = false;
-        bool terminatingClient = false;
-        bool timedOut = false;
-        var primaryLogPath = Path.Combine(spec.LogDirectory, spec.PrimaryLogFileName);
-        long logOffset = 0;
-        var lastLogPollUtc = DateTime.MinValue;
-
-        try
-        {
-            while (!proc.HasExited)
-            {
-                lineSignal.Wait(250);
-                if (proc.HasExited)
-                {
-                    break;
-                }
-
-                if (!stopSent)
-                {
-                    string? currentLine;
-                    lock (sync)
-                    {
-                        currentLine = latestLine;
-                        latestLine = null;
-                    }
-
-                    string logChunk = "";
-                    var pollNow = DateTime.UtcNow;
-                    if ((pollNow - lastLogPollUtc).TotalMilliseconds >= 150)
-                    {
-                        lastLogPollUtc = pollNow;
-                        logChunk = ReadIncrementalLogChunkSafe(primaryLogPath, ref logOffset);
-                    }
-
-                    var signal = monitor(new SmokeMonitorContext(
-                        currentLine,
-                        logChunk,
-                        spec.IsHeadlessServer ? line => TrySendAtomicStdinLine(proc, line) : null));
-
-                    if (signal == SmokeSignal.SendServerStop)
-                    {
-                        stopSent = true;
-                        Thread.Sleep(250);
-                        TrySendAtomicServerStop(proc);
-                        gracefulDeadline = DateTime.UtcNow.AddSeconds(Math.Clamp(spec.GracefulShutdownSeconds, 5, 60));
-                    }
-                    else if (signal == SmokeSignal.TerminateClientWindow)
-                    {
-                        stopSent = true;
-                        terminatingClient = true;
-                        Thread.Sleep(500);
-                        TryCloseMainWindow(proc);
-                        gracefulDeadline = DateTime.UtcNow.AddSeconds(Math.Clamp(Math.Min(5, spec.GracefulShutdownSeconds), 2, 15));
-                    }
-                }
-                else if (terminatingClient)
-                {
-                    TryCloseMainWindow(proc);
-                }
-
-                var now = DateTime.UtcNow;
-                if (gracefulDeadline.HasValue)
-                {
-                    if (now >= gracefulDeadline.Value)
-                    {
-                        TryKillTree(proc);
-                        break;
-                    }
-                }
-                else if (now >= timeoutDeadline)
-                {
-                    timedOut = true;
-                    if (spec.GracefulStopOnTimeout && !stopSent)
-                    {
-                        stopSent = true;
-                        if (spec.IsHeadlessServer)
-                        {
-                            TrySendAtomicServerStop(proc);
-                            gracefulDeadline = DateTime.UtcNow.AddSeconds(Math.Clamp(spec.GracefulShutdownSeconds, 5, 60));
-                        }
-                        else
-                        {
-                            terminatingClient = true;
-                            TryCloseMainWindow(proc);
-                            gracefulDeadline = DateTime.UtcNow.AddSeconds(Math.Clamp(Math.Min(5, spec.GracefulShutdownSeconds), 2, 15));
-                        }
-                    }
-                    else
-                    {
-                        TryKillTree(proc);
-                        break;
-                    }
-                }
-            }
-
-            try
-            {
-                proc.WaitForExit(3000);
-            }
-            catch { }
-        }
-        finally
-        {
-            if (!proc.HasExited)
-            {
-                TryKillTree(proc);
-            }
-
-            bool readersFinished = false;
-            try
-            {
-                readersFinished = Task.WhenAll(stdoutTask, stderrTask).Wait(2000);
-            }
-            catch { }
-
-            Interlocked.Exchange(ref signalDisposed, 1);
-            if (readersFinished)
-            {
-                lineSignal.Dispose();
-            }
-        }
-
-        int? exitCode = null;
-        try
-        {
-            if (proc.HasExited)
-            {
-                exitCode = proc.ExitCode;
-            }
-        }
-        catch { }
-
+    private static void PollAndHandleMonitor(
+        Process proc,
+        SmokeProcessSpec spec,
+        Func<SmokeMonitorContext, SmokeSignal> monitor,
+        object sync,
+        ref string? latestLine,
+        RunLoopState state)
+    {
+        string? currentLine;
         lock (sync)
         {
-            return new SmokeProcessResult(exitCode, timedOut, stopSent, stdoutSb.ToString(), stderrSb.ToString());
+            currentLine = latestLine;
+            latestLine = null;
         }
+
+        string logChunk = "";
+        var pollNow = DateTime.UtcNow;
+        if ((pollNow - state.LastLogPollUtc).TotalMilliseconds >= 150)
+        {
+            state.LastLogPollUtc = pollNow;
+            logChunk = ReadIncrementalLogChunkSafe(state.PrimaryLogPath, ref state.LogOffset);
+        }
+
+        var signal = monitor(new SmokeMonitorContext(
+            currentLine,
+            logChunk,
+            spec.IsHeadlessServer ? line => TrySendAtomicStdinLine(proc, line) : null));
+
+        ApplyMonitorSignal(proc, spec, signal, state);
+    }
+
+    private static void ApplyMonitorSignal(Process proc, SmokeProcessSpec spec, SmokeSignal signal, RunLoopState state)
+    {
+        if (signal == SmokeSignal.SendServerStop)
+        {
+            state.StopSent = true;
+            Thread.Sleep(250);
+            TrySendAtomicServerStop(proc);
+            state.GracefulDeadline = DateTime.UtcNow.AddSeconds(Math.Clamp(spec.GracefulShutdownSeconds, 5, 60));
+        }
+        else if (signal == SmokeSignal.TerminateClientWindow)
+        {
+            state.StopSent = true;
+            state.TerminatingClient = true;
+            Thread.Sleep(500);
+            TryCloseMainWindow(proc);
+            state.GracefulDeadline = DateTime.UtcNow.AddSeconds(Math.Clamp(Math.Min(5, spec.GracefulShutdownSeconds), 2, 15));
+        }
+    }
+
+    private static bool ShouldBreakForDeadline(Process proc, SmokeProcessSpec spec, RunLoopState state)
+    {
+        var now = DateTime.UtcNow;
+        if (state.GracefulDeadline.HasValue)
+        {
+            if (now >= state.GracefulDeadline.Value)
+            {
+                TryKillTree(proc);
+                return true;
+            }
+            return false;
+        }
+
+        if (now < state.TimeoutDeadline) return false;
+
+        state.TimedOut = true;
+        if (spec.GracefulStopOnTimeout && !state.StopSent)
+        {
+            InitiateGracefulTimeoutStop(proc, spec, state);
+            return false;
+        }
+
+        TryKillTree(proc);
+        return true;
+    }
+
+    private static void InitiateGracefulTimeoutStop(Process proc, SmokeProcessSpec spec, RunLoopState state)
+    {
+        state.StopSent = true;
+        if (spec.IsHeadlessServer)
+        {
+            TrySendAtomicServerStop(proc);
+            state.GracefulDeadline = DateTime.UtcNow.AddSeconds(Math.Clamp(spec.GracefulShutdownSeconds, 5, 60));
+            return;
+        }
+
+        state.TerminatingClient = true;
+        TryCloseMainWindow(proc);
+        state.GracefulDeadline = DateTime.UtcNow.AddSeconds(Math.Clamp(Math.Min(5, spec.GracefulShutdownSeconds), 2, 15));
+    }
+
+    private static void CleanupProcess(Process proc, Task stdoutTask, Task stderrTask, SemaphoreSlim lineSignal, ref int signalDisposed)
+    {
+        if (!proc.HasExited)
+        {
+            TryKillTree(proc);
+        }
+
+        bool readersFinished = false;
+        try { readersFinished = Task.WhenAll(stdoutTask, stderrTask).Wait(2000); } catch { }
+
+        Interlocked.Exchange(ref signalDisposed, 1);
+        if (readersFinished)
+        {
+            lineSignal.Dispose();
+        }
+    }
+
+    private static int? TryGetExitCode(Process proc)
+    {
+        try { return proc.HasExited ? proc.ExitCode : null; }
+        catch { return null; }
     }
 
     private static void TrySendAtomicServerStop(Process proc) =>
@@ -242,7 +263,7 @@ public sealed class SystemSmokeProcessRunner : ISmokeProcessRunner
         }
     }
 
-    private static void TryCloseMainWindow(Process proc)
+    internal static void TryCloseMainWindow(Process proc)
     {
         try
         {

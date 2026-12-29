@@ -8,15 +8,8 @@ using VSModToolkit.Core.DebugBridge;
 namespace VSModToolkit.Core.Tools;
 
 [McpServerToolType]
-public sealed class DebugBridgeTools
+public sealed class DebugBridgeTools(DebugBridgeSessionService service)
 {
-    private readonly DebugBridgeSessionService _service;
-
-    public DebugBridgeTools(DebugBridgeSessionService service)
-    {
-        _service = service;
-    }
-
     [McpServerTool(Name = "vs_debug_session", Title = "Interactive Vintage Story Sandbox Debug Session")]
     [Description("Start, inspect, interact with, probe tooltips, read live logs from, and stop an isolated loopback Vintage Story debug session (server default, client, or multiplayer).")]
     public async Task<string> DebugSession(
@@ -30,13 +23,13 @@ public sealed class DebugBridgeTools
         string? version = null,
         [Description("Session mode for action='start': server (default, headless), client, or multiplayer.")]
         string mode = "server",
-        [Description("Target side for multiplayer/routing: auto (default), server, or client.")]
+        [Description("Target side for multiplayer/routing: auto (default), server, or client. Client-only interact kinds (e.g. set_active_slot, held_interact, GUI actions) fail fast on explicit side='server'.")]
         string side = "auto",
         [Description("Slash command or chat message for action='exec'.")]
         string? command = null,
-        [Description("Target for action='inspect' (world, player, block, entities, weather, inventory, recipes) or kind for action='interact' (spawn_item, give_item, drop_active, held_interact, set_block, break_block, insert_slot, set_active_slot, interact_block, teleport, look_at, set_block_entity_attr, list_guis, close_guis, read_gui, click_button, confirm_character, open_gui, trigger_hotkey).")]
+        [Description("Target for action='inspect' (world, player, block, entities, weather, inventory, recipes, codes) or kind for action='interact' (spawn_item, give_item, drop_active, held_interact, set_block, break_block, insert_slot, set_active_slot, interact_block, teleport, look_at, set_block_entity_attr, list_guis, close_guis, read_gui, click_button, confirm_character, open_gui, trigger_hotkey).")]
         string? target = null,
-        [Description("Optional JSON object string with action-specific parameters (e.g. coordinates, itemCode, stackSize, attributesJson, ticks, withDebugInfo).")]
+        [Description("Optional JSON object string with action-specific parameters (e.g. coordinates, itemCode, stackSize, attributesJson, holdDurationMs for held_interact, ticks & timeoutMs for wait_ticks, withDebugInfo).")]
         string? payloadJson = null,
         [Description("Also add the install's configured modPaths via --addModPath (default false).")]
         bool includeInstalledModpack = false,
@@ -50,19 +43,21 @@ public sealed class DebugBridgeTools
         int timeoutSeconds = 120,
         [Description("Maximum session lifetime in seconds before watchdog auto-stop (30-1800, default 600).")]
         int maxLifetimeSeconds = 600,
+        [Description("Auto-run '/op <playerName>' for the connected sandbox client in multiplayer mode (default true).")]
+        bool autoOpClient = true,
+        [Description("Optional persistent sandbox world name to create and reuse across stop/start sessions (e.g. 'irrigation-repro') for verifying save/quit/reload state persistence.")]
+        string? worldName = null,
         [Description("Cancellation token for aborting the operation.")]
         CancellationToken cancellationToken = default)
     {
         var act = (action ?? "").Trim().ToLowerInvariant();
         if (!TryParsePayload(payloadJson, out var payload, out var parseError))
-        {
             return parseError!;
-        }
 
         var result = await DispatchActionAsync(
             act, sessionId, modPath, version, mode, side, command, target, payload,
             includeInstalledModpack, extraModPathsCsv, buildCode, keepLogs, timeoutSeconds,
-            maxLifetimeSeconds, cancellationToken).ConfigureAwait(false);
+            maxLifetimeSeconds, autoOpClient, worldName, cancellationToken).ConfigureAwait(false);
         return result is null
             ? $"ERROR: Unsupported action '{action}'. Use start, status, exec, inspect, probe_tooltip, interact, wait_ticks, screenshot, logs, or stop."
             : FormatResult(result);
@@ -73,9 +68,7 @@ public sealed class DebugBridgeTools
         payload = null;
         error = null;
         if (string.IsNullOrWhiteSpace(payloadJson))
-        {
             return true;
-        }
 
         try
         {
@@ -105,25 +98,30 @@ public sealed class DebugBridgeTools
         bool keepLogs,
         int timeoutSeconds,
         int maxLifetimeSeconds,
+        bool autoOpClient,
+        string? worldName,
         CancellationToken cancellationToken)
     {
         var sid = sessionId ?? "";
-        return act switch
+        var handlers = new Dictionary<string, Func<Task<DebugSessionActionResult?>>>(StringComparer.Ordinal)
         {
-            "start" => Wrap(_service.StartSessionAsync(
-                BuildStartRequest(modPath, version, mode, includeInstalledModpack, extraModPathsCsv, buildCode, keepLogs, timeoutSeconds, maxLifetimeSeconds),
+            ["start"] = () => Wrap(service.StartSessionAsync(
+                BuildStartRequest(modPath, version, mode, includeInstalledModpack, extraModPathsCsv, buildCode, keepLogs, timeoutSeconds, maxLifetimeSeconds, autoOpClient, worldName),
                 cancellationToken)),
-            "status" => Wrap(_service.GetStatusAsync(sid, side, cancellationToken)),
-            "exec" => DispatchExecAsync(sid, command, side, payload, cancellationToken),
-            "inspect" => Wrap(_service.InspectAsync(sid, target ?? "world", payload, side, cancellationToken)),
-            "probe_tooltip" => Wrap(_service.ProbeTooltipAsync(sid, payload, side, cancellationToken)),
-            "interact" => DispatchInteractAsync(sid, target, payload, side, cancellationToken),
-            "wait_ticks" => Wrap(_service.WaitTicksAsync(sid, payload?.Value<int?>("ticks") ?? 10, side, cancellationToken)),
-            "screenshot" => Wrap(_service.CaptureScreenshotAsync(sid, payload?.Value<string>("outputPath"), payload, cancellationToken)),
-            "logs" => Task.FromResult<DebugSessionActionResult?>(_service.GetLogs(sid)),
-            "stop" => Wrap(_service.StopSessionAsync(sid, cancellationToken)),
-            _ => Task.FromResult<DebugSessionActionResult?>(null)
+            ["status"] = () => Wrap(service.GetStatusAsync(sid, side, cancellationToken)),
+            ["exec"] = () => DispatchExecAsync(sid, command, side, payload, cancellationToken),
+            ["inspect"] = () => Wrap(service.InspectAsync(sid, target ?? "world", payload, side, cancellationToken)),
+            ["probe_tooltip"] = () => DispatchProbeTooltipAsync(sid, payload, side, cancellationToken),
+            ["interact"] = () => DispatchInteractAsync(sid, target, payload, side, cancellationToken),
+            ["wait_ticks"] = () => Wrap(service.WaitTicksAsync(sid, payload?.Value<int?>("ticks") ?? 10, side, cancellationToken, payload?.Value<int?>("timeoutMs"))),
+            ["screenshot"] = () => Wrap(service.CaptureScreenshotAsync(sid, payload?.Value<string>("outputPath"), payload, cancellationToken)),
+            ["logs"] = () => Task.FromResult<DebugSessionActionResult?>(service.GetLogs(sid)),
+            ["stop"] = () => Wrap(service.StopSessionAsync(sid, cancellationToken))
         };
+
+        return handlers.TryGetValue(act, out var handler)
+            ? handler()
+            : Task.FromResult<DebugSessionActionResult?>(null);
     }
 
     private static async Task<DebugSessionActionResult?> Wrap(Task<DebugSessionActionResult> task) =>
@@ -138,35 +136,42 @@ public sealed class DebugBridgeTools
         bool buildCode,
         bool keepLogs,
         int timeoutSeconds,
-        int maxLifetimeSeconds)
+        int maxLifetimeSeconds,
+        bool autoOpClient,
+        string? worldName)
     {
         var extraMods = string.IsNullOrWhiteSpace(extraModPathsCsv)
             ? null
             : extraModPathsCsv.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         return new DebugSessionStartRequest(
-            modPath, version, mode, includeInstalledModpack, extraMods, buildCode, keepLogs, timeoutSeconds, maxLifetimeSeconds);
+            modPath, version, mode, includeInstalledModpack, extraMods, buildCode, keepLogs, timeoutSeconds, maxLifetimeSeconds, autoOpClient, worldName);
+    }
+
+    private Task<DebugSessionActionResult?> DispatchProbeTooltipAsync(string sid, JObject? payload, string side, CancellationToken cancellationToken)
+    {
+        if (payload is null)
+            return Task.FromResult<DebugSessionActionResult?>(
+                new DebugSessionActionResult(false, "probe_tooltip", sid, "probe_tooltip requires payloadJson, e.g. {\"itemCode\":\"game:seeds-flax\"} or {\"useActiveSlot\":true}."));
+
+        return Wrap(service.ProbeTooltipAsync(sid, payload, side, cancellationToken));
     }
 
     private Task<DebugSessionActionResult?> DispatchExecAsync(string sid, string? command, string side, JObject? payload, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(command))
-        {
             return Task.FromResult<DebugSessionActionResult?>(
                 new DebugSessionActionResult(false, "exec", sid, "'command' is required for action='exec'."));
-        }
 
-        return Wrap(_service.ExecuteCommandAsync(sid, command, side, payload?.Value<int?>("waitMs") ?? 0, cancellationToken));
+        return Wrap(service.ExecuteCommandAsync(sid, command, side, payload?.Value<int?>("waitMs") ?? 0, cancellationToken));
     }
 
     private Task<DebugSessionActionResult?> DispatchInteractAsync(string sid, string? target, JObject? payload, string side, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(target))
-        {
             return Task.FromResult<DebugSessionActionResult?>(
                 new DebugSessionActionResult(false, "interact", sid, "'target' (interaction kind) is required for action='interact'."));
-        }
 
-        return Wrap(_service.InteractAsync(sid, target, payload, side, cancellationToken));
+        return Wrap(service.InteractAsync(sid, target, payload, side, cancellationToken));
     }
 
     private static string FormatResult(DebugSessionActionResult result)
@@ -180,9 +185,7 @@ public sealed class DebugBridgeTools
         {
             sb.AppendLine($"# Debug Session ({result.Action}): OK");
             if (!string.IsNullOrWhiteSpace(result.SessionId))
-            {
                 sb.AppendLine($"- Session: `{result.SessionId}`");
-            }
             sb.AppendLine($"- Summary: {result.Summary}");
         }
 
@@ -195,20 +198,16 @@ public sealed class DebugBridgeTools
             sb.AppendLine("```");
         }
 
-        if (result.LogReport is not null)
-        {
-            sb.AppendLine();
-            sb.AppendLine($"## Server/Main Logs");
-            sb.AppendLine($"- Crashes: {result.LogReport.CrashCount}, Target errors: {result.LogReport.TargetModErrorCount}, Background errors: {result.LogReport.BackgroundErrorCount}, Loaded mods: {result.LogReport.LoadedModIds.Count}");
-        }
-
-        if (result.ClientLogReport is not null)
-        {
-            sb.AppendLine();
-            sb.AppendLine($"## Client Logs");
-            sb.AppendLine($"- Crashes: {result.ClientLogReport.CrashCount}, Target errors: {result.ClientLogReport.TargetModErrorCount}, Background errors: {result.ClientLogReport.BackgroundErrorCount}, Loaded mods: {result.ClientLogReport.LoadedModIds.Count}");
-        }
-
+        AppendLogSummary(sb, "Server/Main Logs", result.LogReport);
+        AppendLogSummary(sb, "Client Logs", result.ClientLogReport);
         return sb.ToString().TrimEnd();
+    }
+
+    private static void AppendLogSummary(StringBuilder sb, string heading, Logging.LogAnalysisReport? report)
+    {
+        if (report is null) return;
+        sb.AppendLine();
+        sb.AppendLine($"## {heading}");
+        sb.AppendLine($"- Crashes: {report.CrashCount}, Target errors: {report.TargetModErrorCount}, Background errors: {report.BackgroundErrorCount}, Loaded mods: {report.LoadedModIds.Count}");
     }
 }

@@ -2,6 +2,7 @@ using System.Security;
 using System.Security.Cryptography;
 using System.Text;
 using VSModToolkit.Core.InstallRegistry;
+using VSModToolkit.Core.Shared;
 
 namespace VSModToolkit.Core.DebugBridge;
 
@@ -9,6 +10,15 @@ public static class DebugBridgeModTemplate
 {
     public const string ModId = "vsmodtoolkitbridge";
     public const string AssemblyName = "VSModToolkitBridge";
+    public const int DefaultMainThreadTimeoutMs = 15_000;
+    public const int MaxWaitTicksTimeoutMs = 120_000;
+
+    public static int ComputeWaitTicksTimeoutMs(int targetTicks, int? requestedTimeoutMs = null)
+    {
+        var clampedTicks = Math.Clamp(targetTicks, 1, 200);
+        var autoTimeout = Math.Max(DefaultMainThreadTimeoutMs, Math.Min(clampedTicks * 150, MaxWaitTicksTimeoutMs));
+        return Math.Clamp(requestedTimeoutMs ?? autoTimeout, 1_000, MaxWaitTicksTimeoutMs);
+    }
 
     public static string BuildModInfoJson() => """
         {
@@ -29,40 +39,8 @@ public static class DebugBridgeModTemplate
         return Convert.ToHexString(hash)[..12].ToLowerInvariant();
     }
 
-    public static string BuildCsproj(VsInstallProfile profile)
-    {
-        var tfm = string.IsNullOrWhiteSpace(profile.Tfm) ? "net8.0" : profile.Tfm.Trim();
-        var gamePath = EscapeXml(profile.GamePath);
-        var newtonsoftPath = Path.Combine(profile.GamePath, "Lib", "Newtonsoft.Json.dll");
-        var newtonsoftRef = File.Exists(newtonsoftPath)
-            ? $"""
-                <Reference Include="Newtonsoft.Json">
-                  <HintPath>{EscapeXml(newtonsoftPath)}</HintPath>
-                  <Private>false</Private>
-                </Reference>
-              """
-            : "";
-
-        return $"""
-            <Project Sdk="Microsoft.NET.Sdk">
-              <PropertyGroup>
-                <TargetFramework>{EscapeXml(tfm)}</TargetFramework>
-                <LangVersion>latest</LangVersion>
-                <Nullable>disable</Nullable>
-                <ImplicitUsings>false</ImplicitUsings>
-                <AssemblyName>{AssemblyName}</AssemblyName>
-                <EnableDynamicLoading>true</EnableDynamicLoading>
-              </PropertyGroup>
-              <ItemGroup>
-                <Reference Include="VintagestoryAPI">
-                  <HintPath>{gamePath}\VintagestoryAPI.dll</HintPath>
-                  <Private>false</Private>
-                </Reference>
-            {newtonsoftRef}
-              </ItemGroup>
-            </Project>
-            """;
-    }
+    public static string BuildCsproj(VsInstallProfile profile) =>
+        ModTemplateHelpers.BuildCsproj(profile, AssemblyName);
 
     public static string BuildSourceCode() => """
         using System;
@@ -299,6 +277,14 @@ public static class DebugBridgeModTemplate
                         {
                             _sapi.Event.EnqueueMainThreadTask(() => _sapi.Server.ShutDown(), "vsmodbridge-watchdog");
                         }
+                        else if (_api is ICoreClientAPI capi && capi.IsSinglePlayer)
+                        {
+                            capi.Event.EnqueueMainThreadTask(() =>
+                            {
+                                try { LeaveAndSaveSinglePlayerWorld(capi); }
+                                finally { Environment.Exit(0); }
+                            }, "vsmodbridge-shutdown");
+                        }
                         else
                         {
                             Environment.Exit(0);
@@ -307,6 +293,50 @@ public static class DebugBridgeModTemplate
                     catch
                     {
                         Environment.Exit(0);
+                    }
+                }
+
+                private static void LeaveAndSaveSinglePlayerWorld(ICoreClientAPI capi)
+                {
+                    var game = capi.World;
+                    if (game == null) return;
+                    var gt = game.GetType();
+                    try
+                    {
+                        var sendLeave = gt.GetMethod("SendLeave", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, new[] { typeof(int) }, null);
+                        sendLeave?.Invoke(game, new object[] { 0 });
+                    }
+                    catch { }
+
+                    var destroy2 = gt.GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+                        .FirstOrDefault(m => m.Name == "DestroyGameSession" && m.GetParameters().Length == 2);
+                    if (destroy2 != null)
+                    {
+                        var exitModeType = destroy2.GetParameters()[1].ParameterType;
+                        var exitModeVal = exitModeType.IsEnum ? Enum.Parse(exitModeType, "SoftExit") : null;
+                        destroy2.Invoke(game, new object[] { false, exitModeVal! });
+                        WaitForSinglePlayerServerStop(game);
+                        return;
+                    }
+
+                    var destroy1 = gt.GetMethod("DestroyGameSession", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, new[] { typeof(bool) }, null);
+                    destroy1?.Invoke(game, new object[] { false });
+                    WaitForSinglePlayerServerStop(game);
+                }
+
+                private static void WaitForSinglePlayerServerStop(object game)
+                {
+                    var gt = game.GetType();
+                    var platform = gt.GetProperty("Platform", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(game)
+                                   ?? gt.GetField("Platform", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(game);
+                    var isRunningProp = platform?.GetType().GetProperty("IsServerRunning", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                    if (isRunningProp == null) { Thread.Sleep(2000); return; }
+
+                    var deadline = DateTime.UtcNow.AddSeconds(12);
+                    while (DateTime.UtcNow < deadline)
+                    {
+                        if (isRunningProp.GetValue(platform) is bool running && !running) return;
+                        Thread.Sleep(50);
                     }
                 }
 
@@ -603,7 +633,16 @@ public static class DebugBridgeModTemplate
                     {
                         if (_sapi != null)
                         {
-                            _sapi.InjectConsole(command);
+                            try
+                            {
+                                _sapi.InjectConsole(command);
+                            }
+                            catch (NullReferenceException)
+                            {
+                                throw new InvalidOperationException(
+                                    $"Server console command '{command}' failed (NullReferenceException) because console commands have no calling player. " +
+                                    "For player commands like /gamemode or /entity spawn, include the player name or run via a connected client (side='client').");
+                            }
                         }
                         else
                         {
@@ -647,8 +686,68 @@ public static class DebugBridgeModTemplate
                         "weather" => InspectWeather(body),
                         "inventory" => InspectInventory(body.Value<string>("playerName")),
                         "recipes" => InspectRecipes(body),
+                        "codes" => InspectCodes(body),
                         _ => throw new ArgumentException($"Unsupported inspect target '{target}'.")
                     });
+                }
+
+                private List<object> SearchCollectibleCodes(string query, string domain, string kind, int limit)
+                {
+                    var results = new List<object>();
+                    var q = (query ?? "").Trim();
+                    var d = (domain ?? "").Trim();
+                    var k = (kind ?? "all").Trim().ToLowerInvariant();
+                    void Scan(IEnumerable<CollectibleObject> source, string entryKind)
+                    {
+                        if (source == null) return;
+                        foreach (var obj in source)
+                        {
+                            if (results.Count >= limit) return;
+                            var code = obj?.Code;
+                            if (code == null) continue;
+                            if (!string.IsNullOrEmpty(d) && !string.Equals(code.Domain, d, StringComparison.OrdinalIgnoreCase)) continue;
+                            var full = code.ToString();
+                            if (!string.IsNullOrEmpty(q) && full.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                            results.Add(new { code = full, kind = entryKind, id = obj.Id });
+                        }
+                    }
+                    if (k is "all" or "item" or "items") Scan(_api.World?.Items, "item");
+                    if (k is "all" or "block" or "blocks") Scan(_api.World?.Blocks, "block");
+                    return results;
+                }
+
+                private List<string> FindSimilarCodes(string rawCode, int limit)
+                {
+                    var q = (rawCode ?? "").Trim();
+                    var colonIdx = q.IndexOf(':');
+                    var pathPart = colonIdx >= 0 ? q.Substring(colonIdx + 1) : q;
+                    var firstToken = pathPart.Split(new[] { '-', '_' }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? pathPart;
+                    if (string.IsNullOrEmpty(firstToken)) return new List<string>();
+                    var hits = new List<string>();
+                    void Scan(IEnumerable<CollectibleObject> source)
+                    {
+                        if (source == null) return;
+                        foreach (var obj in source)
+                        {
+                            if (hits.Count >= limit) return;
+                            var full = obj?.Code?.ToString();
+                            if (string.IsNullOrEmpty(full)) continue;
+                            if (full.IndexOf(firstToken, StringComparison.OrdinalIgnoreCase) >= 0) hits.Add(full);
+                        }
+                    }
+                    Scan(_api.World?.Items);
+                    Scan(_api.World?.Blocks);
+                    return hits;
+                }
+
+                private object InspectCodes(JObject body)
+                {
+                    var query = body.Value<string>("query") ?? body.Value<string>("search") ?? "";
+                    var domain = body.Value<string>("domain") ?? "";
+                    var kind = body.Value<string>("kind") ?? "all";
+                    int limit = Math.Clamp(body.Value<int?>("limit") ?? 50, 1, 200);
+                    var items = SearchCollectibleCodes(query, domain, kind, limit);
+                    return new { query, domain, kind, count = items.Count, limit, codes = items };
                 }
 
                 private object InspectWorld()
@@ -995,9 +1094,14 @@ public static class DebugBridgeModTemplate
                         }
                         else
                         {
+                            var itemCode = body.Value<string>("itemCode") ?? body.Value<string>("code");
+                            var blockCode = body.Value<string>("blockCode");
+                            if (string.IsNullOrWhiteSpace(itemCode) && string.IsNullOrWhiteSpace(blockCode))
+                                throw new ArgumentException("Missing 'itemCode' or 'blockCode' in payloadJson (e.g. {\"itemCode\":\"game:seeds-flax\"}).");
+
                             var stack = CreateItemStack(
-                                body.Value<string>("itemCode"),
-                                body.Value<string>("blockCode"),
+                                itemCode,
+                                blockCode,
                                 body.Value<int?>("stackSize") ?? 1,
                                 body.Value<string>("attributesJson"));
                             slot = new DummySlot(stack);
@@ -1017,6 +1121,10 @@ public static class DebugBridgeModTemplate
                 private async Task<object> HandleInteractAsync(JObject body)
                 {
                     var kind = (body.Value<string>("kind") ?? "").Trim().ToLowerInvariant();
+                    if (kind == "held_interact" && (body.Value<int?>("holdDurationMs") ?? 0) > 0)
+                    {
+                        return await HandleHeldInteractAsync(body).ConfigureAwait(false);
+                    }
                     if (kind == "open_gui" && !string.IsNullOrWhiteSpace(body.Value<string>("pageCode")))
                     {
                         var deadline = DateTime.UtcNow.AddSeconds(5);
@@ -1025,7 +1133,7 @@ public static class DebugBridgeModTemplate
                             var resObj = await InvokeOnMainThreadAsync(() =>
                                 OpenGuiOnClient(
                                     RequireClientApi("open_gui"),
-                                    body.Value<string>("gui") ?? body.Value<string>("dialogName"),
+                                    body.Value<string>("gui") ?? body.Value<string>("dialogName") ?? body.Value<string>("dialog"),
                                     body.Value<string>("pageCode"),
                                     body.Value<bool?>("toggle") ?? false)).ConfigureAwait(false);
                             var json = JObject.FromObject(resObj);
@@ -1106,17 +1214,39 @@ public static class DebugBridgeModTemplate
                                 }
                                 var handling = EnumHandHandling.NotHandled;
                                 slot.Itemstack.Collectible.OnHeldInteractStart(slot, player.Entity, blockSel, null, true, ref handling);
+                                var controls = player.Entity.Controls;
+                                bool sentStart = false;
+                                if (handling != EnumHandHandling.NotHandled)
+                                {
+                                    controls.HandUse = EnumHandInteract.HeldItemInteract;
+                                    controls.UsingCount = 0;
+                                    sentStart = _capiObj != null && SendHeldInteractPacket(_capiObj, blockSel, HandInteractStartHeldItemUse, true);
+                                }
                                 bool stopped = false;
                                 if (body.Value<bool?>("callStop") ?? false)
                                 {
                                     float secondsUsed = body.Value<float?>("secondsUsed") ?? 1.0f;
-                                    slot.Itemstack.Collectible.OnHeldInteractStop(secondsUsed, slot, player.Entity, blockSel, null);
+                                    controls.HandUse = EnumHandInteract.None;
+                                    if (slot.Itemstack != null)
+                                    {
+                                        slot.Itemstack.Collectible.OnHeldInteractStop(secondsUsed, slot, player.Entity, blockSel, null);
+                                    }
+                                    if (slot.StackSize <= 0)
+                                    {
+                                        slot.Itemstack = null;
+                                        slot.MarkDirty();
+                                    }
+                                    if (sentStart && _capiObj != null)
+                                    {
+                                        SendHeldInteractPacket(_capiObj, blockSel, HandInteractStopHeldItemUse, false);
+                                    }
                                     stopped = true;
                                 }
                                 return new
                                 {
                                     handling = handling.ToString(),
                                     stopped,
+                                    serverSynced = sentStart,
                                     activeSlot = DescribeSlot(slot)
                                 };
                             }
@@ -1259,7 +1389,7 @@ public static class DebugBridgeModTemplate
                                          ?? throw new InvalidOperationException($"No block entity at ({pos.X},{pos.Y},{pos.Z}).");
                                 var attrRaw = body.Value<string>("attributesJson") ?? body["attributes"]?.ToString();
                                 if (string.IsNullOrWhiteSpace(attrRaw))
-                                    throw new ArgumentException("Missing 'attributesJson' for set_block_entity_attr.");
+                                    throw new ArgumentException("Missing 'attributesJson' for set_block_entity_attr (e.g. {\"x\":0,\"y\":0,\"z\":0,\"attributes\":{\"key\":1}}).");
                                 bool merge = body.Value<bool?>("merge") ?? true;
                                 var tree = new TreeAttribute();
                                 if (merge) be.ToTreeAttributes(tree);
@@ -1300,7 +1430,7 @@ public static class DebugBridgeModTemplate
                             case "open_gui":
                                 return OpenGuiOnClient(
                                     RequireClientApi("open_gui"),
-                                    body.Value<string>("gui") ?? body.Value<string>("dialogName"),
+                                    body.Value<string>("gui") ?? body.Value<string>("dialogName") ?? body.Value<string>("dialog"),
                                     body.Value<string>("pageCode"),
                                     body.Value<bool?>("toggle") ?? false);
                             case "read_gui":
@@ -1332,6 +1462,38 @@ public static class DebugBridgeModTemplate
                         _ => BlockFacing.UP
                     };
 
+                private static bool TreeValueMatches(IAttribute attr, JToken expected)
+                {
+                    if (attr == null) return false;
+                    switch (expected.Type)
+                    {
+                        case JTokenType.Integer:
+                        {
+                            long exp = expected.Value<long>();
+                            if (attr is IntAttribute ia) return ia.value == exp;
+                            if (attr is LongAttribute la) return la.value == exp;
+                            if (attr is FloatAttribute fa) return Math.Abs(fa.value - exp) < 1e-4;
+                            if (attr is DoubleAttribute da) return Math.Abs(da.value - exp) < 1e-6;
+                            return false;
+                        }
+                        case JTokenType.Float:
+                        {
+                            double exp = expected.Value<double>();
+                            if (attr is FloatAttribute fa) return Math.Abs(fa.value - exp) < Math.Max(1e-4, Math.Abs(exp) * 1e-4);
+                            if (attr is DoubleAttribute da) return Math.Abs(da.value - exp) < Math.Max(1e-6, Math.Abs(exp) * 1e-6);
+                            if (attr is IntAttribute ia) return Math.Abs(ia.value - exp) < 1e-4;
+                            if (attr is LongAttribute la) return Math.Abs(la.value - exp) < 1e-4;
+                            return false;
+                        }
+                        case JTokenType.Boolean:
+                            return attr is BoolAttribute ba && ba.value == expected.Value<bool>();
+                        case JTokenType.String:
+                            return attr is StringAttribute sa && string.Equals(sa.value, expected.Value<string>() ?? "", StringComparison.Ordinal);
+                        default:
+                            return true;
+                    }
+                }
+
                 private static void CollectKeyPersistence(string prefix, JObject obj, ITreeAttribute tree, List<string> persisted, List<string> dropped)
                 {
                     foreach (var prop in obj.Properties())
@@ -1349,9 +1511,32 @@ public static class DebugBridgeModTemplate
                         }
                         else
                         {
-                            (tree.HasAttribute(prop.Name) ? persisted : dropped).Add(fullKey);
+                            (tree.HasAttribute(prop.Name) && TreeValueMatches(tree[prop.Name], prop.Value) ? persisted : dropped).Add(fullKey);
                         }
                     }
+                }
+
+                private static void SetNumericAttribute(TreeAttribute tree, string key, JToken tok)
+                {
+                    var existing = tree[key];
+                    if (tok.Type == JTokenType.Integer)
+                    {
+                        long v = tok.Value<long>();
+                        if (existing is IntAttribute) tree.SetInt(key, (int)Math.Clamp(v, int.MinValue, int.MaxValue));
+                        else if (existing is LongAttribute) tree.SetLong(key, v);
+                        else if (existing is FloatAttribute) tree.SetFloat(key, v);
+                        else if (existing is DoubleAttribute) tree.SetDouble(key, v);
+                        else if (v >= int.MinValue && v <= int.MaxValue) tree.SetInt(key, (int)v);
+                        else tree.SetLong(key, v);
+                        return;
+                    }
+                    double dv = tok.Value<double>();
+                    if (existing is FloatAttribute) tree.SetFloat(key, (float)dv);
+                    else if (existing is DoubleAttribute) tree.SetDouble(key, dv);
+                    else if (existing is IntAttribute) tree.SetInt(key, (int)Math.Clamp(Math.Round(dv), int.MinValue, int.MaxValue));
+                    else if (existing is LongAttribute) tree.SetLong(key, (long)Math.Round(dv));
+                    else if (Math.Abs(dv) <= float.MaxValue) tree.SetFloat(key, (float)dv);
+                    else tree.SetDouble(key, dv);
                 }
 
                 private static void ApplyJsonToTree(TreeAttribute tree, JObject obj)
@@ -1362,10 +1547,8 @@ public static class DebugBridgeModTemplate
                         switch (tok.Type)
                         {
                             case JTokenType.Integer:
-                                tree.SetLong(prop.Name, tok.Value<long>());
-                                break;
                             case JTokenType.Float:
-                                tree.SetDouble(prop.Name, tok.Value<double>());
+                                SetNumericAttribute(tree, prop.Name, tok);
                                 break;
                             case JTokenType.Boolean:
                                 tree.SetBool(prop.Name, tok.Value<bool>());
@@ -1407,7 +1590,8 @@ public static class DebugBridgeModTemplate
                     double dz = tz - eye.Z;
                     double horiz = Math.Sqrt(dx * dx + dz * dz);
                     float yaw = (float)Math.Atan2(dx, dz);
-                    float pitch = (float)(Math.PI + Math.Atan2(dy, Math.Max(1e-6, horiz)));
+                    // VS camera convention: pitch=PI is level, >PI looks down, <PI looks up.
+                    float pitch = (float)(Math.PI - Math.Atan2(dy, Math.Max(1e-6, horiz)));
                     entity.Pos.Yaw = yaw;
                     entity.Pos.Pitch = pitch;
                     capi.Input.MouseYaw = yaw;
@@ -1458,6 +1642,22 @@ public static class DebugBridgeModTemplate
                         var val = m.Invoke(elem, null) as string;
                         if (!string.IsNullOrEmpty(val)) return val.Length > 500 ? val.Substring(0, 500) : val;
                     }
+                    var compField = t.GetField("Components", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                    if (compField?.GetValue(elem) is System.Collections.IEnumerable components)
+                    {
+                        var sb = new System.Text.StringBuilder();
+                        foreach (var comp in components)
+                        {
+                            if (comp == null || sb.Length >= 500) continue;
+                            var ct = comp.GetType();
+                            var part = (ct.GetProperty("DisplayText", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(comp) as string)
+                                       ?? (ct.GetField("DisplayText", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(comp) as string)
+                                       ?? (ct.GetProperty("Text", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(comp) as string);
+                            if (!string.IsNullOrEmpty(part)) sb.Append(part);
+                        }
+                        var joined = sb.ToString().Trim();
+                        if (!string.IsNullOrEmpty(joined)) return joined.Length > 500 ? joined.Substring(0, 500) : joined;
+                    }
                     return null;
                 }
 
@@ -1484,6 +1684,25 @@ public static class DebugBridgeModTemplate
 
                         var buttons = new List<object>();
                         var texts = new List<object>();
+                        var seenTextKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        void CollectTexts(IDictionary<string, GuiElement> elems)
+                        {
+                            if (elems == null) return;
+                            foreach (var kv in elems)
+                            {
+                                if (texts.Count >= 50 || kv.Value == null || !seenTextKeys.Add(kv.Key)) continue;
+                                var en = kv.Value.GetType().Name;
+                                if (en.IndexOf("Text", StringComparison.OrdinalIgnoreCase) >= 0
+                                    && en.IndexOf("Button", StringComparison.OrdinalIgnoreCase) < 0)
+                                {
+                                    var txt = ExtractElementText(kv.Value);
+                                    if (!string.IsNullOrWhiteSpace(txt))
+                                    {
+                                        texts.Add(new { key = kv.Key, type = en, text = txt });
+                                    }
+                                }
+                            }
+                        }
                         foreach (var comp in EnumerateComposers(gui))
                         {
                             var interactive = GetComposerElements(comp, "interactiveElements");
@@ -1501,24 +1720,8 @@ public static class DebugBridgeModTemplate
                                     }
                                 }
                             }
-                            var statics = GetComposerElements(comp, "staticElements");
-                            if (statics != null)
-                            {
-                                foreach (var kv in statics)
-                                {
-                                    if (texts.Count >= 50 || kv.Value == null) continue;
-                                    var en = kv.Value.GetType().Name;
-                                    if (en.IndexOf("Text", StringComparison.OrdinalIgnoreCase) >= 0
-                                        && en.IndexOf("Button", StringComparison.OrdinalIgnoreCase) < 0)
-                                    {
-                                        var txt = ExtractElementText(kv.Value);
-                                        if (!string.IsNullOrWhiteSpace(txt))
-                                        {
-                                            texts.Add(new { key = kv.Key, type = en, text = txt });
-                                        }
-                                    }
-                                }
-                            }
+                            CollectTexts(interactive);
+                            CollectTexts(GetComposerElements(comp, "staticElements"));
                         }
                         dialogs.Add(new { type = typeName, buttons, texts });
                     }
@@ -1672,7 +1875,7 @@ public static class DebugBridgeModTemplate
                 {
                     if (string.IsNullOrWhiteSpace(guiName))
                     {
-                        throw new ArgumentException("Missing 'gui' (e.g. inventory, character, handbook, or dialog/hotkey name) for open_gui.");
+                        throw new ArgumentException("Missing 'gui' (e.g. {\"gui\":\"handbook\"}, inventory, character, or dialog/hotkey name) for open_gui.");
                     }
 
                     var capi = (ICoreClientAPI)capiObj;
@@ -1836,9 +2039,203 @@ public static class DebugBridgeModTemplate
                     return new { hotkey = hk.Code, handled };
                 }
 
+                private const int HandInteractStartHeldItemUse = 0; // EnumHandInteractNw.StartHeldItemUse (namespace moved in 1.22+)
+                private const int HandInteractCancelHeldItemUse = 1; // EnumHandInteractNw.CancelHeldItemUse
+                private const int HandInteractStopHeldItemUse = 2; // EnumHandInteractNw.StopHeldItemUse
+
+                private static bool SendHeldInteractPacket(object capiObj, BlockSelection blockSel, int state, bool firstEvent)
+                {
+                    var capi = (ICoreClientAPI)capiObj;
+                    capi.Network.SendHandInteraction(
+                        2,
+                        blockSel,
+                        null,
+                        EnumHandInteract.HeldItemInteract,
+                        state,
+                        firstEvent,
+                        EnumItemUseCancelReason.ReleasedMouse);
+                    return true;
+                }
+
+                private async Task<object> HandleHeldInteractAsync(JObject body)
+                {
+                    int holdDurationMs = Math.Clamp(body.Value<int?>("holdDurationMs") ?? 0, 1, 10_000);
+                    var tcs = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    long listenerId = 0;
+                    bool sentStart = false;
+                    BlockSelection activeBlockSel = null;
+                    EntityControls activeControls = null;
+                    MouseButtonState heldMouse = null;
+                    bool prevRight = false, prevAnyway = false;
+                    void RestoreMouse()
+                    {
+                        if (heldMouse == null) return;
+                        heldMouse.Right = prevRight;
+                        ((ICoreClientAPI)_capiObj).Input.MouseWorldInteractAnyway = prevAnyway;
+                        heldMouse = null;
+                    }
+
+                    _api.Event.EnqueueMainThreadTask(() =>
+                    {
+                        try
+                        {
+                            var player = ResolvePlayer(body.Value<string>("playerName"))
+                                         ?? throw new InvalidOperationException("No online player found for held_interact.");
+                            var slot = player.InventoryManager.ActiveHotbarSlot;
+                            if (slot?.Itemstack == null) throw new InvalidOperationException("Active hotbar slot is empty.");
+
+                            BlockSelection blockSel = null;
+                            if (body.ContainsKey("x") && body.ContainsKey("y") && body.ContainsKey("z"))
+                            {
+                                var face = ParseFacing(body.Value<string>("face"));
+                                var hitPos = new Vec3d(
+                                    body.Value<double?>("hitX") ?? 0.5,
+                                    body.Value<double?>("hitY") ?? 0.5,
+                                    body.Value<double?>("hitZ") ?? 0.5);
+                                blockSel = new BlockSelection
+                                {
+                                    Position = new BlockPos(body.Value<int>("x"), body.Value<int>("y"), body.Value<int>("z")),
+                                    Face = face,
+                                    HitPosition = hitPos
+                                };
+                            }
+                            activeBlockSel = blockSel;
+
+                            var handling = EnumHandHandling.NotHandled;
+                            slot.Itemstack.Collectible.OnHeldInteractStart(slot, player.Entity, blockSel, null, true, ref handling);
+                            var controls = player.Entity.Controls;
+                            activeControls = controls;
+                            if (handling != EnumHandHandling.NotHandled)
+                            {
+                                controls.HandUse = EnumHandInteract.HeldItemInteract;
+                                controls.UsingCount = 0;
+                                sentStart = _capiObj != null && SendHeldInteractPacket(_capiObj, blockSel, HandInteractStartHeldItemUse, true);
+                                if (sentStart)
+                                {
+                                    // The game's client loop cancels the use unless the right mouse is held; hold it so the game itself steps, releases and sends StopHeldItemUse.
+                                    var input = ((ICoreClientAPI)_capiObj).Input;
+                                    heldMouse = input.InWorldMouseButton;
+                                    prevRight = heldMouse.Right;
+                                    prevAnyway = input.MouseWorldInteractAnyway;
+                                    heldMouse.Right = true;
+                                    input.MouseWorldInteractAnyway = true;
+                                    controls.UsingBeginMS = _api.World.ElapsedMilliseconds;
+                                }
+                            }
+                            var startedUtc = DateTime.UtcNow;
+                            int steps = 0;
+
+                            listenerId = _api.Event.RegisterGameTickListener(_ =>
+                            {
+                                try
+                                {
+                                    double elapsedMs = (DateTime.UtcNow - startedUtc).TotalMilliseconds;
+                                    float secondsUsed = (float)(elapsedMs / 1000.0);
+                                    steps++;
+                                    if (heldMouse != null)
+                                    {
+                                        if (elapsedMs >= holdDurationMs) heldMouse.Right = false;
+                                        if (elapsedMs >= holdDurationMs && controls.HandUse == EnumHandInteract.None)
+                                        {
+                                            _api.Event.UnregisterGameTickListener(listenerId);
+                                            RestoreMouse();
+                                            tcs.TrySetResult(OkPayload(new
+                                            {
+                                                handling = handling.ToString(),
+                                                stopped = true,
+                                                serverSynced = true,
+                                                gameDriven = true,
+                                                holdDurationMs,
+                                                secondsUsed,
+                                                steps = controls.UsingCount,
+                                                activeSlot = DescribeSlot(slot)
+                                            }));
+                                        }
+                                        return;
+                                    }
+                                    if (handling != EnumHandHandling.NotHandled)
+                                    {
+                                        controls.UsingCount++;
+                                    }
+                                    bool keepGoing = slot.Itemstack != null &&
+                                                     slot.Itemstack.Collectible.OnHeldInteractStep(secondsUsed, slot, player.Entity, blockSel, null);
+                                    if (elapsedMs >= holdDurationMs || !keepGoing)
+                                    {
+                                        _api.Event.UnregisterGameTickListener(listenerId);
+                                        controls.HandUse = EnumHandInteract.None;
+                                        if (slot.Itemstack != null)
+                                        {
+                                            slot.Itemstack.Collectible.OnHeldInteractStop(secondsUsed, slot, player.Entity, blockSel, null);
+                                        }
+                                        if (slot.StackSize <= 0)
+                                        {
+                                            slot.Itemstack = null;
+                                            slot.MarkDirty();
+                                        }
+                                        if (sentStart && _capiObj != null)
+                                        {
+                                            SendHeldInteractPacket(_capiObj, blockSel, HandInteractStopHeldItemUse, false);
+                                        }
+                                        tcs.TrySetResult(OkPayload(new
+                                        {
+                                            handling = handling.ToString(),
+                                            stopped = true,
+                                            serverSynced = sentStart,
+                                            holdDurationMs,
+                                            secondsUsed,
+                                            steps,
+                                            activeSlot = DescribeSlot(slot)
+                                        }));
+                                    }
+                                }
+                                catch (Exception ex)
+                                {
+                                    _api.Event.UnregisterGameTickListener(listenerId);
+                                    RestoreMouse();
+                                    if (activeControls != null) activeControls.HandUse = EnumHandInteract.None;
+                                    if (sentStart && _capiObj != null)
+                                    {
+                                        SendHeldInteractPacket(_capiObj, activeBlockSel, HandInteractCancelHeldItemUse, false);
+                                    }
+                                    tcs.TrySetResult(ErrorPayload(ex.Message, ex.GetType().Name, ex.StackTrace));
+                                }
+                            }, 50);
+                        }
+                        catch (Exception ex)
+                        {
+                            tcs.TrySetResult(ErrorPayload(ex.Message, ex.GetType().Name, ex.StackTrace));
+                        }
+                    }, "vsmodbridge-held-interact");
+
+                    int timeoutMs = Math.Max(MainThreadTimeoutMs, holdDurationMs + 5_000);
+                    var completed = await Task.WhenAny(tcs.Task, Task.Delay(timeoutMs)).ConfigureAwait(false);
+                    if (completed != tcs.Task)
+                    {
+                        try
+                        {
+                            _api.Event.EnqueueMainThreadTask(() =>
+                            {
+                                _api.Event.UnregisterGameTickListener(listenerId);
+                                RestoreMouse();
+                                if (activeControls != null) activeControls.HandUse = EnumHandInteract.None;
+                                if (sentStart && _capiObj != null)
+                                {
+                                    SendHeldInteractPacket(_capiObj, activeBlockSel, HandInteractCancelHeldItemUse, false);
+                                }
+                            }, "vsmodbridge-held-interact-cleanup");
+                        }
+                        catch { }
+                        return ErrorPayload($"held_interact timed out after {timeoutMs}ms.", "TimeoutException");
+                    }
+
+                    return await tcs.Task.ConfigureAwait(false);
+                }
+
                 private async Task<object> HandleWaitTicksAsync(JObject body)
                 {
                     int targetTicks = Math.Clamp(body.Value<int?>("ticks") ?? 10, 1, 200);
+                    int autoTimeoutMs = Math.Max(MainThreadTimeoutMs, Math.Min(targetTicks * 150, 120_000));
+                    int timeoutMs = Math.Clamp(body.Value<int?>("timeoutMs") ?? autoTimeoutMs, 1_000, 120_000);
                     var tcs = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously);
                     long listenerId = 0;
                     int elapsed = 0;
@@ -1860,7 +2257,7 @@ public static class DebugBridgeModTemplate
                         }, 50);
                     }, "vsmodbridge-wait");
 
-                    var completed = await Task.WhenAny(tcs.Task, Task.Delay(MainThreadTimeoutMs)).ConfigureAwait(false);
+                    var completed = await Task.WhenAny(tcs.Task, Task.Delay(timeoutMs)).ConfigureAwait(false);
                     if (completed != tcs.Task)
                     {
                         try
@@ -1868,7 +2265,7 @@ public static class DebugBridgeModTemplate
                             _api.Event.EnqueueMainThreadTask(() => _api.Event.UnregisterGameTickListener(listenerId), "vsmodbridge-wait-cleanup");
                         }
                         catch { }
-                        return ErrorPayload($"wait_ticks timed out after {MainThreadTimeoutMs}ms.", "TimeoutException");
+                        return ErrorPayload($"wait_ticks timed out after {timeoutMs}ms (ticksElapsed={elapsed}/{targetTicks}).", "TimeoutException");
                     }
 
                     return await tcs.Task.ConfigureAwait(false);
@@ -2067,7 +2464,10 @@ public static class DebugBridgeModTemplate
 
                     if (obj == null)
                     {
-                        throw new InvalidOperationException($"Could not resolve item/block '{itemCode ?? blockCode}'.");
+                        var requested = itemCode ?? blockCode ?? "";
+                        var hints = FindSimilarCodes(requested, 5);
+                        var suffix = hints.Count > 0 ? $" Did you mean: {string.Join(", ", hints)}?" : "";
+                        throw new InvalidOperationException($"Could not resolve item/block '{requested}'.{suffix}");
                     }
 
                     var stack = new ItemStack(obj, size);

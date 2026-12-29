@@ -216,6 +216,44 @@ public sealed class ModValidatorTests : IDisposable
     }
 
     [Fact]
+    public void Validate_LangAssets_WarnsWhenEnJsonOrTabNameMissing()
+    {
+        var missingLangDir = Path.Combine(_tempRoot, "nolang_mod");
+        Directory.CreateDirectory(Path.Combine(missingLangDir, "assets", "nolangmod", "itemtypes"));
+        File.WriteAllText(Path.Combine(missingLangDir, "modinfo.json"), """
+        { "type": "Content", "modid": "nolangmod", "name": "No Lang Mod", "version": "1.0.0" }
+        """);
+        File.WriteAllText(Path.Combine(missingLangDir, "assets", "nolangmod", "itemtypes", "herb.json"), """
+        { code: "herb", creativeinventory: { nolangmod: ["*"] } }
+        """);
+
+        var missingReport = _validator.ValidateMod(missingLangDir, buildCode: false);
+        Assert.Contains(missingReport.Diagnostics, d => d.RuleId == "LANG-EN-MISSING" && d.Severity == ValidationSeverity.Warning);
+
+        // Add en.json without tabname-nolangmod -> LANG-TABNAME-MISSING
+        Directory.CreateDirectory(Path.Combine(missingLangDir, "assets", "nolangmod", "lang"));
+        var enPath = Path.Combine(missingLangDir, "assets", "nolangmod", "lang", "en.json");
+        File.WriteAllText(enPath, """{ "item-herb": "Herb" }""");
+        var missingTabReport = _validator.ValidateMod(missingLangDir, buildCode: false);
+        Assert.DoesNotContain(missingTabReport.Diagnostics, d => d.RuleId == "LANG-EN-MISSING");
+        Assert.Contains(missingTabReport.Diagnostics, d => d.RuleId == "LANG-TABNAME-MISSING" && d.Message.Contains("tabname-nolangmod"));
+
+        // Add tabname-nolangmod -> clean
+        File.WriteAllText(enPath, """{ "item-herb": "Herb", "tabname-nolangmod": "No Lang Mod" }""");
+        var cleanReport = _validator.ValidateMod(missingLangDir, buildCode: false);
+        Assert.DoesNotContain(cleanReport.Diagnostics, d => d.RuleId == "LANG-EN-MISSING");
+        Assert.DoesNotContain(cleanReport.Diagnostics, d => d.RuleId == "LANG-TABNAME-MISSING");
+
+        // Also detect tab usage via creativeinventorystacks array when tabname is absent
+        File.WriteAllText(Path.Combine(missingLangDir, "assets", "nolangmod", "itemtypes", "herb.json"), """
+        { code: "herb", creativeinventorystacks: [ { tabs: ["nolangmod"], stacks: [] } ] }
+        """);
+        File.WriteAllText(enPath, """{ "item-herb": "Herb" }""");
+        var stacksReport = _validator.ValidateMod(missingLangDir, buildCode: false);
+        Assert.Contains(stacksReport.Diagnostics, d => d.RuleId == "LANG-TABNAME-MISSING");
+    }
+
+    [Fact]
     public void Validate_ZipArchive_DetectsBundledGameDllAndValidatesAssets()
     {
         var zipPath = Path.Combine(_tempRoot, "packaged.zip");
@@ -612,5 +650,174 @@ public sealed class ModValidatorTests : IDisposable
         var entry = zip.CreateEntry(path);
         using var sw = new StreamWriter(entry.Open());
         sw.Write(content);
+    }
+
+    [Fact]
+    public void WildcardReachability_CoversRegexLiterals_AddCombine_WorldProps_AndOverflow()
+    {
+        Assert.False(WildcardReachabilityAnalyzer.DoesPatternSubsume("", "a"));
+        Assert.False(WildcardReachabilityAnalyzer.DoesPatternSubsume("a", ""));
+        Assert.True(WildcardReachabilityAnalyzer.DoesPatternSubsume("***", "anything"));
+        Assert.True(WildcardReachabilityAnalyzer.DoesPatternSubsume("@exact", "@exact"));
+        Assert.False(WildcardReachabilityAnalyzer.DoesPatternSubsume("@exact", "@other"));
+        Assert.False(WildcardReachabilityAnalyzer.DoesPatternSubsume("a", "@a"));
+        Assert.True(WildcardReachabilityAnalyzer.DoesPatternSubsume("ab*cd", "abXYZcd"));
+        Assert.False(WildcardReachabilityAnalyzer.DoesPatternSubsume("ab*cd", "abXYZce"));
+        Assert.True(WildcardReachabilityAnalyzer.DoesPatternSubsume("foo**", "fooBAR"));
+        Assert.True(WildcardReachabilityAnalyzer.DoesPatternSubsume("foo*", "FOObar"));
+        Assert.True(WildcardReachabilityAnalyzer.DoesPatternSubsume("a*b*c", "axxbxxbxxc"));
+        Assert.False(WildcardReachabilityAnalyzer.DoesPatternSubsume("a*b*c", "axxbxxd"));
+
+        // Variant explosion with Add combine, overflow, allowedVariants/skipVariants hint, and loadFromPropertiesCombine
+        var diags = new List<ValidationDiagnostic>();
+        var json = Newtonsoft.Json.Linq.JObject.Parse("""
+        {
+          "variantgroups": [
+            { "code": "a", "states": ["1","2"], "loadFromProperties": "game:block/wood", "loadFromPropertiesCombine": ["mod:extra", " "] },
+            { "code": "b", "combine": "Add", "states": ["x","y","z"] },
+            { "code": "c", "states": ["1","2","3","4","5","6","7","8","9","10"] },
+            { "code": "d", "states": ["1","2","3","4","5","6","7","8","9","10"] },
+            { "code": "e", "states": ["1","2","3","4","5","6","7","8","9","10"] },
+            { "code": "f", "states": ["1","2","3","4","5","6","7","8","9","10"] }
+          ],
+          "allowedVariants": ["a-1"]
+        }
+        """);
+        WildcardReachabilityAnalyzer.AnalyzeAsset("assets/m/blocktypes/big.json", json, diags, key => key == "game:block/wood" ? 3 : 2);
+        var exp = Assert.Single(diags, d => d.RuleId == "VARIANT-EXPLOSION");
+        Assert.Contains($">{10_000:N0}", exp.Message);
+        Assert.Contains("still expands before filtering", exp.Suggestion);
+
+        // CountVariantGroupStates returns states count when resolver is null
+        var vgObj = (Newtonsoft.Json.Linq.JObject)((Newtonsoft.Json.Linq.JArray)json["variantgroups"]!)[0];
+        Assert.Equal(2, WildcardReachabilityAnalyzer.CountVariantGroupStates(vgObj, null));
+        Assert.Equal(7, WildcardReachabilityAnalyzer.CountVariantGroupStates(vgObj, key => key == "game:block/wood" ? 3 : 2));
+
+        // Exact threshold boundary (10,000 does NOT warn; 10,001 DOES warn)
+        var exactDiags = new List<ValidationDiagnostic>();
+        var exactJson = Newtonsoft.Json.Linq.JObject.Parse($$"""
+        { "variantgroups": [ { "code": "a", "states": [{{string.Join(",", Enumerable.Range(0, 100).Select(i => $"\"{i}\""))}}] }, { "code": "b", "states": [{{string.Join(",", Enumerable.Range(0, 100).Select(i => $"\"{i}\""))}}] } ] }
+        """);
+        WildcardReachabilityAnalyzer.AnalyzeAsset("assets/m/blocktypes/ok.json", exactJson, exactDiags);
+        Assert.Empty(exactDiags);
+    }
+
+    [Fact]
+    public void Validate_SideFlags_EntityMultiplyArrays_AndAssetRefEdgeCases()
+    {
+        var dir = Path.Combine(_tempRoot, "edge_mod");
+        Directory.CreateDirectory(Path.Combine(dir, "assets", "edgemod", "entities"));
+        Directory.CreateDirectory(Path.Combine(dir, "assets", "edgemod", "blocktypes"));
+        File.WriteAllText(Path.Combine(dir, "modinfo.json"), """
+        {
+          "type": "Content",
+          "modid": "edgemod",
+          "name": "Edge Mod",
+          "version": "1.0.0",
+          "side": "Server",
+          "requiredOnClient": false,
+          "requiredOnServer": true,
+          "dependencies": { "game": "*" }
+        }
+        """);
+        File.WriteAllText(Path.Combine(dir, "assets", "edgemod", "entities", "e.json"), """
+        {
+          "code": "e",
+          "server": {
+            "behaviors": [
+              {
+                "code": "multiply",
+                "requiresNearbyEntityCodes": ["", "game:ok", "mod:{var}", "bare-code", 123]
+              }
+            ]
+          }
+        }
+        """);
+        File.WriteAllText(Path.Combine(dir, "assets", "edgemod", "blocktypes", "b.json"), """
+        {
+          "code": "b",
+          "textures": {
+            "a": { "base": "edgemod:block/missing1" },
+            "b": { "base": "game:block/skipped" },
+            "c": { "base": "edgemod:block/{dynamic}" }
+          }
+        }
+        """);
+
+        var report = _validator.ValidateMod(dir, buildCode: false);
+        Assert.Contains(report.Diagnostics, d => d.RuleId == "1.23-ENTITY-MULTIPLY-DOMAIN" && d.Message.Contains("bare-code"));
+        Assert.DoesNotContain(report.Diagnostics, d => d.RuleId == "1.23-ENTITY-MULTIPLY-DOMAIN" && d.Message.Contains("game:ok"));
+        Assert.DoesNotContain(report.Diagnostics, d => d.RuleId == "1.23-ENTITY-MULTIPLY-DOMAIN" && d.Message.Contains("{var}"));
+        Assert.Contains(report.Diagnostics, d => d.RuleId == "MISSING-ASSET-REF" && d.Message.Contains("missing1"));
+        Assert.DoesNotContain(report.Diagnostics, d => d.RuleId == "MISSING-ASSET-REF" && d.Message.Contains("{dynamic}"));
+    }
+
+    [Fact]
+    public void Validate_StrayScripts_EmitsWarning_InDirectoryAndZip()
+    {
+        var dir = Path.Combine(_tempRoot, "stray_scripts");
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir, "modinfo.json"), """{ "type": "Content", "modid": "straymod", "name": "Stray", "version": "1.0.0" }""");
+        File.WriteAllText(Path.Combine(dir, "tool.py"), "print('hi')");
+        File.WriteAllText(Path.Combine(dir, "run.ps1"), "Write-Host hi");
+
+        var dirReport = _validator.ValidateMod(dir, buildCode: false);
+        Assert.Contains(dirReport.Diagnostics, d => d.RuleId == "MOD-STRAY-SCRIPT" && d.Severity == ValidationSeverity.Warning && d.FilePath == "tool.py");
+        Assert.Contains(dirReport.Diagnostics, d => d.RuleId == "MOD-STRAY-SCRIPT" && d.Severity == ValidationSeverity.Warning && d.FilePath == "run.ps1");
+
+        var zipPath = Path.Combine(_tempRoot, "stray_scripts.zip");
+        using (var zip = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+        {
+            WriteZipEntry(zip, "modinfo.json", """{ "type": "Content", "modid": "straymod", "name": "Stray", "version": "1.0.0" }""");
+            WriteZipEntry(zip, "patch.sh", "echo hi");
+        }
+        var zipReport = _validator.ValidateMod(zipPath, buildCode: false);
+        Assert.Contains(zipReport.Diagnostics, d => d.RuleId == "MOD-STRAY-SCRIPT" && d.Severity == ValidationSeverity.Warning && d.FilePath == "patch.sh");
+    }
+
+    [Fact]
+    public void ValidationTools_InvalidAndMissingModPath_ReturnsActionableError()
+    {
+        var tools = new VSModToolkit.Core.Tools.ValidationTools(_validator);
+        var emptyErr = tools.ValidateMod(modPath: "");
+        Assert.StartsWith("ERROR:", emptyErr);
+        Assert.Contains("modPath", emptyErr);
+
+        var missingErr = tools.ValidateMod(modPath: Path.Combine(_tempRoot, "does-not-exist"));
+        Assert.StartsWith("ERROR:", missingErr);
+        Assert.Contains("does not exist", missingErr);
+    }
+
+    [Fact]
+    public void TryBuildCsproj_AppendsTrailingSeparator_ForOutputPathConcat()
+    {
+        var modDir = Path.Combine(_tempRoot, "outdir_sep_mod");
+        var outDir = Path.Combine(_tempRoot, "outdir_sep_out");
+        var copyDir = Path.Combine(_tempRoot, "outdir_sep_copy");
+        Directory.CreateDirectory(modDir);
+        Directory.CreateDirectory(outDir);
+        Directory.CreateDirectory(copyDir);
+
+        var csprojPath = Path.Combine(modDir, "OutDirSepMod.csproj");
+        File.WriteAllText(csprojPath, $$"""
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <TargetFramework>net10.0</TargetFramework>
+                <AssemblyName>OutDirSepMod</AssemblyName>
+              </PropertyGroup>
+              <Target Name="CopyConcat" AfterTargets="Build">
+                <Copy SourceFiles="$(OutputPath)$(AssemblyName).dll" DestinationFolder="{{copyDir}}" />
+              </Target>
+            </Project>
+            """);
+        File.WriteAllText(Path.Combine(modDir, "Dummy.cs"), "public sealed class Dummy {}");
+
+        var dlls = new List<(string DisplayPath, string DiskPath, bool IsTemp)>();
+        var diagnostics = new List<ValidationDiagnostic>();
+
+        ModValidatorService.TryBuildCsproj(csprojPath, _tempRoot, outDir, modDir, dlls, diagnostics);
+
+        Assert.DoesNotContain(diagnostics, d => d.RuleId == "CSHARP-BUILD-FAILED");
+        Assert.True(File.Exists(Path.Combine(copyDir, "OutDirSepMod.dll")));
     }
 }

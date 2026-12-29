@@ -1,6 +1,6 @@
 ---
 name: porting-and-debugging-vs-mods
-description: Use when upgrading or porting Vintage Story mods between 1.21, 1.22.7, and 1.23.0, diagnosing server or client crashes, resolving JsonPatch failures, or troubleshooting mod conflicts in multi-mod packs
+description: Use when upgrading or porting Vintage Story mods between 1.21, 1.22.7, and 1.23.0, diagnosing crashes/errors/non-working or non-connecting features, resolving JsonPatch failures, troubleshooting modpack conflicts, or running smoke tests, in-game/interactive playtests, clean datapath checks, and feature screenshots
 ---
 
 # Porting & Debugging Vintage Story Mods (`1.22.7` ↔ `1.23.0` & Modpacks)
@@ -26,11 +26,11 @@ Never raw-grep large modpack logs, edit live `VintagestoryData/Mods` (`BR-07`), 
 
 3. **Simulate Patches (`vs_simulate_patches`):** Use `includeInstalledModpack: true` (or `extraModPathsCsv`) to catch modpack load-order collisions and shifted indices.
 4. **Smoke Test (`vs_run_smoke_test`):** Layer modpacks via `extraModPathsCsv` in `sandbox/runs/` (`BR-07`). `mode: "server"` for server/universal; `mode: "client"` for `"side": "Client"` (`BR-08`). For live desktop playtests, use isolated `--dataPath="<temp>/clean_data"` with only the `.zip` in `Mods/` so `%appdata%\VintagestoryData\Mods` won't pollute logs.
-5. **Interactive Debug (`vs_debug_session`):** Loopback session (`127.0.0.1` + ephemeral token). Client launches on a muted hidden Win32 desktop (`VSMOD_HIDDEN_DESKTOP=0` opt-out); `interact` covers `list_guis`/`close_guis`/`confirm_character`/`open_gui`/`trigger_hotkey`; `screenshot` captures full HUD/GUI (`EnumRenderStage.Done`). Always `stop`.
-6. **Analyze Logs (`vs_analyze_logs`):** Pass `targetModId` across server/client logs to isolate mod errors from modpack noise.
+5. **Interactive Debug (`vs_debug_session`):** Loopback session (`127.0.0.1` + token); client uses muted hidden desktop (`VSMOD_HIDDEN_DESKTOP=0`); `screenshot` hooks `EnumRenderStage.Done`. `multiplayer` auto-ops client. Pass `worldName` (e.g. `<mod>-repro`) to reuse a persistent sandbox world across `stop` → `start` for save/quit/reload bugs. Client-only `interact` fails fast on `side='server'`. `held_interact` takes `holdDurationMs`; `wait_ticks` auto-scales timeout. Test real interactions, not only commands; always `stop`.
+6. **Analyze Logs (`vs_analyze_logs`):** Pass `targetModId` to isolate mod errors. Use `vs_search_assets`/`vs_read_asset`, never guessed disk `assets/` paths.
 
 ## Runtime Traps & Manual Client Playtests
 
 - **`EntityItem.Itemstack` Sync:** Server assignment calls `TreeAttribute.SetItemstack()`, which does **not** mark `SyncedTreeAttribute` dirty. Call `entityItem.WatchedAttributes.MarkPathDirty("itemstack")`.
 - **`WeatherSystemBase.GetPrecipitation()`:** Range is **`0.0`–`0.5`** (`Math.Max(0f, GetRainCloudness(...) - 0.5f)`), not `0.0`–`1.0`.
-- **Windows Manual Playtests:** `run_command` kills child GUIs on exit; empty `--dataPath` fails auth. Stage to `temp/` and give user the PowerShell command using existing `--dataPath` + `--addModPath` (warn on duplicate mod IDs in live `Data\Mods`).
+- **Manual Playtest Handoff:** Before asking the user to playtest, prepare a concise checklist covering all features and previously raised issues. On Windows, non-interactive CLI shell sessions can kill child GUIs on exit; stage to `temp/` and give the user a PowerShell command with existing `--dataPath` + `--addModPath` (warn on duplicate mod IDs).

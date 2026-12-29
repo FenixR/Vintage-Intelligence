@@ -9,6 +9,8 @@ using VSModToolkit.Core.InstallRegistry;
 using VSModToolkit.Core.Patches;
 using VSModToolkit.Core.Smoke;
 
+using VSModToolkit.Core.Shared;
+
 namespace VSModToolkit.Core.Export;
 
 public sealed record MergedAssetExportRequest(
@@ -40,24 +42,13 @@ public sealed record MergedAssetExportReport(
     double DurationSeconds,
     string SummaryMessage);
 
-public sealed class MergedAssetExportService
+public sealed class MergedAssetExportService(
+    InstallRegistryService _registry,
+    JsonPatchSimulatorService _simulator,
+    StorageHygieneService _hygiene)
 {
     public const string ManifestFileName = "_manifest.json";
     private const string DumperStatusFileName = "_dumper_status.json";
-
-    private readonly InstallRegistryService _registry;
-    private readonly JsonPatchSimulatorService _simulator;
-    private readonly StorageHygieneService _hygiene;
-
-    public MergedAssetExportService(
-        InstallRegistryService registry,
-        JsonPatchSimulatorService simulator,
-        StorageHygieneService hygiene)
-    {
-        _registry = registry;
-        _simulator = simulator;
-        _hygiene = hygiene;
-    }
 
     public MergedAssetExportReport ExportMergedAssets(MergedAssetExportRequest request)
     {
@@ -397,21 +388,49 @@ public sealed class MergedAssetExportService
         Directory.CreateDirectory(logPath);
         Directory.CreateDirectory(stagedModsDir);
 
+        ClientQueueLease? clientLease = null;
         try
         {
+            var timeoutSec = Math.Clamp(request.TimeoutSeconds, 30, 600);
+            if (mode == "client")
+            {
+                clientLease = new ClientProfileQueue(_registry.Paths.SandboxClientLocksDirectory).Acquire(
+                    "export", mode, runId, null, TimeSpan.FromSeconds(timeoutSec + 120));
+            }
+
             var modSearchDirs = PrepareRuntimeModSearchDirs(request, profile, dumperModsRoot, stagedModsDir);
             var args = BuildProcessArguments(mode, dataPath, logPath, $"vsmodexport_{runId}", modSearchDirs);
             var statusFile = Path.Combine(outputDir, DumperStatusFileName);
-            var timeoutSec = Math.Clamp(request.TimeoutSeconds, 30, 600);
             var psi = BuildRuntimeProcessStartInfo(exePath, profile.GamePath, mode, outputDir, request.IncludeUntouchedVanilla, args);
 
             var (dumpDetected, outputTail) = RunRuntimeProcessUntilDump(psi, exePath, mode, statusFile, timeoutSec);
             sw.Stop();
 
-            return FinalizeRuntimeReport(request, profile, mode, worldKey, outputDir, statusFile, dumpDetected, outputTail, timeoutSec, sw);
+            var report = FinalizeRuntimeReport(request, profile, mode, worldKey, outputDir, statusFile, dumpDetected, outputTail, timeoutSec, sw);
+            var waitNote = clientLease?.FormatWaitNote() ?? "";
+            return string.IsNullOrEmpty(waitNote) ? report : report with { SummaryMessage = report.SummaryMessage + waitNote };
+        }
+        catch (TimeoutException ex)
+        {
+            sw.Stop();
+            return new MergedAssetExportReport(
+                IsSuccess: false,
+                Mode: mode,
+                TargetVersion: profile.VersionId,
+                WorldKey: worldKey,
+                OutputDirectory: outputDir,
+                JsonAssetsWritten: 0,
+                BlocksCount: 0,
+                ItemsCount: 0,
+                EntitiesCount: 0,
+                RecipesCount: 0,
+                IncludesRuntimeCSharpMutations: true,
+                DurationSeconds: Math.Round(sw.Elapsed.TotalSeconds, 2),
+                SummaryMessage: ex.Message);
         }
         finally
         {
+            clientLease?.Dispose();
             CleanupRuntimeRun(mode, runDir, dataPath, runId, dumperModsRoot);
         }
     }
@@ -479,7 +498,7 @@ public sealed class MergedAssetExportService
         }
     }
 
-    private static ProcessStartInfo BuildRuntimeProcessStartInfo(
+    internal static ProcessStartInfo BuildRuntimeProcessStartInfo(
         string exePath,
         string workingDir,
         string mode,
@@ -503,7 +522,7 @@ public sealed class MergedAssetExportService
         return psi;
     }
 
-    private static (bool DumpDetected, string OutputTail) RunRuntimeProcessUntilDump(
+    internal static (bool DumpDetected, string OutputTail) RunRuntimeProcessUntilDump(
         ProcessStartInfo psi,
         string exePath,
         string mode,
@@ -526,6 +545,11 @@ public sealed class MergedAssetExportService
         {
             TryKillProcessTree(proc);
         }
+        else
+        {
+            // Flush async OutputDataReceived/ErrorDataReceived callbacks after fast exit.
+            proc.WaitForExit();
+        }
 
         lock (tailLock)
         {
@@ -547,7 +571,7 @@ public sealed class MergedAssetExportService
         return false;
     }
 
-    private static void AppendTail(StringBuilder buffer, object gate, string? line)
+    internal static void AppendTail(StringBuilder buffer, object gate, string? line)
     {
         if (string.IsNullOrEmpty(line)) return;
         lock (gate)
@@ -557,7 +581,7 @@ public sealed class MergedAssetExportService
         }
     }
 
-    private static void StopProcessGracefully(Process proc, string mode)
+    internal static void StopProcessGracefully(Process proc, string mode)
     {
         if (mode == "server")
         {
@@ -685,6 +709,12 @@ public sealed class MergedAssetExportService
         var modOutDir = Path.Combine(modsRootDir, RuntimeDumperModTemplate.ModId);
         var dllPath = Path.Combine(modOutDir, $"{RuntimeDumperModTemplate.AssemblyName}.dll");
 
+        if (File.Exists(dllPath) && File.Exists(Path.Combine(modOutDir, "modinfo.json")))
+        {
+            return modsRootDir;
+        }
+
+        using var buildLock = CrossProcessFileLock.Acquire(cacheDir + ".lock");
         if (File.Exists(dllPath) && File.Exists(Path.Combine(modOutDir, "modinfo.json")))
         {
             return modsRootDir;
@@ -877,13 +907,7 @@ public sealed class MergedAssetExportService
         return ((IPEndPoint)listener.LocalEndpoint).Port;
     }
 
-    private static void TryDeleteDirectory(string path)
-    {
-        try { if (Directory.Exists(path)) Directory.Delete(path, recursive: true); } catch { }
-    }
+    private static void TryDeleteDirectory(string path) => FileSystemHelpers.TryDeleteDirectory(path);
 
-    private static void TryDeleteFile(string path)
-    {
-        try { if (File.Exists(path)) File.Delete(path); } catch { }
-    }
+    private static void TryDeleteFile(string path) => FileSystemHelpers.TryDeleteFile(path);
 }

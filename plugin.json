@@ -1,7 +1,7 @@
 {
   "name": "vsmodtoolkit",
   "displayName": "VSModToolkit",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "Engine-verified Vintage Story 1.21, 1.22.7 & 1.23.0 modding toolkit: 15 MCP/CLI tools for relaxed-JSON assets, C# API decompilation, JsonPatch simulation, 1.23 side-isolation & porting audits, sandbox smoke runs, debug bridge, merged-asset dumps, packaging, and 4 TDD-verified skills.",
   "logo": "assets/logo.svg",
   "author": {

@@ -1,6 +1,6 @@
 ---
 name: authoring-vs-json-assets
-description: Use when authoring or editing Vintage Story JSON mods, theme overrides, compatibility folders, JsonPatch files, variantgroups, byType blocks/items, recipes, entities, wearables/armor, or 1.23 abilities and statetrees
+description: Use when authoring or editing Vintage Story JSON mods, theme overrides, compatibility folders, JsonPatch files, variantgroups, byType blocks/items, recipes (cooking, pot, pie, bread, quern, barrel, stew), handbook guides, creative tabs, lang translations, textures/tints, seeds/crops, entities, wearables/armor, or 1.23 abilities and statetrees
 ---
 
 # Authoring Vintage Story JSON Assets & Patches (Tiers 1–3)
@@ -18,6 +18,9 @@ Inspect live vanilla or mod assets with `vs_search_assets` and `vs_read_asset` b
 | **1.23 Armor & Wearables** | `ItemWearable` is `[Obsolete]`. Omit `"class": "ItemWearable"`; attach `behaviors`: `Wearable` + `ArmorBitStats` (`protectionModifiers` -> `protectionTiersByType` using `BluntAttack`, `SlashingAttack`, `Tearing`, `PiercingAttack`). Read `survival:itemtypes/wearable/seraph/armor.json` via `vs_read_asset` for exact keys. |
 | **1.23 Entity `multiply`** | Prefix every entry in `requiresNearbyEntityCodes`, `spawnEntityCodes`, and `spawnEntityCode` with an explicit `<domain>:` (e.g. `"game:wolf-male"`). 1.23 defaults omitted domains to the entity's own mod domain, not `game:`. |
 | **1.23 `$type` Assets** | For `abilities/*.json` and `statetrees/*.json`, verify concrete `*Definition` `$type` names with `vs_search_api`. |
+| **Localization (`lang/en.json`)** | Add English keys for items/blocks, creative tabs (`tabname-<modid>`), meal ingredients (`meal-ingredient-*`), and pie fillings (`pie-single-*` / `recipeingredient-*`). |
+| **Creative Tab & Handbook** | Put mod items in a localized `creativeinventory` tab (`tabname-<modid>`). Add handbook guides for multi-step recipes and verify tooltip claims match real stats. |
+| **Vanilla Parity** | When copying/varianting vanilla items, check every touchpoint: interactions (right-click plant/fill), on-hand animations, colors/tints, and recipes (pot/pie/flour/bread/quern/barrel/juice). |
 
 ## VS-Extended `JsonPatch` (`assets/<modid>/patches/*.json`)
 

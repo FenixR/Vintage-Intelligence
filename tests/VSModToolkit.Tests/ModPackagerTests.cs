@@ -303,4 +303,99 @@ public sealed class ModPackagerTests : IDisposable
         var err = tool.PackageMod(Path.Combine(_tempRoot, "missing-mod"));
         Assert.StartsWith("ERROR:", err);
     }
+
+    [Fact]
+    public void PackageMod_ExcludesStrayScriptExtensions()
+    {
+        var modDir = CreateContentMod("scriptmod", "1.0.0");
+        string[] scripts = ["build.py", "build.pyc", "deploy.ps1", "run.sh", "fix.bat", "helper.cmd"];
+        foreach (var s in scripts)
+        {
+            File.WriteAllText(Path.Combine(modDir, s), "script-content");
+        }
+
+        var outZip = Path.Combine(_tempRoot, "scriptmod.zip");
+        var report = _packager.PackageMod(new ModPackageRequest(
+            ModPath: modDir,
+            OutputPath: outZip,
+            BuildCode: false,
+            ValidateFirst: false));
+
+        Assert.True(report.IsSuccess, report.SummaryMessage);
+        using var zip = ZipFile.OpenRead(outZip);
+        foreach (var s in scripts)
+        {
+            Assert.DoesNotContain(zip.Entries, e => string.Equals(e.FullName, s, StringComparison.OrdinalIgnoreCase));
+        }
+    }
+
+    [Fact]
+    public void PackageMod_AllowlistExcludesRepoAndToolingArtifacts_AndKeepsModIconAndDocs()
+    {
+        var modDir = Path.Combine(_tempRoot, "allowmod");
+        Directory.CreateDirectory(Path.Combine(modDir, "assets", "allowmod", "itemtypes"));
+        string[] junkDirs = [".claude", ".github/workflows", ".metrics", ".repowise", ".serena", ".superpowers", ".vscode", "docs", "graphify-out", "Releases", "target", "tests", "extra"];
+        foreach (var d in junkDirs)
+            Directory.CreateDirectory(Path.Combine(modDir, d));
+
+        File.WriteAllText(Path.Combine(modDir, "modinfo.json"), """{"type":"content","modid":"allowmod","name":"Allow Mod","version":"1.0.0"}""");
+        File.WriteAllText(Path.Combine(modDir, "modicon.png"), "png");
+        File.WriteAllText(Path.Combine(modDir, "LICENSE"), "mit");
+        File.WriteAllText(Path.Combine(modDir, "LICENSE-GPL.txt"), "gpl");
+        File.WriteAllText(Path.Combine(modDir, "LICENSE_ASSETS_CC4.0.txt"), "cc");
+        File.WriteAllText(Path.Combine(modDir, "README.md"), "# Allow");
+        File.WriteAllText(Path.Combine(modDir, "assets", "allowmod", "itemtypes", "gem.json"), """{"code":"gem"}""");
+        File.WriteAllText(Path.Combine(modDir, "AllowMod.dll"), "dll");
+
+        // Must be excluded by allowlist or stray-script filter
+        File.WriteAllText(Path.Combine(modDir, ".claude", "note.md"), "junk");
+        File.WriteAllText(Path.Combine(modDir, ".github", "workflows", "ci.yml"), "junk");
+        File.WriteAllText(Path.Combine(modDir, ".metrics", "m.json"), "junk");
+        File.WriteAllText(Path.Combine(modDir, ".repowise", "r.json"), "junk");
+        File.WriteAllText(Path.Combine(modDir, ".serena", "s.md"), "junk");
+        File.WriteAllText(Path.Combine(modDir, ".superpowers", "p.md"), "junk");
+        File.WriteAllText(Path.Combine(modDir, ".vscode", "settings.json"), "junk");
+        File.WriteAllText(Path.Combine(modDir, "docs", "guide.md"), "junk");
+        File.WriteAllText(Path.Combine(modDir, "graphify-out", "graph.json"), "junk");
+        File.WriteAllText(Path.Combine(modDir, "Releases", "allowmod-0.9.0.zip"), "junk");
+        File.WriteAllText(Path.Combine(modDir, "target", "cache"), "junk");
+        File.WriteAllText(Path.Combine(modDir, "tests", "Test.cs"), "junk");
+        File.WriteAllText(Path.Combine(modDir, "extra", "file.txt"), "junk");
+        File.WriteAllText(Path.Combine(modDir, ".gitignore"), "junk");
+        File.WriteAllText(Path.Combine(modDir, ".gitattributes"), "junk");
+        File.WriteAllText(Path.Combine(modDir, ".ps_local_history"), "junk");
+        File.WriteAllText(Path.Combine(modDir, "AGENTS.md"), "junk");
+        File.WriteAllText(Path.Combine(modDir, "SPECS.md"), "junk");
+        File.WriteAllText(Path.Combine(modDir, "ManualTesting.md"), "junk");
+        File.WriteAllText(Path.Combine(modDir, "TestResults.MD"), "junk");
+        File.WriteAllText(Path.Combine(modDir, "moddb-page.html"), "junk");
+        File.WriteAllText(Path.Combine(modDir, "README.py"), "junk");
+        File.WriteAllText(Path.Combine(modDir, "LICENSEHelper.txt"), "junk");
+        File.WriteAllText(Path.Combine(modDir, "assets", "allowmod", "helper.py"), "junk");
+        File.WriteAllText(Path.Combine(modDir, "assets", "allowmod", "AllowMod.pdb"), "junk");
+
+        var outZip = Path.Combine(_tempRoot, "allowmod.zip");
+        var report = _packager.PackageMod(new ModPackageRequest(
+            ModPath: modDir,
+            OutputPath: outZip,
+            BuildCode: false,
+            ValidateFirst: false));
+
+        Assert.True(report.IsSuccess, report.SummaryMessage);
+        Assert.Equal(8, report.IncludedFileCount);
+        Assert.Equal(25, report.ExcludedFileCount);
+
+        using var zip = ZipFile.OpenRead(outZip);
+        var names = zip.Entries.Select(e => e.FullName).OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
+        Assert.Equal([
+            "AllowMod.dll",
+            "assets/allowmod/itemtypes/gem.json",
+            "LICENSE",
+            "LICENSE-GPL.txt",
+            "LICENSE_ASSETS_CC4.0.txt",
+            "modicon.png",
+            "modinfo.json",
+            "README.md"
+        ], names);
+    }
 }

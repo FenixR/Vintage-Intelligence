@@ -6,15 +6,8 @@ using VSModToolkit.Core.Export;
 namespace VSModToolkit.Core.Tools;
 
 [McpServerToolType]
-public sealed class ExportTools
+public sealed class ExportTools(MergedAssetExportService exporter)
 {
-    private readonly MergedAssetExportService _exporter;
-
-    public ExportTools(MergedAssetExportService exporter)
-    {
-        _exporter = exporter;
-    }
-
     [McpServerTool(Name = "vs_export_merged_assets", Title = "Export Post-Load Merged Vintage Story Assets")]
     [Description(
         "Dump post-load merged assets (rewritten per world, excluded from the 500 MB toolkit cache/sandbox cap) to '<cwd>/merged-assets/<worldKey>' or a custom outputDir. " +
@@ -40,7 +33,7 @@ public sealed class ExportTools
                 ? null
                 : enabledModIdsCsv.Split([';', ','], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
-            var report = _exporter.ExportMergedAssets(new MergedAssetExportRequest(
+            var report = exporter.ExportMergedAssets(new MergedAssetExportRequest(
                 ModPath: modPath,
                 Version: version,
                 Mode: mode,

@@ -80,6 +80,13 @@ public sealed class MergedAssetExportTests : IDisposable
             OutputDir: outDir));
 
         Assert.True(report.IsSuccess);
+        Assert.False(report.IncludesRuntimeCSharpMutations);
+        Assert.Equal("static", report.Mode);
+        Assert.Equal(2, report.JsonAssetsWritten);
+        Assert.Equal(0, report.BlocksCount);
+        Assert.Equal(0, report.ItemsCount);
+        Assert.Equal(0, report.EntitiesCount);
+        Assert.Equal(0, report.RecipesCount);
         Assert.False(File.Exists(Path.Combine(outDir, "stale.txt")));
         Assert.True(File.Exists(Path.Combine(outDir, MergedAssetExportService.ManifestFileName)));
         Assert.True(File.Exists(Path.Combine(outDir, "assets", "mymod", "itemtypes", "pear.json")));
@@ -345,13 +352,26 @@ public sealed class MergedAssetExportTests : IDisposable
         var ok = MergedAssetExportService.FinalizeRuntimeReport(
             new MergedAssetExportRequest(), _profile, "server", "w", runOut, statusFile, true, "", 60, sw);
         Assert.True(ok.IsSuccess);
+        Assert.True(ok.IncludesRuntimeCSharpMutations);
+        Assert.Equal("server", ok.Mode);
+        Assert.Equal(3, ok.JsonAssetsWritten);
         Assert.Equal(10, ok.BlocksCount);
+        Assert.Equal(5, ok.ItemsCount);
+        Assert.Equal(2, ok.EntitiesCount);
+        Assert.Equal(4, ok.RecipesCount);
         Assert.True(File.Exists(Path.Combine(runOut, MergedAssetExportService.ManifestFileName)));
 
         File.WriteAllText(statusFile, """{"ok":false,"error":"boom"}""");
         var err = MergedAssetExportService.FinalizeRuntimeReport(
             new MergedAssetExportRequest(), _profile, "client", "w", runOut, statusFile, true, "", 60, sw);
         Assert.False(err.IsSuccess);
+        Assert.Equal("client", err.Mode);
+        Assert.True(err.IncludesRuntimeCSharpMutations);
+        Assert.Equal(0, err.JsonAssetsWritten);
+        Assert.Equal(0, err.BlocksCount);
+        Assert.Equal(0, err.ItemsCount);
+        Assert.Equal(0, err.EntitiesCount);
+        Assert.Equal(0, err.RecipesCount);
         Assert.Contains("boom", err.SummaryMessage);
 
         // WriteDumperModSources writes csproj, code, and modinfo
@@ -375,5 +395,50 @@ public sealed class MergedAssetExportTests : IDisposable
 
         var err = tool.ExportMergedAssets(mode: "bogus");
         Assert.StartsWith("ERROR:", err);
+    }
+
+    [Fact]
+    public void RuntimeInternals_BuildStartInfo_AppendTail_AndSanitizeWorldKey()
+    {
+        var srvPsi = MergedAssetExportService.BuildRuntimeProcessStartInfo(
+            "exe", "wd", "server", "out", includeVanilla: true, ["--arg"]);
+        Assert.True(srvPsi.RedirectStandardInput);
+        Assert.True(srvPsi.RedirectStandardOutput);
+        Assert.True(srvPsi.RedirectStandardError);
+        Assert.False(srvPsi.UseShellExecute);
+        Assert.True(srvPsi.CreateNoWindow);
+        Assert.Equal("out", srvPsi.Environment["VSMOD_DUMP_DIR"]);
+        Assert.Equal("1", srvPsi.Environment["VSMOD_DUMP_INCLUDE_VANILLA"]);
+        Assert.Contains("--arg", srvPsi.ArgumentList);
+
+        var cliPsi = MergedAssetExportService.BuildRuntimeProcessStartInfo(
+            "exe", "wd", "client", "out2", includeVanilla: false, []);
+        Assert.False(cliPsi.RedirectStandardInput);
+        Assert.Equal("0", cliPsi.Environment["VSMOD_DUMP_INCLUDE_VANILLA"]);
+
+        var sb = new System.Text.StringBuilder();
+        var gate = new object();
+        MergedAssetExportService.AppendTail(sb, gate, null);
+        MergedAssetExportService.AppendTail(sb, gate, "");
+        Assert.Equal(0, sb.Length);
+        MergedAssetExportService.AppendTail(sb, gate, new string('a', 1500));
+        var lenAfterFirst = sb.Length;
+        MergedAssetExportService.AppendTail(sb, gate, new string('b', 1000));
+        Assert.Equal(2000, sb.Length);
+        Assert.True(lenAfterFirst < 2000);
+        Assert.Contains("bbb", sb.ToString());
+
+        Assert.Equal("default", MergedAssetExportService.SanitizeWorldKey(null));
+        Assert.Equal("default", MergedAssetExportService.SanitizeWorldKey("   "));
+        Assert.Equal("my_world", MergedAssetExportService.SanitizeWorldKey("my/world"));
+
+        var timeout = MergedAssetExportService.BuildTimeoutReport(_profile, "server", "w", "out", "tail", 30, Stopwatch.StartNew());
+        Assert.False(timeout.IsSuccess);
+        Assert.Equal(0, timeout.JsonAssetsWritten);
+        Assert.Equal(0, timeout.BlocksCount);
+        Assert.Equal(0, timeout.ItemsCount);
+        Assert.Equal(0, timeout.EntitiesCount);
+        Assert.Equal(0, timeout.RecipesCount);
+        Assert.True(timeout.IncludesRuntimeCSharpMutations);
     }
 }

@@ -422,6 +422,45 @@ public sealed class JsonPatchSimulatorTests : IDisposable
     }
 
     [Fact]
+    public void ComputeCompactDiff_CoversEmpty_MultiHunk_Insertions_Deletions_AndExactEdges()
+    {
+        // Identical inputs yield header only with no hunks
+        Assert.DoesNotContain("@@", JsonPatchSimulatorService.ComputeCompactDiff("game:a.json", "a\nb", "a\nb"));
+        Assert.DoesNotContain("@@", JsonPatchSimulatorService.ComputeCompactDiff("game:a.json", "", ""));
+
+        // Pure insertion into empty and pure deletion to empty
+        var ins = JsonPatchSimulatorService.ComputeCompactDiff("game:a.json", "", "x\ny");
+        Assert.Contains("+ x", ins);
+        Assert.Contains("+ y", ins);
+        var del = JsonPatchSimulatorService.ComputeCompactDiff("game:a.json", "x\ny", "");
+        Assert.Contains("- x", del);
+        Assert.Contains("- y", del);
+
+        // Two separate hunks separated by 10 unchanged lines (context = 2)
+        var beforeLines = Enumerable.Range(0, 20).Select(i => $"line-{i}").ToArray();
+        var afterLines = (string[])beforeLines.Clone();
+        afterLines[2] = "CHANGED-2";
+        afterLines[17] = "CHANGED-17";
+        var multi = JsonPatchSimulatorService.ComputeCompactDiff("game:a.json", string.Join("\n", beforeLines), string.Join("\n", afterLines));
+        Assert.Equal(2, multi.Split("@@", StringSplitOptions.None).Length / 2);
+        Assert.Contains("- line-2", multi);
+        Assert.Contains("+ CHANGED-2", multi);
+        Assert.Contains("- line-17", multi);
+        Assert.Contains("+ CHANGED-17", multi);
+        Assert.DoesNotContain("line-9", multi);
+
+        // Reordered / mixed insert + delete middle to hit all LCS backtrack branches
+        var mixedBefore = "h1\nh2\na\nb\nc\nd\ne\nf\ng\nt1\nt2";
+        var mixedAfter = "h1\nh2\nx\nb\ny\nz\nd\ng\nw\nt1\nt2";
+        var mixed = JsonPatchSimulatorService.ComputeCompactDiff("game:a.json", mixedBefore, mixedAfter);
+        Assert.Contains("- a", mixed);
+        Assert.Contains("+ x", mixed);
+        Assert.Contains("- e", mixed);
+        Assert.Contains("+ w", mixed);
+        Assert.Contains("  b", mixed);
+    }
+
+    [Fact]
     public void SimulatePatches_LoadsZipAndNestedModsFromExtraModsDirectory()
     {
         var extraDir = Path.Combine(_tempRoot, "extra_mods");
