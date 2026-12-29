@@ -60,7 +60,7 @@ graphify-out/
 sandbox/
 scratch/
 cache/
-References/
+/References/
 Reports/
 temp/
 logs/

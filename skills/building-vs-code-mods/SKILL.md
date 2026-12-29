@@ -23,7 +23,7 @@ Scaffold C# mods via `vs_scaffold_mod` (`template: "code"`). Search short names 
 
 ## 1.23 Strict Server Side Isolation (`BR-05`)
 
-`Universal`/`Server` classes MUST NOT declare fields, parameters, or server-reachable CIL referencing `Vintagestory.API.Client`, `Cairo`, or `OpenTK`. Split client GUI, rendering, hotkeys, and client Harmony patches into a client-only `ModSystem` (or `[MethodImpl(MethodImplOptions.NoInlining)]` helper):
+`Universal`/`Server` classes MUST NOT declare fields, parameters, or server-reachable CIL referencing `Vintagestory.API.Client`, `Cairo`, or `OpenTK`. Split client UI, rendering, hotkeys, and client Harmony patches into a client-only `ModSystem` (or `[MethodImpl(MethodImplOptions.NoInlining)]` helper):
 
 ```csharp
 public sealed class QuickHudClientModSystem : ModSystem
@@ -33,37 +33,19 @@ public sealed class QuickHudClientModSystem : ModSystem
 }
 ```
 
-For server-side logic without singleplayer `SIDE-DISABLED` warnings, set `"side": "Universal"` in `modinfo.json` and isolate server/client `ModSystem`s via `ShouldLoad`.
+Set `"side": "Universal"` in `modinfo.json` and isolate server/client `ModSystem`s via `ShouldLoad` to avoid singleplayer `SIDE-DISABLED` warnings.
 
-## 1.23 Breaking Binary IO (`CS0619`)
+## Offline Testing Boundary
 
-`FromBytes(BinaryReader, ...)` on `Entity`/`ItemStack`/`TreeAttribute` is `[Obsolete(..., true)]`. Use `FromBytes(ref BinarySpanReader reader, ...)` (`Vintagestory.API.Datastructures`).
+Keep parsing, math, validation, and state transitions in pure C# helpers for headless unit tests; keep `ModSystem`, `BlockEntity`, and `[HarmonyPatch]` hooks thin (verified in-game).
 
-## Client-Server Config Sync & Networking
+## References (Load on Demand)
 
-| Area | Contract |
-| :--- | :--- |
-| **Config Split** | `LoadModConfig<T>`/`StoreModConfig<T>` (mod); `api.World.Config` (synced world). |
-| **Authoritative Sync** | Load on `StartServerSide`; push DTO on `PlayerNowPlaying` via `IServerNetworkChannel.SendPacket`. |
-| **Channel Symmetry** | `RegisterChannel` + `RegisterMessageType<T>()` in shared `Start(ICoreAPI)`, same order both sides. |
-| **Protobuf DTOs** | `[ProtoContract]`, stable `[ProtoMember(n)]`, parameterless ctor, zero `Client`/`Cairo`/`OpenTK` fields. |
-| **State vs Packets** | `WatchedAttributes`/`TreeAttribute` (persistent); Protobuf (one-shot/config). |
-| **Side Flags** | Match `requiredOnClient`/`requiredOnServer` to channels (`Universal`+channels = both `true`). |
-
-## Cross-Version (`1.22.7` ↔ `1.23.0`) & Engine Gotchas
-
-- **Map zoom:** Use `mapElem.ZoomLevel` (`ScaledZoomLevel` is `1.23`-only).
-- **Map RGBA:** `LoadOrUpdateTextureFromRgba` expects `ColorUtil.ColorFromRgba(r,g,b,a)` (not `ToRgba(a,r,g,b)`).
-- **Worldgen:** `GenDeposits` (`TerrainFeatures`) overwrites `GenBlockLayers` (`Terrain`) soil. Sync at `EnumWorldGenPass.Vegetation`, `ExecuteOrder = 0.3`.
-
-## Offline Testing & Coverage
-
-- Classic `.sln` (`dotnet new sln --format sln`), `<ProjectReference>` to mod `.csproj`, `coverlet.collector` `6.0.4`.
-- Offline restore: `dotnet restore --source "$env:USERPROFILE\.nuget\packages"`.
-- **Logic vs glue:** Keep parsing, math, validation, and state transitions in pure C# helpers for headless unit tests; keep `ModSystem`, `BlockEntity`, and `[HarmonyPatch]` hooks thin (tested via `vs_debug_session`).
+- [references/networking-and-config.md](references/networking-and-config.md) — config sync, channel symmetry, `[ProtoContract]` DTOs, `WatchedAttributes`, and `requiredOnClient`/`requiredOnServer`.
+- [references/engine-gotchas.md](references/engine-gotchas.md) — `BinarySpanReader`, tag registry locking, map zoom/RGBA byte order, worldgen layer order, and Cairo `GuiDialog` checks.
 
 ## Mandatory Verification Gate
 
 1. Decompile Harmony/override targets (`vs_decompile_type`).
-2. Run `vs_validate_mod` (`dotnet build` + `1.23-SIDE-VIOLATION`).
-3. Run `vs_run_smoke_test` (`mode: "client"` for `"side": "Client"`, `BR-08`).
+2. Run `vs_validate_mod` (`dotnet build` + `1.23-SIDE-VIOLATION` + network contract checks).
+3. Run `vs_run_smoke_test` (`mode: "client"` for `"side": "Client"`, `BR-08`) plus live gameplay testing via `vs_debug_session`.

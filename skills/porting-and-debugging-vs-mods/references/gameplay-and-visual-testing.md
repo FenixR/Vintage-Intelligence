@@ -1,0 +1,48 @@
+# Gameplay & Visual Testing Checklist
+
+Static validation and `dotnet build` prove only that a mod compiles and has valid JSON. Use this reference to prove a mod actually plays, persists, and renders properly.
+
+## 1. Test Both Sides (`server` + `client`)
+
+- Run `vs_run_smoke_test` on **both** `mode: "server"` and `mode: "client"` for universal/content mods (`mode: "client"` for `"side": "Client"`, `BR-08`).
+- Run `mode: "multiplayer"` whenever the mod registers custom `INetworkChannel` packets, config sync, or client-to-server interactions.
+- Use isolated `sandbox/runs/` (`BR-07`) with `--addModPath` layering; for clean desktop playtests use `--dataPath="<temp>/clean_data"` with only the target `.zip` in `Mods/` so existing user mods cannot pollute logs.
+
+## 2. Persistent World Save-Quit-Reload
+
+- Pass a consistent `worldName` (e.g., `<mod>-repro`) to `vs_debug_session` so the same world is reused across runs.
+- Create/modify mod state (place block entities, set attributes, fill containers, store data).
+- Run `action='stop'` (clean soft exit so world saves to disk).
+- Restart `vs_debug_session` with the **same** `worldName` and assert every persisted attribute, block state, and inventory item survived reload.
+
+## 3. End-to-End Gameplay Chains
+
+Never stop at "item spawns via command" or "block exists in registry". Verify the real player flow:
+- Acquisition (crafting, harvesting, cooking, worldgen, or creative tab discovery).
+- Primary interaction (right-click, `held_interact` with `holdDurationMs`, break/drop, container insert/extract).
+- Side effects (stack consumption, durability loss, spawned entities, sounds/particles, downstream recipes such as pot/pie/barrel/quern/juice).
+- Edge cases (unlit vs lit sources, empty vs full containers, claim safety, multiplayer desync).
+
+## 4. Mandatory Visual Check (`action='screenshot'`)
+
+Inspect captured PNGs directly — never infer visuals from JSON definitions or clean logs alone:
+
+| Visual Area | What to Inspect in Screenshots |
+| :--- | :--- |
+| **Textures** | Zero `?` missing/purple/black placeholders, clean cutout alpha, aligned overlays, zero `TextureSource` errors in `client-main.log`. |
+| **Meshes & Transforms** | In-world placement alignment, no Z-fighting, proper `guiTransform` in inventory slot, `fpHandTransform` / `tpHandTransform` orientation, `groundTransform` height. |
+| **Colors & Lighting** | Check under **daylight** and **dusk/night** lighting; verify `lightHsv` brightness (`H 0–63`, `S 0–7`, `V 0–31`) and map/HUD RGBA channel order. |
+| **UI & Text** | Handbook page renders, creative tab populated, `lang/en.json` resolved with zero raw slugs, `GuiDialog` bounds non-overlapping, parchment contrast readable. |
+
+## 5. Clean Screenshot Capture Rules
+
+- Hook `EnumRenderStage.Done` when capturing HUD, chat, hotbar, tooltips, or open `GuiDialog`s (earlier stages omit UI overlays).
+- Keep the default hidden Win32 desktop (`VSMOD_HIDDEN_DESKTOP=1`); do not occlude client windows with `HWND_BOTTOM` on an interactive desktop (produces black PNGs).
+- Flag subjective aesthetics (exact hue balance, animation feel, particle timing) in the manual playtest checklist for human sign-off.
+
+## 6. Windows Manual Playtest Handoff
+
+- On Windows, non-interactive CLI shell sessions can terminate detached child GUIs on exit. Keep `start` → interactions/screenshots → `stop` inside one shell invocation when automating via CLI.
+- Before asking the user to playtest, provide:
+  1. A concise checklist covering every changed feature and previously reported bug.
+  2. A staged PowerShell launch command pointing to an isolated `--dataPath` and `--addModPath` (warn on duplicate mod IDs in existing `Mods/` folders).

@@ -206,6 +206,8 @@ public sealed class SkillAndPluginPackagingTests
             Assert.True(File.Exists(Path.Combine(bundleRoot, "bin", "mcp", "VSModToolkit.MCP.dll")));
             Assert.True(File.Exists(Path.Combine(bundleRoot, "bin", "cli", "vsmod.dll")));
             Assert.Equal(4, Directory.GetFiles(Path.Combine(bundleRoot, "skills"), "SKILL.md", SearchOption.AllDirectories).Length);
+            Assert.Equal(7, Directory.GetFiles(Path.Combine(bundleRoot, "skills"), "*.md", SearchOption.AllDirectories)
+                .Count(p => p.Contains($"{Path.DirectorySeparatorChar}references{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase)));
 
             using var stagedMcp = JsonDocument.Parse(File.ReadAllText(Path.Combine(bundleRoot, "mcp_config.json")));
             var stagedArgs = stagedMcp.RootElement.GetProperty("mcpServers").GetProperty("vsmodtoolkit").GetProperty("args")
@@ -220,6 +222,38 @@ public sealed class SkillAndPluginPackagingTests
         finally
         {
             try { if (Directory.Exists(tempOut)) Directory.Delete(tempOut, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void SkillReferences_ExistAndContainZeroLocalToolTokens()
+    {
+        var skillsRoot = Path.Combine(RepoRoot, "skills");
+        var refLinkRegex = new Regex(@"\((references/[^)#\s]+\.md)\)", RegexOptions.IgnoreCase);
+        var linkedTargets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var skillFile in Directory.GetFiles(skillsRoot, "SKILL.md", SearchOption.AllDirectories))
+        {
+            var skillDir = Path.GetDirectoryName(skillFile)!;
+            var text = File.ReadAllText(skillFile);
+            foreach (Match match in refLinkRegex.Matches(text))
+            {
+                var relPath = match.Groups[1].Value.Replace('/', Path.DirectorySeparatorChar);
+                var target = Path.Combine(skillDir, relPath);
+                Assert.True(File.Exists(target), $"Broken reference link '{match.Groups[1].Value}' in {skillFile}");
+                linkedTargets.Add(Path.GetFullPath(target));
+            }
+        }
+
+        Assert.Equal(7, linkedTargets.Count);
+
+        var forbiddenTokens = new Regex(
+            @"(?:\bcrapper\b|\bdryer\b|\bmutator\b|\bub-mode\b|\bserena\b|\bobsidian\b|_notes[\\/]|\brun_command\b)",
+            RegexOptions.IgnoreCase);
+        foreach (var mdFile in Directory.GetFiles(skillsRoot, "*.md", SearchOption.AllDirectories))
+        {
+            var text = File.ReadAllText(mdFile);
+            Assert.DoesNotMatch(forbiddenTokens, text);
         }
     }
 
