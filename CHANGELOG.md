@@ -4,6 +4,15 @@ All notable changes to **VSModToolkit** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses [Semantic Versioning](https://semver.org/).
 
+## [0.3.1] - 2026-12-30
+
+### Added
+- **Video Capture (`vs_debug_session` `action='record'`):** Optional `ffmpeg`-backed `.mp4`/`.webm` capture on `EnumRenderStage.Done` (default `fps: 8`, `min(<maxWidth>,iw)` even scaling, partial-output cleanup, `VSMOD_FFMPEG_PATH` override, and optional `-InstallFfmpeg` prompt in `scripts/setup.ps1`).
+- **3rd-Person Camera Controls (`interact:set_camera_mode`):** Switch `mode` (`first`, `third`, `overhead`), adjust 3rd-person `distance`/`zoom` (`Tppcameradistance` + `targetCameraDistance`), `fovDegrees` (`1.23+`), `yaw`/`pitch` orbit (`mouseYaw`/`mousePitch`), and `offsetX`/`Y`/`Z` framing.
+- **Window Resizing (`interact:set_window_size`):** Cross-version client window resize (`ClientMain.Platform` → `ScreenManager` fallback) for faster 720p recording and compact preview captures (subject to VS `600x400` min).
+- **Gameplay Expansion Actions:** Added `inspect:container`, `interact:craft_grid`, `interact:move_slot`, `interact:interact_entity`, `interact:attack_entity`, and upgraded `insert_slot` for `IBlockEntityContainer` blocks.
+- **Progressive Skill References:** Split public skills into lean routers + 7 `references/*.md` guides including `record`, `set_camera_mode`, and `set_window_size` usage.
+
 ## [0.3.0] - 2026-12-28
 
 ### Added

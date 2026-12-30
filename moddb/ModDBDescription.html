@@ -1,4 +1,4 @@
-<h2>VSModToolkit v0.3.0 &mdash; Vintage Story Modding &amp; Validation Toolkit (1.21.x, 1.22.7 &amp; 1.23.0)</h2>
+<h2>VSModToolkit v0.3.1 &mdash; Vintage Story Modding &amp; Validation Toolkit (1.21.x, 1.22.7 &amp; 1.23.0)</h2>
 
 <p>
   <strong>VSModToolkit</strong> is a free, open-source <code>.NET 10</code> developer CLI (<code>vsmod</code>), stdio MCP server, mod scaffolder, static/CIL validator, <code>JsonPatch</code> simulator, silent isolated server/client smoke runner, loopback debug bridge, and <code>1.22.7 &lt;-&gt; 1.23.0</code> porting auditor for <strong>Vintage Story</strong> modders (<code>1.21.x</code>, <code>1.22.7</code>, and <code>1.23.0-pre</code>).
@@ -11,7 +11,14 @@
 
 <hr>
 
-<h3>New in v0.3.0</h3>
+<h3>New in v0.3.1</h3>
+<ul>
+  <li><strong>Optional Video Capture (<code>action='record'</code>):</strong> Record <code>.mp4</code> / <code>.webm</code> clips via optional <code>ffmpeg</code> (<code>PATH</code> or <code>VSMOD_FFMPEG_PATH</code>; default <code>fps: 8</code>, scaled to max width <code>1280</code> with even dimensions, partial-output cleanup, optional <code>-InstallFfmpeg</code> setup prompt).</li>
+  <li><strong>3rd-Person Camera Framing &amp; Window Resize:</strong> Added <code>interact:set_camera_mode</code> (<code>mode</code>, <code>distance</code>/<code>zoom</code>, <code>fovDegrees</code> on <code>1.23+</code>, <code>yaw</code>/<code>pitch</code> orbit, <code>offsetX/Y/Z</code>) and cross-version <code>interact:set_window_size</code> (faster 720p recording and compact previews; VS enforces <code>600x400</code> min).</li>
+  <li><strong>Gameplay Expansion &amp; Progressive Skill Guides:</strong> Added <code>inspect:container</code>, <code>interact:craft_grid</code>, <code>interact:move_slot</code>, <code>interact:interact_entity</code>, <code>interact:attack_entity</code>, and expanded the <code>7</code> progressive <code>references/*.md</code> guides.</li>
+</ul>
+
+<h3>Earlier in v0.3.0</h3>
 <ul>
   <li><strong>Persistent Debug Worlds &amp; Held Interaction Sync:</strong> Added optional <code>worldName</code> reuse and singleplayer <code>EnumExitMode.SoftExit</code> save-on-quit in <code>vs_debug_session</code>, plus game-driven <code>held_interact</code> right-mouse sync across <code>1.21.6</code>&ndash;<code>1.23.0</code>.</li>
   <li><strong>Root-Allowlist Packaging &amp; Lookup Hints:</strong> Switched <code>vs_package_mod</code> to a strict root allowlist (keeping <code>modinfo.json</code>, <code>modicon.png</code>, <code>assets/</code>, root <code>*.dll</code>, docs; excluding scripts/game DLLs), prioritized exact short-name type matches and added fuzzy member <code>Did you mean:</code> hints in <code>vs_decompile_type</code>, and added <code>inspect:codes</code> runtime code search.</li>

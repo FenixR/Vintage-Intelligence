@@ -37,10 +37,13 @@ Inspect captured PNGs directly — never infer visuals from JSON definitions or 
 | **Colors & Lighting** | Check under **daylight** and **dusk/night** lighting; verify `lightHsv` brightness (`H 0–63`, `S 0–7`, `V 0–31`) and map/HUD RGBA channel order. |
 | **UI & Text** | Handbook page renders, creative tab populated, `lang/en.json` resolved with zero raw slugs, `GuiDialog` bounds non-overlapping, parchment contrast readable. |
 
-## 5. Clean Screenshot Capture Rules
+## 5. Clean Screenshot, Video & Camera Rules
 
 - Hook `EnumRenderStage.Done` when capturing HUD, chat, hotbar, tooltips, or open `GuiDialog`s (earlier stages omit UI overlays).
 - Keep the default hidden Win32 desktop (`VSMOD_HIDDEN_DESKTOP=1`); do not occlude client windows with `HWND_BOTTOM` on an interactive desktop (produces black PNGs).
+- **Video capture (`action='record'`):** Requires optional `ffmpeg` on `PATH` or `VSMOD_FFMPEG_PATH` (output `.mp4` / `.webm`, default `fps: 8`, scaled to max width `1280` with even dimensions; audio is muted on the hidden desktop).
+- **Camera framing (`interact:set_camera_mode`):** Switch `mode` (`first`, `third`, `overhead`), zoom (`distance` / `zoom`, clamped to engine min/max), adjust `fovDegrees` (`10..120`, `1.23+`), orbit (`yaw` / `pitch` radians), and shift `offsetX` / `offsetY` / `offsetZ` to inspect held items or animations up close.
+- **Window resizing (`interact:set_window_size`):** Resize the sandbox client window before capture (e.g., `1280x720` for faster `action='record'` frame rates); Vintage Story enforces a `600x400` minimum, so smaller card/preview targets (`480x480`, `480x320`) need a final crop/downscale after capture.
 - Flag subjective aesthetics (exact hue balance, animation feel, particle timing) in the manual playtest checklist for human sign-off.
 
 ## 6. Windows Manual Playtest Handoff
