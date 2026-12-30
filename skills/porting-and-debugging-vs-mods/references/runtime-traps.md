@@ -34,9 +34,9 @@ Check this list when a mod compiles cleanly and passes static validation yet beh
   - Spawned entity/projectile exists with expected attributes.
   - Server and client agree on the resulting inventory state.
 
-## Known Vanilla `1.23.0-pre.3` Background Noise
+## Known Vanilla `1.23.0-rc.1` Background Noise
 
-- `AiTaskButterflyRest.ShouldExecute()` `NullReferenceException` (`VSSurvivalMod\Entity\AITask\AiTaskButterflyRest.cs:119`) is vanilla background noise in `1.23.0-pre.3` — do not attribute it to your target mod.
+- `AiTaskButterflyRest.ShouldExecute()` `NullReferenceException` (`VSSurvivalMod\Entity\AITask\AiTaskButterflyRest.cs:119`) is vanilla background noise in `1.23.0-rc.1` (still unguarded `block.VertexFlags.WindMode` access in RC1) — do not attribute it to your target mod.
 
 ## Player-Only Server Console Commands
 

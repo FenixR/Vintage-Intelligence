@@ -85,17 +85,17 @@ Zero game binaries, vanilla assets, or credentials are stored in this repository
 ## Prerequisites & Quickstart
 
 - **[.NET 10.0 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)**
-- One or more legally obtained local **Vintage Story** installations (`1.22.7`, `1.23.0-pre`, and/or `1.21.x`), each containing `VintagestoryAPI.dll`.
+- One or more legally obtained local **Vintage Story** installations (`1.22.7`, `1.23.0-rc.1`, and/or `1.21.x`), each containing `VintagestoryAPI.dll`.
 
 ```powershell
 # 1. Verify .NET 10 SDK, build Release, publish MCP/CLI + standalone plugin bundle, and register installs
-.\scripts\setup.ps1 -GamePaths "C:\Games\Vintagestory1.22", "C:\Games\VintagestoryPre1.23"
+.\scripts\setup.ps1 -GamePaths "C:\Games\Vintagestory1.22", "C:\Games\Vintagestory1.23"
 
 # 2. List all 15 tools via the reflection-parity CLI
 dotnet .\publish\cli\vsmod.dll list-tools
 
 # 3. Inspect registered installs (or set a default alias)
-dotnet .\publish\cli\vsmod.dll vs_register_install --gamePath "C:\Games\VintagestoryPre1.23" --alias pre123 --setAsDefault true
+dotnet .\publish\cli\vsmod.dll vs_register_install --gamePath "C:\Games\Vintagestory1.23" --alias rc123 --setAsDefault true
 dotnet .\publish\cli\vsmod.dll vs_register_install --gamePath "C:\Games\Vintagestory1.22" --alias stable122 --setAsDefault false
 dotnet .\publish\cli\vsmod.dll vs_list_installs
 
@@ -103,7 +103,7 @@ dotnet .\publish\cli\vsmod.dll vs_list_installs
 .\scripts\test.ps1
 
 # 5. Optional: run tests including live game integration tests against a local install
-$env:VINTAGE_STORY = "C:\Games\VintagestoryPre1.23"
+$env:VINTAGE_STORY = "C:\Games\Vintagestory1.23"
 .\scripts\test.ps1
 ```
 
@@ -165,8 +165,8 @@ Searches vanilla assets (`assets/{game,survival,creative}/`) and optionally inst
 - **Parameters:** `query?`, `domain?`, `category?`, `sourceModId?`, `version?`, `limit?` (`1-200`, default `25`), `countOnly?`, `reindex?`, `includeModPaths?`.
 
 ```powershell
-dotnet .\publish\cli\vsmod.dll vs_search_assets --query "wearable armor" --category itemtypes --version pre123
-dotnet .\publish\cli\vsmod.dll vs_search_assets --query '$type' --category abilities --version pre123
+dotnet .\publish\cli\vsmod.dll vs_search_assets --query "wearable armor" --category itemtypes --version rc123
+dotnet .\publish\cli\vsmod.dll vs_search_assets --query '$type' --category abilities --version rc123
 ```
 
 #### `vs_read_asset`
@@ -185,7 +185,7 @@ Searches `PEReader`-indexed public/protected types across core VS assemblies (`V
 
 ```powershell
 dotnet .\publish\cli\vsmod.dll vs_search_api --query "ambient fog" --version stable122
-dotnet .\publish\cli\vsmod.dll vs_search_api --query "Definition" --baseType "Ability" --version pre123
+dotnet .\publish\cli\vsmod.dll vs_search_api --query "Definition" --baseType "Ability" --version rc123
 ```
 
 #### `vs_decompile_type`
@@ -222,7 +222,7 @@ Offline static and 1.23 CIL validator for unpacked mod folders and `.zip` archiv
 - **Parameters:** `modPath` (required), `version?`, `buildCode?` (default `true`).
 
 ```powershell
-dotnet .\publish\cli\vsmod.dll vs_validate_mod --modPath "C:\Mods\MyMod" --version pre123 --buildCode true
+dotnet .\publish\cli\vsmod.dll vs_validate_mod --modPath "C:\Mods\MyMod" --version rc123 --buildCode true
 ```
 
 #### `vs_simulate_patches`
@@ -233,7 +233,7 @@ Dry-runs Vintage Story `JsonPatch` arrays (`add`, `addmerge`, `addeach`, `remove
 - **Parameters:** `modPath` (required), `version?`, `side?` (`Universal|Server|Client`), `includeInstalledModpack?`, `extraModPathsCsv?` (`;`, POSIX `:`, or JSON array `["path1","path2"]`), `enabledModIdsCsv?`, `worldConfigJson?`, `targetFilter?`, `showDiffs?` (default `true`).
 
 ```powershell
-dotnet .\publish\cli\vsmod.dll vs_simulate_patches --modPath "C:\Mods\MyPatchMod" --version pre123 --includeInstalledModpack true --worldConfigJson '{"hideRocks":true}'
+dotnet .\publish\cli\vsmod.dll vs_simulate_patches --modPath "C:\Mods\MyPatchMod" --version rc123 --includeInstalledModpack true --worldConfigJson '{"hideRocks":true}'
 ```
 
 ---
@@ -250,7 +250,7 @@ Launches a real Vintage Story server (`VintagestoryServer.exe`) or client (`Vint
 
 > **One-time GUI client login (`mode: "client"` / `"multiplayer"`):** `Vintagestory.exe` requires a cached Vintage Story account session inside `%LOCALAPPDATA%\VSModToolkit\sandbox\client-data` (`BR-07` strict isolation; never touches your live `VintagestoryData`). Before spawning `Vintagestory.exe`, `vs_run_smoke_test` checks only whether `clientsettings.json` *exists* (never reads, prints, or copies its contents) and fails fast with `ClientAuthRequired` without flashing a window if missing.
 >
-> **Shared dev `--dataPath` workflow across VS installs:** Because Vintage Story rotates a single active session token per account, signing in separately across multiple game installs/sandboxes triggers repeated re-logins. Reuse `%LOCALAPPDATA%\VSModToolkit\sandbox\client-data` as your single dev `--dataPath` when testing manually across `1.21.x`, `1.22.7`, and `1.23.0-pre` (`& "<vs-install>\Vintagestory.exe" --dataPath "$env:LOCALAPPDATA\VSModToolkit\sandbox\client-data" --addModPath "<mod-dir>"`). Credentials stay strictly local and gitignored.
+> **Shared dev `--dataPath` workflow across VS installs:** Because Vintage Story rotates a single active session token per account, signing in separately across multiple game installs/sandboxes triggers repeated re-logins. Reuse `%LOCALAPPDATA%\VSModToolkit\sandbox\client-data` as your single dev `--dataPath` when testing manually across `1.21.x`, `1.22.7`, and `1.23.0-rc.1` (`& "<vs-install>\Vintagestory.exe" --dataPath "$env:LOCALAPPDATA\VSModToolkit\sandbox\client-data" --addModPath "<mod-dir>"`). Credentials stay strictly local and gitignored.
 
 - **Parameters:** `modPath` (required), `version?`, `mode?` (`server|client|multiplayer`, default `server`), `includeInstalledModpack?`, `extraModPathsCsv?`, `timeoutSeconds?` (`120`), `buildCode?` (`true`), `keepLogs?` (`true`), `failOnBackgroundErrors?` (`false`), `serverCommands?` (`;`- or newline-separated slash commands for headless `ServerConsole` stdin), `commandWaitSeconds?` (`0-30`, default `2`), `keepOpen?` (`false`, keeps sandbox open after readiness until closed or `timeoutSeconds` up to `600s`).
 
@@ -259,10 +259,10 @@ Launches a real Vintage Story server (`VintagestoryServer.exe`) or client (`Vint
 dotnet .\publish\cli\vsmod.dll vs_run_smoke_test --modPath "C:\Mods\MyMod" --version stable122 --mode server --timeoutSeconds 90
 
 # Headless server smoke test with ServerConsole commands and bounded keepOpen
-dotnet .\publish\cli\vsmod.dll vs_run_smoke_test --modPath "C:\Mods\MyMod" --version pre123 --mode server --serverCommands "/time set day; /weather setpattern rain" --commandWaitSeconds 3 --keepOpen true --timeoutSeconds 120
+dotnet .\publish\cli\vsmod.dll vs_run_smoke_test --modPath "C:\Mods\MyMod" --version rc123 --mode server --serverCommands "/time set day; /weather setpattern rain" --commandWaitSeconds 3 --keepOpen true --timeoutSeconds 120
 
 # GUI client smoke test (Client-only mod)
-dotnet .\publish\cli\vsmod.dll vs_run_smoke_test --modPath "C:\Mods\MyClientMod" --version pre123 --mode client --timeoutSeconds 120 --keepLogs false
+dotnet .\publish\cli\vsmod.dll vs_run_smoke_test --modPath "C:\Mods\MyClientMod" --version rc123 --mode client --timeoutSeconds 120 --keepLogs false
 ```
 
 #### `vs_debug_session`
@@ -276,7 +276,7 @@ Launches a persistent isolated sandbox session (`server` default, `client`, or `
 - **`action: "screenshot"`** (client/multiplayer only; refused on headless `server`) captures a one-shot full GUI/HUD framebuffer PNG via `EnumRenderStage.Done` with cross-version `GrabScreenshot` reflection (`1.22.7+` `IRenderAPI`, `1.21.x` `ScreenManager.Platform`), saves to `<cwd>/temp/vs-screenshots/` by default (or validated custom `.png` path), and returns path, dimensions, and byte size (never base64-inlined). Avoid occluding the client window with `HWND_BOTTOM` on the interactive desktop (yields black `6136`-byte PNGs).
 
 ```powershell
-dotnet .\publish\cli\vsmod.dll vs_debug_session --action start --version pre123 --mode server
+dotnet .\publish\cli\vsmod.dll vs_debug_session --action start --version rc123 --mode server
 dotnet .\publish\cli\vsmod.dll vs_debug_session --action inspect --sessionId dbg_xxx --target world
 dotnet .\publish\cli\vsmod.dll vs_debug_session --action probe_tooltip --sessionId dbg_xxx --payloadJson '{"itemCode":"game:pickaxe-copper","withDebugInfo":true}'
 dotnet .\publish\cli\vsmod.dll vs_debug_session --action interact --sessionId dbg_xxx --payloadJson '{"kind":"open_gui","gui":"handbook","page":"game:pickaxe-copper"}'
@@ -306,11 +306,11 @@ Performs three tasks in one tool:
 - **Parameters:** `fromVersion?`, `toVersion?`, `modPath?`, `scope?` (`all|api|assets|rules`, default `all`), `query?`, `assemblyName?`, `domain?`, `category?`, `breakingOnly?`, `buildCode?`, `limit?` (`1-200`, default `40`).
 
 ```powershell
-# Live two-install API + vanilla asset diff (1.22.7 -> 1.23.0-pre)
-dotnet .\publish\cli\vsmod.dll vs_diff_versions --fromVersion stable122 --toVersion pre123 --scope all --limit 25
+# Live two-install API + vanilla asset diff (1.22.7 -> 1.23.0-rc.1)
+dotnet .\publish\cli\vsmod.dll vs_diff_versions --fromVersion stable122 --toVersion rc123 --scope all --limit 25
 
 # Audit an existing mod folder or .zip for 1.23 breaking changes
-dotnet .\publish\cli\vsmod.dll vs_diff_versions --fromVersion stable122 --toVersion pre123 --modPath "C:\Mods\OldMod.zip"
+dotnet .\publish\cli\vsmod.dll vs_diff_versions --fromVersion stable122 --toVersion rc123 --modPath "C:\Mods\OldMod.zip"
 
 # Print built-in 1.22.7 <-> 1.23.0 migration rules offline
 dotnet .\publish\cli\vsmod.dll vs_diff_versions --scope rules
@@ -334,7 +334,7 @@ Dumps post-load merged assets to `<cwd>/merged-assets/<worldKey>/` (or custom `o
 dotnet .\publish\cli\vsmod.dll vs_export_merged_assets --version v121 --worldKey myworld --includeInstalledModpack true
 
 # Fast offline JSON-patch-only export
-dotnet .\publish\cli\vsmod.dll vs_export_merged_assets --modPath "C:\Mods\MyMod" --version pre123 --mode static --worldKey myworld
+dotnet .\publish\cli\vsmod.dll vs_export_merged_assets --modPath "C:\Mods\MyMod" --version rc123 --mode static --worldKey myworld
 ```
 
 ---
@@ -347,7 +347,7 @@ Builds an atomic release archive `<modId>-<version>.zip` with optional validate-
 - **Parameters:** `modPath` (required), `outputDir?`, `version?`, `validateFirst?` (`true`), `buildRelease?` (`true`), `includeSource?` (`false`).
 
 ```powershell
-dotnet .\publish\cli\vsmod.dll vs_package_mod --modPath "C:\Mods\MyMod" --version pre123 --outputDir "C:\Releases"
+dotnet .\publish\cli\vsmod.dll vs_package_mod --modPath "C:\Mods\MyMod" --version rc123 --outputDir "C:\Releases"
 ```
 
 ---
@@ -357,26 +357,26 @@ dotnet .\publish\cli\vsmod.dll vs_package_mod --modPath "C:\Mods\MyMod" --versio
 ### 1. Create, Validate & Smoke-Test a New `.NET 10` Code Mod
 ```powershell
 dotnet .\publish\cli\vsmod.dll vs_scaffold_mod --outputDirectory "C:\Mods\MyMod" --modId mymod --templateType code --side Universal
-dotnet .\publish\cli\vsmod.dll vs_validate_mod --modPath "C:\Mods\MyMod" --version pre123 --buildCode true
-dotnet .\publish\cli\vsmod.dll vs_run_smoke_test --modPath "C:\Mods\MyMod" --version pre123 --mode server --timeoutSeconds 90
+dotnet .\publish\cli\vsmod.dll vs_validate_mod --modPath "C:\Mods\MyMod" --version rc123 --buildCode true
+dotnet .\publish\cli\vsmod.dll vs_run_smoke_test --modPath "C:\Mods\MyMod" --version rc123 --mode server --timeoutSeconds 90
 ```
 
 ### 2. Develop & Test a Modpack Compatibility `JsonPatch` Mod
 ```powershell
-dotnet .\publish\cli\vsmod.dll vs_search_assets --query "bread" --includeModPaths true --version pre123
-dotnet .\publish\cli\vsmod.dll vs_read_asset --assetPath "survival:itemtypes/food/bread.json" --version pre123
-dotnet .\publish\cli\vsmod.dll vs_validate_mod --modPath "C:\Mods\MyCompatPack" --version pre123
-dotnet .\publish\cli\vsmod.dll vs_simulate_patches --modPath "C:\Mods\MyCompatPack" --version pre123 --includeInstalledModpack true
-dotnet .\publish\cli\vsmod.dll vs_run_smoke_test --modPath "C:\Mods\MyCompatPack" --version pre123 --mode server --includeInstalledModpack true
+dotnet .\publish\cli\vsmod.dll vs_search_assets --query "bread" --includeModPaths true --version rc123
+dotnet .\publish\cli\vsmod.dll vs_read_asset --assetPath "survival:itemtypes/food/bread.json" --version rc123
+dotnet .\publish\cli\vsmod.dll vs_validate_mod --modPath "C:\Mods\MyCompatPack" --version rc123
+dotnet .\publish\cli\vsmod.dll vs_simulate_patches --modPath "C:\Mods\MyCompatPack" --version rc123 --includeInstalledModpack true
+dotnet .\publish\cli\vsmod.dll vs_run_smoke_test --modPath "C:\Mods\MyCompatPack" --version rc123 --mode server --includeInstalledModpack true
 ```
 
 ### 3. Port a `1.22.7` Mod to `1.23.0`
 ```powershell
-dotnet .\publish\cli\vsmod.dll vs_diff_versions --fromVersion stable122 --toVersion pre123 --modPath "C:\Mods\LegacyMod"
-dotnet .\publish\cli\vsmod.dll vs_diff_versions --fromVersion stable122 --toVersion pre123 --scope api --query "FromBytes"
-dotnet .\publish\cli\vsmod.dll vs_validate_mod --modPath "C:\Mods\LegacyMod" --version pre123 --buildCode true
-dotnet .\publish\cli\vsmod.dll vs_simulate_patches --modPath "C:\Mods\LegacyMod" --version pre123 --includeInstalledModpack true
-dotnet .\publish\cli\vsmod.dll vs_run_smoke_test --modPath "C:\Mods\LegacyMod" --version pre123 --mode server --timeoutSeconds 90
+dotnet .\publish\cli\vsmod.dll vs_diff_versions --fromVersion stable122 --toVersion rc123 --modPath "C:\Mods\LegacyMod"
+dotnet .\publish\cli\vsmod.dll vs_diff_versions --fromVersion stable122 --toVersion rc123 --scope api --query "FromBytes"
+dotnet .\publish\cli\vsmod.dll vs_validate_mod --modPath "C:\Mods\LegacyMod" --version rc123 --buildCode true
+dotnet .\publish\cli\vsmod.dll vs_simulate_patches --modPath "C:\Mods\LegacyMod" --version rc123 --includeInstalledModpack true
+dotnet .\publish\cli\vsmod.dll vs_run_smoke_test --modPath "C:\Mods\LegacyMod" --version rc123 --mode server --timeoutSeconds 90
 ```
 
 ---

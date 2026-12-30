@@ -240,7 +240,9 @@ public sealed class VersionDiffTests : IDisposable
         }
 
         var realRegistry = new InstallRegistryService(new ToolkitPaths());
-        var installs = realRegistry.ListInstalls();
+        var installs = realRegistry.ListInstalls()
+            .Where(i => File.Exists(Path.Combine(i.GamePath, "VintagestoryAPI.dll")))
+            .ToList();
         var vOld = installs.FirstOrDefault(i => i.VersionId.StartsWith("1.22.", StringComparison.OrdinalIgnoreCase))
             ?? installs.FirstOrDefault(i => i.VersionId.StartsWith("1.21.", StringComparison.OrdinalIgnoreCase));
         var v123 = installs.FirstOrDefault(i => i.VersionId.StartsWith("1.23.", StringComparison.OrdinalIgnoreCase));
@@ -419,6 +421,22 @@ public sealed class VersionDiffTests : IDisposable
         Task.WaitAll(stdoutTask, stderrTask);
         Assert.True(proc.ExitCode == 0, $"Build failed:\n{stdoutTask.Result}\n{stderrTask.Result}");
         return Path.Combine(outDir, $"{assemblyName}.dll");
+    }
+
+    [Fact]
+    public void DiffVersions_MissingApiDll_ThrowsActionableError()
+    {
+        var v1Dir = CreateSyntheticInstall("vs_122_deleted", "1.22.7", "net10.0");
+        var v2Dir = CreateSyntheticInstall("vs_123_ok", "1.23.0-rc.1", "net10.0");
+        _registry.RegisterInstall(v1Dir, alias: "v122");
+        _registry.RegisterInstall(v2Dir, alias: "v123", setAsDefault: true);
+
+        File.Delete(Path.Combine(v1Dir, "VintagestoryAPI.dll"));
+
+        var ex = Assert.Throws<InvalidOperationException>(() =>
+            _diffService.DiffVersions(fromVersion: "v122", toVersion: "v123", scope: "api"));
+        Assert.Contains("missing 'VintagestoryAPI.dll'", ex.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("1.22.7", ex.Message);
     }
 
     private string CreateSyntheticInstall(string folderName, string versionId, string tfm)

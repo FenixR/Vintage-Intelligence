@@ -42,7 +42,7 @@ Build a **portable, free non-commercial toolkit** (`.NET 10` `Core` + `MCP` + `C
 - `SystemDebugProcessLauncher`: Windows `CreateProcessW` with `bInheritHandles=false` so detached VS children never hang piped CLI/MCP stdio handles.
 - `CrossProcessGuards` (`CrossProcessFileLock` + `ClientProfileQueue`): serializes shared build caches (`debug-bridge-cache`, `dumper-cache`) and SQLite cache rebuilds (`<path>.lock`), and queues concurrent `client`/`multiplayer` runs against `sandbox/client-data/` via PID/expiry-backed FIFO leases (`sandbox/client-locks/`).
 
-### 6-Tier Vintage Story Modding Ladder (`1.23.0-pre.3` Binary Audit)
+### 6-Tier Vintage Story Modding Ladder (`1.23.0-rc.1` Binary Audit)
 
 | Tier | Category | Verified Engine Entry Points | Failure Modes Toolkit Prevents |
 | :--- | :--- | :--- | :--- |
@@ -55,7 +55,7 @@ Build a **portable, free non-commercial toolkit** (`.NET 10` `Core` + `MCP` + `C
 
 ### Version Compatibility Matrix (`1.22.7` Stable ↔ `1.23.0` Preview)
 
-| Dimension | VS `1.22.7` (Stable) | VS `1.23.0-pre.3` (Preview) | Toolkit Strategy |
+| Dimension | VS `1.22.7` (Stable) | VS `1.23.0-rc.1` (Preview) | Toolkit Strategy |
 | :--- | :--- | :--- | :--- |
 | **Runtime & TFM** | `.NET 10` (`net10.0`) | `.NET 10` (`net10.0`) | Unified `net10.0` target; legacy `1.21.6` (`net8.0`) verified for cross-TFM bridge/dumper compile and diffing. |
 | **Side Loading** | Lenient | **Strict side isolation** | Static IL/metadata reference scanner flags client-only namespaces reachable from server/universal entry points (`BR-05`). |

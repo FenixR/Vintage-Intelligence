@@ -34,6 +34,12 @@ public sealed class VersionDiffService(
         var runApi = ShouldRunScope(normalizedScope, "api", fromProfile, toProfile);
         var runAssets = ShouldRunScope(normalizedScope, "assets", fromProfile, toProfile);
 
+        if (runApi || runAssets)
+        {
+            EnsureInstallIntact(fromProfile!);
+            EnsureInstallIntact(toProfile!);
+        }
+
         var apiResult = runApi
             ? RunApiDiff(fromProfile!, toProfile!, assemblyName, breakingOnly, query, limit)
             : ApiDiffOutcome.Empty;
@@ -57,6 +63,17 @@ public sealed class VersionDiffService(
 
     private static bool ShouldRunScope(string normalizedScope, string target, VsInstallProfile? fromProfile, VsInstallProfile? toProfile) =>
         (normalizedScope == "all" || normalizedScope == target) && fromProfile is not null && toProfile is not null;
+
+    private static void EnsureInstallIntact(VsInstallProfile profile)
+    {
+        var apiDll = Path.Combine(profile.GamePath, "VintagestoryAPI.dll");
+        if (!File.Exists(apiDll))
+        {
+            throw new InvalidOperationException(
+                $"Registered Vintage Story install '{profile.VersionId}' at '{profile.GamePath}' is missing 'VintagestoryAPI.dll'. " +
+                "Reinstall it or re-register the correct folder with vs_register_install.");
+        }
+    }
 
     private static string NormalizeScope(string? scope)
     {
