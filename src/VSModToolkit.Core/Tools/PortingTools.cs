@@ -16,7 +16,7 @@ public sealed class PortingTools(VersionDiffService diffService)
         "plus live target-install binary MemberRef/TypeRef and JsonPatch target verification.")]
     public string DiffVersions(
         [Description("Source Vintage Story version or alias (e.g. '1.22.7', 'v121'). Defaults to '1.22.7' for mod audits or the next-older registered install.")] string? fromVersion = null,
-        [Description("Target Vintage Story version or alias (e.g. 'pre123', '1.23.0-pre.3'). Defaults to the default registered install.")] string? toVersion = null,
+        [Description("Target Vintage Story version or alias (e.g. 'rc123', '1.23.0-rc.1'). Defaults to the default registered install.")] string? toVersion = null,
         [Description("Optional path to an unpacked mod directory or packaged .zip archive to run 1.22.7 <-> 1.23.0 porting & target-compatibility audit.")] string? modPath = null,
         [Description("Diff scope: 'all' (default), 'api' (C# assemblies only), 'assets' (vanilla assets only), or 'rules' (built-in 1.22.7 <-> 1.23.0 guide).")] string scope = "all",
         [Description("Optional substring filter applied to type names, member signatures, asset paths, or schema change summaries.")] string? query = null,
