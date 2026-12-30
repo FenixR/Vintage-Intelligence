@@ -861,7 +861,8 @@ public sealed class DebugBridgeSessionService
         "interact:list_guis", "interact:close_guis", "interact:read_gui",
         "interact:click_button", "interact:confirm_character", "interact:open_gui",
         "interact:trigger_hotkey",
-        "interact:set_camera_mode"
+        "interact:set_camera_mode",
+        "interact:set_window_size"
     };
 
     internal static int? ResolveTargetPort(DebugSessionDescriptor desc, string actionHint, string side, out string resolvedSide, out string? error)

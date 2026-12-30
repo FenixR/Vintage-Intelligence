@@ -1456,6 +1456,8 @@ public static class DebugBridgeModTemplate
                                     body.Value<string>("hotkey") ?? body.Value<string>("code"));
                             case "set_camera_mode":
                                 return SetCameraModeOnClient(RequireClientApi("set_camera_mode"), body);
+                            case "set_window_size":
+                                return SetWindowSizeOnClient(RequireClientApi("set_window_size"), body);
                             default:
                                 throw new ArgumentException($"Unsupported interact kind '{kind}'.");
                         }
@@ -2504,6 +2506,69 @@ public static class DebugBridgeModTemplate
                     else if (fi.FieldType == typeof(int)) fi.SetValue(obj, (int)Math.Round(value));
                 }
 
+                [MethodImpl(MethodImplOptions.NoInlining)]
+                private static object SetWindowSizeOnClient(object capiObj, JObject body)
+                {
+                    int reqW = body.Value<int?>("width") ?? throw new ArgumentException("Missing 'width' for set_window_size (e.g. {\"width\":1280,\"height\":720}).");
+                    int reqH = body.Value<int?>("height") ?? throw new ArgumentException("Missing 'height' for set_window_size (e.g. {\"width\":1280,\"height\":720}).");
+                    int w = Math.Clamp(reqW, 256, 3840);
+                    int h = Math.Clamp(reqH, 240, 2160);
+
+                    var platform = ResolveScreenManagerPlatform(capiObj);
+                    // Exit maximized/fullscreen state when possible so ClientSize resize takes effect cleanly.
+                    try
+                    {
+                        var winField = platform.GetType().GetField("window", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                        var win = winField?.GetValue(platform);
+                        var stateProp = win?.GetType().GetProperty("WindowState", BindingFlags.Instance | BindingFlags.Public);
+                        if (stateProp != null && stateProp.CanWrite && stateProp.PropertyType.IsEnum)
+                        {
+                            var normalVal = Enum.ToObject(stateProp.PropertyType, 0);
+                            stateProp.SetValue(win, normalVal);
+                        }
+                    }
+                    catch { }
+
+                    var setSizeMi = platform.GetType().GetMethod("SetWindowSize", BindingFlags.Instance | BindingFlags.Public, null, new[] { typeof(int), typeof(int) }, null)
+                                    ?? throw new MissingMethodException("Platform.SetWindowSize(int, int) was not found.");
+                    setSizeMi.Invoke(platform, new object[] { w, h });
+
+                    var capi = (ICoreClientAPI)capiObj;
+                    return new
+                    {
+                        requestedWidth = w,
+                        requestedHeight = h,
+                        frameWidth = capi.Render.FrameWidth,
+                        frameHeight = capi.Render.FrameHeight
+                    };
+                }
+
+                private static object ResolveScreenManagerPlatform(object capiObj = null)
+                {
+                    if (capiObj is ICoreClientAPI capi && capi.World != null)
+                    {
+                        var worldPlatField = capi.World.GetType().GetField("Platform", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                        var worldPlatProp = capi.World.GetType().GetProperty("Platform", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                        var worldPlat = worldPlatField != null ? worldPlatField.GetValue(capi.World) : worldPlatProp?.GetValue(capi.World);
+                        if (worldPlat != null) return worldPlat;
+                    }
+
+                    Type smType = null;
+                    foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+                    {
+                        smType = asm.GetType("Vintagestory.Client.ScreenManager", false)
+                                 ?? asm.GetType("Vintagestory.Client.NoObf.ScreenManager", false);
+                        if (smType != null) break;
+                    }
+                    if (smType == null)
+                        throw new MissingMethodException("Neither ClientMain.Platform nor ScreenManager was found.");
+
+                    var platformProp = smType.GetProperty("Platform", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                    var platformField = smType.GetField("Platform", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                    return (platformProp != null ? platformProp.GetValue(null) : platformField?.GetValue(null))
+                           ?? throw new InvalidOperationException("ScreenManager.Platform is null.");
+                }
+
                 private const int HandInteractStartHeldItemUse = 0; // EnumHandInteractNw.StartHeldItemUse (namespace moved in 1.22+)
                 private const int HandInteractCancelHeldItemUse = 1; // EnumHandInteractNw.CancelHeldItemUse
                 private const int HandInteractStopHeldItemUse = 2; // EnumHandInteractNw.StopHeldItemUse
@@ -3070,25 +3135,7 @@ public static class DebugBridgeModTemplate
                     }
 
                     // Path B: 1.21.x ScreenManager.Platform.GrabScreenshot fallback
-                    Type smType = null;
-                    foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
-                    {
-                        smType = asm.GetType("Vintagestory.Client.NoObf.ScreenManager", false);
-                        if (smType != null) break;
-                    }
-                    if (smType == null)
-                    {
-                        throw new MissingMethodException("Neither IRenderAPI.GrabScreenshot nor ScreenManager.Platform.GrabScreenshot was found.");
-                    }
-
-                    var platformProp = smType.GetProperty("Platform", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
-                    var platformField = smType.GetField("Platform", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
-                    var platform = platformProp != null ? platformProp.GetValue(null) : platformField?.GetValue(null);
-                    if (platform == null)
-                    {
-                        throw new InvalidOperationException("ScreenManager.Platform is null.");
-                    }
-
+                    var platform = ResolveScreenManagerPlatform(capi);
                     var platMi = platform.GetType().GetMethod("GrabScreenshot", BindingFlags.Instance | BindingFlags.Public, null, argTypes, null)
                                  ?? throw new MissingMethodException("Platform.GrabScreenshot(int,int,bool,bool,bool) not found.");
                     return platMi.Invoke(platform, args);

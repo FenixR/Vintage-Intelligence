@@ -1363,6 +1363,9 @@ public sealed class DebugBridgeTests : IDisposable
         Assert.Contains("Tppcameradistance", template);
         Assert.Contains("mouseYaw", template);
         Assert.Contains("CameraOffset", template);
+        Assert.Contains("SetWindowSizeOnClient", template);
+        Assert.Contains("SetWindowSize", template);
+        Assert.Contains("ResolveScreenManagerPlatform", template);
 
         var method = typeof(DebugBridgeTools).GetMethod(nameof(DebugBridgeTools.DebugSession));
         Assert.NotNull(method);
