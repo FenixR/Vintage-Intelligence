@@ -380,8 +380,11 @@ public sealed class VersionDiffTests : IDisposable
         // PortingTools formatting and invalid-scope error handling
         var tools = new PortingTools(_diffService);
         var rulesOut = tools.DiffVersions(scope: "rules");
-        Assert.Contains("Built-In 1.22.7 <-> 1.23.0 Migration Rules", rulesOut);
+        Assert.Contains("Built-In 1.22.8 <-> 1.23.0 Migration Rules", rulesOut);
         Assert.Contains("PORT-123-FROMBYTES-SPANREADER", rulesOut);
+        Assert.Contains("PORT-123-NETWORK-OBSOLETE", rulesOut);
+        Assert.Contains("PORT-123-GUI-RANGE-OBSOLETE", rulesOut);
+        Assert.Contains("PORT-123-REMOVED-TYPES", rulesOut);
 
         var errOut = tools.DiffVersions(scope: "invalid_scope");
         Assert.StartsWith("ERROR:", errOut);

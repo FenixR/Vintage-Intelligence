@@ -1,4 +1,4 @@
-# `1.22.7` → `1.23.0` Porting Rules (`PORT-123-*`)
+# `1.22.8` → `1.23.0` Porting Rules (`PORT-123-*`)
 
 Run `vs_diff_versions` first — even when `fromVersion` is not registered locally, `BR-09` evaluates every rule below alongside live `toVersion` `TypeRef`/`MemberRef`/`FieldRef`, override, and `JsonPatch` checks.
 
@@ -12,7 +12,10 @@ Run `vs_diff_versions` first — even when `fromVersion` is not registered local
 | **`PORT-123-ENTITY-MULTIPLY-DOMAIN`** | Prefix every `multiply` `requiresNearbyEntityCodes`, `spawnEntityCodes`, and `spawnEntityCode` entry with `<domain>:`. |
 | **`PORT-123-SHAPE-SHADE-FALSE`** | `"shade": false` is truly unshaded in 1.23 — remove unintentional flags unless designing emissive/fullbright accents. |
 | **`PORT-123-DATA-ASSETS-DOLLAR-TYPE`** | Validate 1.23 `$type` `*Definition` classes in `abilities/` and `statetrees/` via `vs_search_api`. |
-| **`PORT-123-TRANSITION-INATFLOAT`** | `TransitionableProperties.FreshHours` / `TransitionHours` changed from `NatFloat` to `INatFloat` (throws `MissingFieldException` on `1.23` when compiled against `1.22.7`). For a single universal DLL, assign via cached `FieldInfo.SetValue`. |
+| **`PORT-123-TRANSITION-INATFLOAT`** | `TransitionableProperties.FreshHours` / `TransitionHours` changed from `NatFloat` to `INatFloat` (throws `MissingFieldException` on `1.23` when compiled against `1.22.8`). For a single universal DLL, assign via cached `FieldInfo.SetValue`. |
+| **`PORT-123-NETWORK-OBSOLETE`** | `IServerNetworkAPI.BroadcastBlockEntityPacket`, `IInventoryNetworkUtil.HandleClientPacket`, and `BlockEntityContainedBagWorkspace.OnReceivedClientPacket` are `[Obsolete(..., true)]` (`CS0619`) — switch to typed channel/packet overloads. |
+| **`PORT-123-GUI-RANGE-OBSOLETE`** | `GuiDialog.IsInRangeOf(Vec3d)` and `GuiDialogGeneric.IsInRangeOfBlock(BlockPos)` are `[Obsolete(..., true)]` → use `player.IsInInteractionRangeOf(...)`; `NetUtil.OpenUrlInBrowser` → `IXPlatformInterface.OpenWithDefaultBrowser`. |
+| **`PORT-123-REMOVED-TYPES`** | Removed legacy types in `1.23.0-rc.1`: `GuiElementSliderOld`, `GuiElementSwitchOld`, `GuiDialogHandbook`, `GuiHandbookGroupedItemstackPage`, `TrySpawnGroupDelegate`, `FastSerializerDelegate`, `BlockReinforcementOld`, `EntityElevatorSeat`, `EnumStructurePlacement`, `SpawnOppurtunity`, `WorldGenAreaProvider`. |
 
 ## Known False Positives
 

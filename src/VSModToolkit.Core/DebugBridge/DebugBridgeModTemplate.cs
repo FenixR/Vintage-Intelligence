@@ -3127,7 +3127,7 @@ public static class DebugBridgeModTemplate
                     var argTypes = new[] { typeof(int), typeof(int), typeof(bool), typeof(bool), typeof(bool) };
                     var args = new object[] { w, h, scaleScreenshot, flip, false };
 
-                    // Path A: 1.22.7+ / 1.23.0+ IRenderAPI.GrabScreenshot
+                    // Path A: 1.22.x / 1.23.0+ IRenderAPI.GrabScreenshot
                     var renderMi = capi.Render.GetType().GetMethod("GrabScreenshot", BindingFlags.Instance | BindingFlags.Public, null, argTypes, null);
                     if (renderMi != null)
                     {

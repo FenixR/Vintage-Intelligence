@@ -14,7 +14,7 @@ public sealed class ExportTools(MergedAssetExportService exporter)
         "Defaults to runtime mode ('server'/'client') which captures C# AssetsLoaded/AssetsFinalize/StartServerSide mutations and registry snapshots; use mode='static' for fast offline JSON-patch-only export.")]
     public string ExportMergedAssets(
         [Description("Path to target mod folder or .zip (optional in runtime mode to dump vanilla + modpack only; required in mode='static').")] string? modPath = null,
-        [Description("Optional registered Vintage Story version or alias (supports 1.21.x, 1.22.7, 1.23.0, etc.).")] string? version = null,
+        [Description("Optional registered Vintage Story version or alias (supports 1.21.x, 1.22.8, 1.23.0, etc.).")] string? version = null,
         [Description("Export mode: 'server' (default, captures C# AssetsLoaded/AssetsFinalize), 'client' (client-side C#), 'static' (offline JSON patches only), or 'diff' (compare outputDir vs compareDir).")] string mode = "server",
         [Description("World key subfolder name under '<cwd>/merged-assets/' (rewritten each run).")] string worldKey = "default",
         [Description("Optional custom output directory override (must be empty or contain _manifest.json). Left directory in mode='diff'.")] string? outputDir = null,
