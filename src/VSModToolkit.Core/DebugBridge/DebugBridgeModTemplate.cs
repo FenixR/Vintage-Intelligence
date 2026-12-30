@@ -573,6 +573,8 @@ public static class DebugBridgeModTemplate
                             return (200, await HandleWaitTicksAsync(body).ConfigureAwait(false));
                         case "/screenshot":
                             return (200, await HandleScreenshotAsync(body).ConfigureAwait(false));
+                        case "/record":
+                            return (200, await HandleRecordAsync(body).ConfigureAwait(false));
                         case "/shutdown":
                             return (200, OkPayload(new { shuttingDown = true }));
                         default:
@@ -1452,6 +1454,10 @@ public static class DebugBridgeModTemplate
                                 return TriggerHotkeyOnClient(
                                     RequireClientApi("trigger_hotkey"),
                                     body.Value<string>("hotkey") ?? body.Value<string>("code"));
+                            case "set_camera_mode":
+                                return SetCameraModeOnClient(RequireClientApi("set_camera_mode"), body);
+                            case "set_window_size":
+                                return SetWindowSizeOnClient(RequireClientApi("set_window_size"), body);
                             default:
                                 throw new ArgumentException($"Unsupported interact kind '{kind}'.");
                         }
@@ -2369,6 +2375,200 @@ public static class DebugBridgeModTemplate
                     return new { hotkey = hk.Code, handled };
                 }
 
+                [MethodImpl(MethodImplOptions.NoInlining)]
+                private static object SetCameraModeOnClient(object capiObj, JObject body)
+                {
+                    var capi = (ICoreClientAPI)capiObj;
+                    var world = capi.World;
+                    var camField = world.GetType().GetField("MainCamera", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                    var mainCamera = camField?.GetValue(world)
+                                     ?? throw new InvalidOperationException("ClientMain.MainCamera field was not found or is null.");
+                    var camType = mainCamera.GetType();
+                    var baseFlags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+
+                    var modeSpec = body.Value<string>("mode") ?? body.Value<string>("cameraMode");
+                    EnumCameraMode appliedMode = capi.World.Player?.CameraMode ?? EnumCameraMode.FirstPerson;
+                    if (!string.IsNullOrWhiteSpace(modeSpec))
+                    {
+                        var normalized = modeSpec.Trim().ToLowerInvariant();
+                        int modeValue = normalized switch
+                        {
+                            "0" or "first" or "firstperson" or "first_person" => 0,
+                            "1" or "third" or "thirdperson" or "third_person" => 1,
+                            "2" or "overhead" => 2,
+                            _ => throw new ArgumentException($"Unsupported camera mode '{modeSpec}'. Use first, third, or overhead.")
+                        };
+
+                        var enumMode = Enum.ToObject(typeof(EnumCameraMode), modeValue);
+                        appliedMode = (EnumCameraMode)enumMode;
+                        var setModeMi = camType.GetMethod("SetMode", baseFlags, null, new[] { typeof(EnumCameraMode) }, null);
+                        if (setModeMi != null)
+                        {
+                            setModeMi.Invoke(mainCamera, new[] { enumMode });
+                        }
+                        else
+                        {
+                            var modeProp = camType.GetProperty("CameraMode", baseFlags);
+                            var modeField = camType.GetField("CameraMode", baseFlags);
+                            if (modeProp != null) modeProp.SetValue(mainCamera, enumMode);
+                            else if (modeField != null) modeField.SetValue(mainCamera, enumMode);
+                            else throw new MissingMethodException("Camera.SetMode and Camera.CameraMode were not found.");
+                        }
+                    }
+
+                    // 3rd-person distance zoom (set both current and target so OnBeforeRenderFrame3D does not lerp it back)
+                    float? minDist = ReadFloatField(mainCamera, "TppCameraDistanceMin");
+                    float? maxDist = ReadFloatField(mainCamera, "TppCameraDistanceMax");
+                    float? appliedDist = ReadFloatField(mainCamera, "Tppcameradistance");
+                    var reqDist = body.Value<float?>("distance") ?? body.Value<float?>("zoom");
+                    if (reqDist.HasValue)
+                    {
+                        float lo = minDist ?? 0f;
+                        float hi = maxDist ?? 50f;
+                        float clamped = Math.Clamp(reqDist.Value, lo, Math.Max(lo, hi));
+                        WriteFloatField(mainCamera, "Tppcameradistance", clamped);
+                        WriteFloatField(mainCamera, "targetCameraDistance", clamped);
+                        appliedDist = clamped;
+                    }
+
+                    // Lens FOV zoom (10..120 deg) for tight inspection without clipping into the player
+                    var reqFovDeg = body.Value<float?>("fovDegrees") ?? body.Value<float?>("fov");
+                    float? appliedFovDeg = null;
+                    var fovProp = camType.GetProperty("Fov", baseFlags);
+                    if (reqFovDeg.HasValue && fovProp != null)
+                    {
+                        float clampedDeg = Math.Clamp(reqFovDeg.Value, 10f, 120f);
+                        fovProp.SetValue(mainCamera, clampedDeg * (float)(Math.PI / 180.0));
+                        appliedFovDeg = clampedDeg;
+                    }
+                    else if (fovProp?.GetValue(mainCamera) is float currentFovRad)
+                    {
+                        appliedFovDeg = (float)Math.Round(currentFovRad * (180.0 / Math.PI), 2);
+                    }
+
+                    // Direct orbit angle via ClientMain.mouseYaw / mousePitch (read every frame by PlayerCamera)
+                    var reqYaw = body.Value<float?>("yaw");
+                    var reqPitch = body.Value<float?>("pitch");
+                    if (reqYaw.HasValue) WriteFloatField(world, "mouseYaw", reqYaw.Value);
+                    if (reqPitch.HasValue) WriteFloatField(world, "mousePitch", Math.Clamp(reqPitch.Value, -1.55f, 1.55f));
+                    float? appliedYaw = ReadFloatField(world, "mouseYaw");
+                    float? appliedPitch = ReadFloatField(world, "mousePitch");
+
+                    // Optional framing offset on Camera.CameraOffset.Translation (useful for inspecting hands/feet/props)
+                    float? offX = body.Value<float?>("offsetX");
+                    float? offY = body.Value<float?>("offsetY");
+                    float? offZ = body.Value<float?>("offsetZ");
+                    object offsetObj = null;
+                    var offsetField = camType.GetField("CameraOffset", baseFlags);
+                    if (offsetField?.GetValue(mainCamera) is ModelTransform mt)
+                    {
+                        if (offX.HasValue || offY.HasValue || offZ.HasValue)
+                        {
+                            mt.Translation.Set(
+                                offX ?? mt.Translation.X,
+                                offY ?? mt.Translation.Y,
+                                offZ ?? mt.Translation.Z);
+                        }
+                        offsetObj = new { x = mt.Translation.X, y = mt.Translation.Y, z = mt.Translation.Z };
+                    }
+
+                    return new
+                    {
+                        cameraMode = appliedMode.ToString(),
+                        value = (int)appliedMode,
+                        distance = appliedDist,
+                        minDistance = minDist,
+                        maxDistance = maxDist,
+                        fovDegrees = appliedFovDeg,
+                        yaw = appliedYaw,
+                        pitch = appliedPitch,
+                        offset = offsetObj
+                    };
+                }
+
+                private static float? ReadFloatField(object obj, string name)
+                {
+                    var flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+                    var fi = obj.GetType().GetField(name, flags);
+                    if (fi == null) return null;
+                    var v = fi.GetValue(obj);
+                    if (v is float f) return f;
+                    if (v is int i) return i;
+                    return null;
+                }
+
+                private static void WriteFloatField(object obj, string name, float value)
+                {
+                    var flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+                    var fi = obj.GetType().GetField(name, flags);
+                    if (fi == null) return;
+                    if (fi.FieldType == typeof(float)) fi.SetValue(obj, value);
+                    else if (fi.FieldType == typeof(int)) fi.SetValue(obj, (int)Math.Round(value));
+                }
+
+                [MethodImpl(MethodImplOptions.NoInlining)]
+                private static object SetWindowSizeOnClient(object capiObj, JObject body)
+                {
+                    int reqW = body.Value<int?>("width") ?? throw new ArgumentException("Missing 'width' for set_window_size (e.g. {\"width\":1280,\"height\":720}).");
+                    int reqH = body.Value<int?>("height") ?? throw new ArgumentException("Missing 'height' for set_window_size (e.g. {\"width\":1280,\"height\":720}).");
+                    int w = Math.Clamp(reqW, 256, 3840);
+                    int h = Math.Clamp(reqH, 240, 2160);
+
+                    var platform = ResolveScreenManagerPlatform(capiObj);
+                    // Exit maximized/fullscreen state when possible so ClientSize resize takes effect cleanly.
+                    try
+                    {
+                        var winField = platform.GetType().GetField("window", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                        var win = winField?.GetValue(platform);
+                        var stateProp = win?.GetType().GetProperty("WindowState", BindingFlags.Instance | BindingFlags.Public);
+                        if (stateProp != null && stateProp.CanWrite && stateProp.PropertyType.IsEnum)
+                        {
+                            var normalVal = Enum.ToObject(stateProp.PropertyType, 0);
+                            stateProp.SetValue(win, normalVal);
+                        }
+                    }
+                    catch { }
+
+                    var setSizeMi = platform.GetType().GetMethod("SetWindowSize", BindingFlags.Instance | BindingFlags.Public, null, new[] { typeof(int), typeof(int) }, null)
+                                    ?? throw new MissingMethodException("Platform.SetWindowSize(int, int) was not found.");
+                    setSizeMi.Invoke(platform, new object[] { w, h });
+
+                    var capi = (ICoreClientAPI)capiObj;
+                    return new
+                    {
+                        requestedWidth = w,
+                        requestedHeight = h,
+                        frameWidth = capi.Render.FrameWidth,
+                        frameHeight = capi.Render.FrameHeight
+                    };
+                }
+
+                private static object ResolveScreenManagerPlatform(object capiObj = null)
+                {
+                    if (capiObj is ICoreClientAPI capi && capi.World != null)
+                    {
+                        var worldPlatField = capi.World.GetType().GetField("Platform", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                        var worldPlatProp = capi.World.GetType().GetProperty("Platform", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                        var worldPlat = worldPlatField != null ? worldPlatField.GetValue(capi.World) : worldPlatProp?.GetValue(capi.World);
+                        if (worldPlat != null) return worldPlat;
+                    }
+
+                    Type smType = null;
+                    foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+                    {
+                        smType = asm.GetType("Vintagestory.Client.ScreenManager", false)
+                                 ?? asm.GetType("Vintagestory.Client.NoObf.ScreenManager", false);
+                        if (smType != null) break;
+                    }
+                    if (smType == null)
+                        throw new MissingMethodException("Neither ClientMain.Platform nor ScreenManager was found.");
+
+                    var platformProp = smType.GetProperty("Platform", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                    var platformField = smType.GetField("Platform", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                    return (platformProp != null ? platformProp.GetValue(null) : platformField?.GetValue(null))
+                           ?? throw new InvalidOperationException("ScreenManager.Platform is null.");
+                }
+
                 private const int HandInteractStartHeldItemUse = 0; // EnumHandInteractNw.StartHeldItemUse (namespace moved in 1.22+)
                 private const int HandInteractCancelHeldItemUse = 1; // EnumHandInteractNw.CancelHeldItemUse
                 private const int HandInteractStopHeldItemUse = 2; // EnumHandInteractNw.StopHeldItemUse
@@ -2738,44 +2938,207 @@ public static class DebugBridgeModTemplate
                         }
                     }
 
-                    private static object GrabScreenshotCrossVersion(ICoreClientAPI capi, int w, int h, bool scaleScreenshot, bool flip)
+                    public void Dispose() { }
+                }
+
+                private Task<object> HandleRecordAsync(JObject body)
+                {
+                    if (_capiObj == null)
                     {
-                        var argTypes = new[] { typeof(int), typeof(int), typeof(bool), typeof(bool), typeof(bool) };
-                        var args = new object[] { w, h, scaleScreenshot, flip, false };
+                        return Task.FromResult(ErrorPayload("record requires a client bridge (mode='client' or 'multiplayer' with side='client')."));
+                    }
 
-                        // Path A: 1.22.7+ / 1.23.0+ IRenderAPI.GrabScreenshot
-                        var renderMi = capi.Render.GetType().GetMethod("GrabScreenshot", BindingFlags.Instance | BindingFlags.Public, null, argTypes, null);
-                        if (renderMi != null)
-                        {
-                            return renderMi.Invoke(capi.Render, args);
-                        }
+                    var framesDir = body.Value<string>("framesDir");
+                    if (string.IsNullOrWhiteSpace(framesDir))
+                    {
+                        return Task.FromResult(ErrorPayload("Missing required 'framesDir'."));
+                    }
 
-                        // Path B: 1.21.x ScreenManager.Platform.GrabScreenshot fallback
-                        Type smType = null;
-                        foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
-                        {
-                            smType = asm.GetType("Vintagestory.Client.NoObf.ScreenManager", false);
-                            if (smType != null) break;
-                        }
-                        if (smType == null)
-                        {
-                            throw new MissingMethodException("Neither IRenderAPI.GrabScreenshot nor ScreenManager.Platform.GrabScreenshot was found.");
-                        }
+                    double durationSeconds = Math.Clamp(body.Value<double?>("durationSeconds") ?? 10.0, 0.5, 60.0);
+                    int fps = Math.Clamp(body.Value<int?>("fps") ?? 8, 1, 30);
+                    int? width = body.Value<int?>("width") ?? 1280;
+                    int? height = body.Value<int?>("height") ?? 720;
+                    bool scaleScreenshot = body.Value<bool?>("scaleScreenshot") ?? true;
+                    bool flip = body.Value<bool?>("flip") ?? true;
+                    return RecordVideoOnClientAsync(_capiObj, framesDir, durationSeconds, fps, width, height, scaleScreenshot, flip);
+                }
 
-                        var platformProp = smType.GetProperty("Platform", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
-                        var platformField = smType.GetField("Platform", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
-                        var platform = platformProp != null ? platformProp.GetValue(null) : platformField?.GetValue(null);
-                        if (platform == null)
-                        {
-                            throw new InvalidOperationException("ScreenManager.Platform is null.");
-                        }
+                [MethodImpl(MethodImplOptions.NoInlining)]
+                private async Task<object> RecordVideoOnClientAsync(
+                    object capiObj,
+                    string framesDir,
+                    double durationSeconds,
+                    int fps,
+                    int? width,
+                    int? height,
+                    bool scaleScreenshot,
+                    bool flip)
+                {
+                    var capi = (ICoreClientAPI)capiObj;
+                    Directory.CreateDirectory(framesDir);
+                    var tcs = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    var renderer = new MultiFrameCaptureRenderer(capi, framesDir, durationSeconds, fps, width, height, scaleScreenshot, flip, tcs, OkPayload, ErrorPayload);
 
-                        var platMi = platform.GetType().GetMethod("GrabScreenshot", BindingFlags.Instance | BindingFlags.Public, null, argTypes, null)
-                                     ?? throw new MissingMethodException("Platform.GrabScreenshot(int,int,bool,bool,bool) not found.");
-                        return platMi.Invoke(platform, args);
+                    capi.Event.EnqueueMainThreadTask(() =>
+                    {
+                        try
+                        {
+                            capi.Event.RegisterRenderer(renderer, EnumRenderStage.Done, "vsmodbridge-record");
+                        }
+                        catch (Exception ex)
+                        {
+                            tcs.TrySetResult(ErrorPayload(ex.Message, ex.GetType().Name, ex.StackTrace));
+                        }
+                    }, "vsmodbridge-record-reg");
+
+                    int timeoutMs = (int)Math.Ceiling(durationSeconds * 1000.0) + 15000;
+                    var completed = await Task.WhenAny(tcs.Task, Task.Delay(timeoutMs)).ConfigureAwait(false);
+                    if (completed != tcs.Task)
+                    {
+                        try
+                        {
+                            capi.Event.EnqueueMainThreadTask(() =>
+                                capi.Event.UnregisterRenderer(renderer, EnumRenderStage.Done),
+                                "vsmodbridge-record-cleanup");
+                        }
+                        catch { }
+                        return ErrorPayload($"Video recording timed out after {timeoutMs}ms waiting for rendered frames.", "TimeoutException");
+                    }
+
+                    return await tcs.Task.ConfigureAwait(false);
+                }
+
+                private sealed class MultiFrameCaptureRenderer : IRenderer
+                {
+                    private readonly ICoreClientAPI _capi;
+                    private readonly string _framesDir;
+                    private readonly double _durationMs;
+                    private readonly double _frameIntervalMs;
+                    private readonly int _targetFps;
+                    private readonly int _maxFrames;
+                    private readonly int? _width;
+                    private readonly int? _height;
+                    private readonly bool _scaleScreenshot;
+                    private readonly bool _flip;
+                    private readonly TaskCompletionSource<object> _tcs;
+                    private readonly System.Func<object, object> _ok;
+                    private readonly System.Func<string, string, string, object> _err;
+                    private readonly System.Diagnostics.Stopwatch _sw = new System.Diagnostics.Stopwatch();
+                    private double _nextCaptureMs;
+                    private int _frameCount;
+                    private int _actualWidth;
+                    private int _actualHeight;
+                    private int _done;
+
+                    public double RenderOrder => 1.0;
+                    public int RenderRange => 0;
+
+                    public MultiFrameCaptureRenderer(
+                        ICoreClientAPI capi,
+                        string framesDir,
+                        double durationSeconds,
+                        int fps,
+                        int? width,
+                        int? height,
+                        bool scaleScreenshot,
+                        bool flip,
+                        TaskCompletionSource<object> tcs,
+                        System.Func<object, object> ok,
+                        System.Func<string, string, string, object> err)
+                    {
+                        _capi = capi;
+                        _framesDir = framesDir;
+                        _durationMs = durationSeconds * 1000.0;
+                        _targetFps = fps;
+                        _frameIntervalMs = 1000.0 / fps;
+                        _maxFrames = Math.Max(1, (int)Math.Ceiling(durationSeconds * fps) + 2);
+                        _width = width;
+                        _height = height;
+                        _scaleScreenshot = scaleScreenshot;
+                        _flip = flip;
+                        _tcs = tcs;
+                        _ok = ok;
+                        _err = err;
+                    }
+
+                    public void OnRenderFrame(float deltaTime, EnumRenderStage stage)
+                    {
+                        if (Volatile.Read(ref _done) != 0) return;
+                        if (!_sw.IsRunning) _sw.Start();
+
+                        double elapsedMs = _sw.Elapsed.TotalMilliseconds;
+                        try
+                        {
+                            if (_frameCount < _maxFrames && elapsedMs >= _nextCaptureMs)
+                            {
+                                int w = Math.Clamp(_width ?? _capi.Render.FrameWidth, 64, 3840);
+                                int h = Math.Clamp(_height ?? _capi.Render.FrameHeight, 64, 2160);
+                                var bitmapObj = GrabScreenshotCrossVersion(_capi, w, h, _scaleScreenshot, _flip);
+                                if (!(bitmapObj is BitmapRef bitmap))
+                                {
+                                    throw new InvalidOperationException("GrabScreenshot returned null or unexpected type.");
+                                }
+
+                                using (bitmap)
+                                {
+                                    _actualWidth = bitmap.Width;
+                                    _actualHeight = bitmap.Height;
+                                    _frameCount++;
+                                    var framePath = Path.Combine(_framesDir, $"frame_{_frameCount:D5}.png");
+                                    bitmap.Save(framePath);
+                                }
+
+                                _nextCaptureMs = Math.Max(_nextCaptureMs + _frameIntervalMs, _sw.Elapsed.TotalMilliseconds);
+                            }
+
+                            if (elapsedMs >= _durationMs || _frameCount >= _maxFrames)
+                            {
+                                if (Interlocked.Exchange(ref _done, 1) != 0) return;
+                                try { _capi.Event.UnregisterRenderer(this, EnumRenderStage.Done); } catch { }
+
+                                double actualDurationSeconds = Math.Max(0.001, _sw.Elapsed.TotalSeconds);
+                                double actualFps = Math.Round(_frameCount / actualDurationSeconds, 2);
+                                _tcs.TrySetResult(_ok(new
+                                {
+                                    framesDir = _framesDir,
+                                    frameCount = _frameCount,
+                                    width = _actualWidth,
+                                    height = _actualHeight,
+                                    targetFps = _targetFps,
+                                    durationSeconds = Math.Round(_durationMs / 1000.0, 2),
+                                    actualDurationSeconds = Math.Round(actualDurationSeconds, 2),
+                                    actualFps
+                                }));
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            if (Interlocked.Exchange(ref _done, 1) != 0) return;
+                            try { _capi.Event.UnregisterRenderer(this, EnumRenderStage.Done); } catch { }
+                            _tcs.TrySetResult(_err(ex.Message, ex.GetType().Name, ex.StackTrace));
+                        }
                     }
 
                     public void Dispose() { }
+                }
+
+                private static object GrabScreenshotCrossVersion(ICoreClientAPI capi, int w, int h, bool scaleScreenshot, bool flip)
+                {
+                    var argTypes = new[] { typeof(int), typeof(int), typeof(bool), typeof(bool), typeof(bool) };
+                    var args = new object[] { w, h, scaleScreenshot, flip, false };
+
+                    // Path A: 1.22.7+ / 1.23.0+ IRenderAPI.GrabScreenshot
+                    var renderMi = capi.Render.GetType().GetMethod("GrabScreenshot", BindingFlags.Instance | BindingFlags.Public, null, argTypes, null);
+                    if (renderMi != null)
+                    {
+                        return renderMi.Invoke(capi.Render, args);
+                    }
+
+                    // Path B: 1.21.x ScreenManager.Platform.GrabScreenshot fallback
+                    var platform = ResolveScreenManagerPlatform(capi);
+                    var platMi = platform.GetType().GetMethod("GrabScreenshot", BindingFlags.Instance | BindingFlags.Public, null, argTypes, null)
+                                 ?? throw new MissingMethodException("Platform.GrabScreenshot(int,int,bool,bool,bool) not found.");
+                    return platMi.Invoke(platform, args);
                 }
 
                 private ItemStack CreateItemStack(string itemCode, string blockCode, int stackSize, string attributesJson)

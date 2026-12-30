@@ -13,7 +13,7 @@ public sealed class DebugBridgeTools(DebugBridgeSessionService service)
     [McpServerTool(Name = "vs_debug_session", Title = "Interactive Vintage Story Sandbox Debug Session")]
     [Description("Start, inspect, interact with, probe tooltips, read live logs from, and stop an isolated loopback Vintage Story debug session (server default, client, or multiplayer).")]
     public async Task<string> DebugSession(
-        [Description("Action to perform: start, status, exec, inspect, probe_tooltip, interact, wait_ticks, screenshot, logs, or stop.")]
+        [Description("Action to perform: start, status, exec, inspect, probe_tooltip, interact, wait_ticks, screenshot, record, logs, or stop.")]
         string action,
         [Description("Active session ID returned by action='start' (required for all actions except start).")]
         string? sessionId = null,
@@ -27,9 +27,9 @@ public sealed class DebugBridgeTools(DebugBridgeSessionService service)
         string side = "auto",
         [Description("Slash command or chat message for action='exec'.")]
         string? command = null,
-        [Description("Target for action='inspect' (world, player, block, entities, weather, inventory, container, recipes, codes) or kind for action='interact' (spawn_item, give_item, drop_active, held_interact, set_block, break_block, insert_slot, move_slot, craft_grid, interact_entity, attack_entity, set_active_slot, interact_block, teleport, look_at, set_block_entity_attr, list_guis, close_guis, read_gui, click_button, confirm_character, open_gui, trigger_hotkey).")]
+        [Description("Target for action='inspect' (world, player, block, entities, weather, inventory, container, recipes, codes) or kind for action='interact' (spawn_item, give_item, drop_active, held_interact, set_block, break_block, insert_slot, move_slot, craft_grid, interact_entity, attack_entity, set_active_slot, interact_block, teleport, look_at, set_block_entity_attr, list_guis, close_guis, read_gui, click_button, confirm_character, open_gui, trigger_hotkey, set_camera_mode, set_window_size).")]
         string? target = null,
-        [Description("Optional JSON object string with action-specific parameters (e.g. coordinates, itemCode, stackSize, attributesJson, holdDurationMs for held_interact, ticks & timeoutMs for wait_ticks, withDebugInfo).")]
+        [Description("Optional JSON object string with action-specific parameters (e.g. coordinates, itemCode, stackSize, attributesJson, holdDurationMs for held_interact, ticks & timeoutMs for wait_ticks, durationSeconds/fps/outputPath for record, mode/distance/fovDegrees/yaw/pitch/offsetX/Y/Z for set_camera_mode, width/height for set_window_size, withDebugInfo).")]
         string? payloadJson = null,
         [Description("Also add the install's configured modPaths via --addModPath (default false).")]
         bool includeInstalledModpack = false,
@@ -59,7 +59,7 @@ public sealed class DebugBridgeTools(DebugBridgeSessionService service)
             includeInstalledModpack, extraModPathsCsv, buildCode, keepLogs, timeoutSeconds,
             maxLifetimeSeconds, autoOpClient, worldName, cancellationToken).ConfigureAwait(false);
         return result is null
-            ? $"ERROR: Unsupported action '{action}'. Use start, status, exec, inspect, probe_tooltip, interact, wait_ticks, screenshot, logs, or stop."
+            ? $"ERROR: Unsupported action '{action}'. Use start, status, exec, inspect, probe_tooltip, interact, wait_ticks, screenshot, record, logs, or stop."
             : FormatResult(result);
     }
 
@@ -115,6 +115,7 @@ public sealed class DebugBridgeTools(DebugBridgeSessionService service)
             ["interact"] = () => DispatchInteractAsync(sid, target, payload, side, cancellationToken),
             ["wait_ticks"] = () => Wrap(service.WaitTicksAsync(sid, payload?.Value<int?>("ticks") ?? 10, side, cancellationToken, payload?.Value<int?>("timeoutMs"))),
             ["screenshot"] = () => Wrap(service.CaptureScreenshotAsync(sid, payload?.Value<string>("outputPath"), payload, cancellationToken)),
+            ["record"] = () => Wrap(service.RecordVideoAsync(sid, payload?.Value<string>("outputPath"), payload, cancellationToken)),
             ["logs"] = () => Task.FromResult<DebugSessionActionResult?>(service.GetLogs(sid)),
             ["stop"] = () => Wrap(service.StopSessionAsync(sid, cancellationToken))
         };
