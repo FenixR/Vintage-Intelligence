@@ -4,6 +4,18 @@ All notable changes to **VSModToolkit** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses [Semantic Versioning](https://semver.org/).
 
+## [0.3.2] - 2026-12-30
+
+### Changed
+- **Vintage Story `1.22.8` & `1.23.0-rc.1` Baseline:** Updated active defaults, tool descriptions, skills, docs, and ModDB metadata from `1.22.7` / `1.23.0-pre` to `1.22.8` and `1.23.0-rc.1`.
+
+### Added
+- **3 New `PORT-123-*` Migration Rules:** Added `PORT-123-NETWORK-OBSOLETE`, `PORT-123-GUI-RANGE-OBSOLETE`, and `PORT-123-REMOVED-TYPES` derived from the live `1.22.8 -> 1.23.0-rc.1` diff.
+- **Install Integrity Guard (`vs_diff_versions`):** Added `EnsureInstallIntact` fail-fast check when a registered install lacks `VintagestoryAPI.dll`.
+
+### Fixed
+- **`VINTAGE_STORY` Env Var Propagation (`vs_validate_mod` / `vs_package_mod`):** `ModValidatorService.TryBuildCsproj` now sets `psi.Environment["VINTAGE_STORY"] = gamePath` so `.csproj` files referencing `$(VINTAGE_STORY)` build cleanly even when the caller's environment variable is unset.
+
 ## [0.3.1] - 2026-12-30
 
 ### Added

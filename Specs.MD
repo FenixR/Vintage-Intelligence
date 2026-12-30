@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-30  
 **Target Runtime:** `.NET 10.0` (`net10.0`; cross-TFM bridge/dumper support for `net8.0` / VS `1.21.x`)  
-**Version / Tools:** `v0.3.1` (`15` MCP/CLI tools)  
+**Version / Tools:** `v0.3.2` (`15` MCP/CLI tools)  
 **Status:** Active (`[Current]` contract)
 
 ---
