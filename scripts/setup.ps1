@@ -1,5 +1,6 @@
 param(
-    [string[]]$GamePaths = @()
+    [string[]]$GamePaths = @(),
+    [switch]$InstallFfmpeg
 )
 
 $ErrorActionPreference = 'Stop'
@@ -25,6 +26,34 @@ foreach ($gp in $GamePaths) {
     } else {
         Write-Warning "[setup] Skipping missing path: $gp"
     }
+}
+
+if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+    $shouldInstall = $InstallFfmpeg.IsPresent
+    if (-not $shouldInstall -and [Environment]::UserInteractive -and -not $env:CI) {
+        $answer = Read-Host "[setup] Optional: install ffmpeg for vs_debug_session video capture (action='record')? [y/N]"
+        $shouldInstall = ($answer -match '^(y|yes)$')
+    }
+
+    if ($shouldInstall) {
+        if ($IsWindows -or $env:OS -eq 'Windows_NT') {
+            if (Get-Command winget -ErrorAction SilentlyContinue) {
+                Write-Host "[setup] Installing ffmpeg via winget..."
+                winget install --id Gyan.FFmpeg -e --source winget --accept-package-agreements --accept-source-agreements
+                if ($LASTEXITCODE -ne 0) {
+                    Write-Warning "[setup] winget ffmpeg install returned exit code $LASTEXITCODE."
+                }
+            } else {
+                Write-Warning "[setup] winget not found. Install ffmpeg manually and add it to PATH (or set VSMOD_FFMPEG_PATH)."
+            }
+        } else {
+            Write-Host "[setup] Install ffmpeg with your package manager (e.g. 'brew install ffmpeg' or 'sudo apt install ffmpeg')."
+        }
+    } else {
+        Write-Host "[setup] Skipping optional ffmpeg install (video capture requires ffmpeg on PATH or VSMOD_FFMPEG_PATH)."
+    }
+} else {
+    Write-Host "[setup] Found ffmpeg: $((Get-Command ffmpeg).Source)"
 }
 
 Write-Host "[setup] Complete."

@@ -543,19 +543,209 @@ public sealed class DebugBridgeSessionService
         return ToActionResult("screenshot", sessionId, "client", resp);
     }
 
-    internal static string ResolveAndValidateScreenshotPath(string sessionId, string? outputPath, VsInstallProfile? profile)
+    public async Task<DebugSessionActionResult> RecordVideoAsync(
+        string sessionId,
+        string? outputPath = null,
+        JObject? options = null,
+        CancellationToken cancellationToken = default)
     {
+        var (desc, err) = LoadLiveDescriptor(sessionId);
+        if (desc is null)
+            return new DebugSessionActionResult(false, "record", sessionId, err!);
+
+        if (!TryValidateVideoRequest(desc, sessionId, outputPath, out var ffmpegPath, out var targetPath, out var failResult))
+            return failResult!;
+
+        double durationSeconds = Math.Clamp(options?.Value<double?>("durationSeconds") ?? 10.0, 0.5, 60.0);
+        bool keepFrames = options?.Value<bool?>("keepFrames") ?? false;
+        var framesDir = CreateTempFramesDirectory(targetPath);
+
+        try
+        {
+            var body = options is null ? new JObject() : (JObject)options.DeepClone();
+            body["framesDir"] = framesDir;
+            body["durationSeconds"] = durationSeconds;
+            var resp = await _httpClient.SendAsync(desc.ClientPort!.Value, desc.Token, "POST", "/record", body, TimeSpan.FromSeconds(durationSeconds + 30.0), cancellationToken).ConfigureAwait(false);
+            var captureResult = ToActionResult("record", sessionId, "client", resp);
+            return captureResult.IsSuccess && captureResult.Data is JObject captureData
+                ? await EncodeCapturedFramesAsync(sessionId, captureData, framesDir, targetPath, ffmpegPath, keepFrames, cancellationToken).ConfigureAwait(false)
+                : captureResult;
+        }
+        finally
+        {
+            TryDeleteDirectory(framesDir, keepFrames);
+        }
+    }
+
+    private bool TryValidateVideoRequest(
+        DebugSessionDescriptor desc,
+        string sessionId,
+        string? outputPath,
+        out string ffmpegPath,
+        out string targetPath,
+        out DebugSessionActionResult? failure)
+    {
+        ffmpegPath = "";
+        targetPath = "";
+        if (string.Equals(desc.Mode, "server", StringComparison.OrdinalIgnoreCase) || !desc.ClientPort.HasValue)
+        {
+            failure = new DebugSessionActionResult(false, "record", sessionId, "record requires a client bridge (mode='client' or 'multiplayer').");
+            return false;
+        }
+
+        var resolvedFfmpeg = ResolveFfmpegPath();
+        if (resolvedFfmpeg is null)
+        {
+            failure = new DebugSessionActionResult(false, "record", sessionId, "ffmpeg was not found on PATH (or VSMOD_FFMPEG_PATH). Install it with 'winget install --id Gyan.FFmpeg -e' or rerun scripts/setup.ps1 -InstallFfmpeg.");
+            return false;
+        }
+
+        VsInstallProfile? profile = null;
+        try { profile = _registry.ResolveInstall(desc.TargetVersion); }
+        catch { /* Fall back to OS-level protected-path checks. */ }
+
+        try
+        {
+            targetPath = ResolveAndValidateVideoPath(sessionId, outputPath, profile);
+            ffmpegPath = resolvedFfmpeg;
+            failure = null;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            failure = new DebugSessionActionResult(false, "record", sessionId, ex.Message);
+            return false;
+        }
+    }
+
+    private static string CreateTempFramesDirectory(string targetPath)
+    {
+        var targetDir = Path.GetDirectoryName(targetPath) ?? Directory.GetCurrentDirectory();
+        Directory.CreateDirectory(targetDir);
+        var framesDir = Path.Combine(targetDir, $".vsmod_frames_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(framesDir);
+        return framesDir;
+    }
+
+    private static void TryDeleteDirectory(string path, bool keep)
+    {
+        if (keep || !Directory.Exists(path)) return;
+        try { Directory.Delete(path, recursive: true); } catch { }
+    }
+
+    private static async Task<DebugSessionActionResult> EncodeCapturedFramesAsync(
+        string sessionId,
+        JObject captureData,
+        string framesDir,
+        string targetPath,
+        string ffmpegPath,
+        bool keepFrames,
+        CancellationToken cancellationToken)
+    {
+        int frameCount = captureData.Value<int?>("frameCount") ?? 0;
+        if (frameCount <= 0)
+            return new DebugSessionActionResult(false, "record", sessionId, "No frames were captured during recording.");
+
+        double actualFps = Math.Max(0.5, captureData.Value<double?>("actualFps") ?? 5.0);
+        var encodeError = await RunFfmpegAsync(ffmpegPath, BuildFfmpegArguments(framesDir, actualFps, targetPath), cancellationToken).ConfigureAwait(false);
+        if (encodeError is not null)
+        {
+            try { if (File.Exists(targetPath)) File.Delete(targetPath); } catch { }
+            return new DebugSessionActionResult(false, "record", sessionId, $"ffmpeg encoding failed: {encodeError}");
+        }
+
+        var bytes = new FileInfo(targetPath).Length;
+        var data = (JObject)captureData.DeepClone();
+        data["path"] = targetPath;
+        data["bytes"] = bytes;
+        data["ffmpegPath"] = ffmpegPath;
+        if (!keepFrames) data.Remove("framesDir");
+        return new DebugSessionActionResult(true, "record", sessionId, $"Recorded {frameCount} frames to '{targetPath}' ({bytes} bytes).", data);
+    }
+
+    internal static string? ResolveFfmpegPath(string? overridePath = null, string? pathEnvOverride = null)
+    {
+        var candidate = overridePath ?? Environment.GetEnvironmentVariable("VSMOD_FFMPEG_PATH");
+        if (!string.IsNullOrWhiteSpace(candidate))
+            return File.Exists(candidate) ? Path.GetFullPath(candidate) : null;
+
+        var pathEnv = pathEnvOverride ?? Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
+        var exeNames = OperatingSystem.IsWindows() ? new[] { "ffmpeg.exe", "ffmpeg.cmd", "ffmpeg" } : new[] { "ffmpeg" };
+        return FindExecutableOnPath(pathEnv, exeNames);
+    }
+
+    private static string? FindExecutableOnPath(string pathEnv, string[] exeNames)
+    {
+        foreach (var dir in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var found = exeNames.Select(exe => Path.Combine(dir, exe)).FirstOrDefault(File.Exists);
+            if (found is not null) return found;
+        }
+        return null;
+    }
+
+    internal static string BuildFfmpegArguments(string framesDir, double fps, string outputPath)
+    {
+        var inputPattern = Path.Combine(framesDir, "frame_%05d.png");
+        var fpsStr = fps.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+        const string evenScaleFilter = "scale=trunc(iw/2)*2:trunc(ih/2)*2";
+        return outputPath.EndsWith(".webm", StringComparison.OrdinalIgnoreCase)
+            ? $"-y -framerate {fpsStr} -i \"{inputPattern}\" -vf \"{evenScaleFilter}\" -c:v libvpx-vp9 -pix_fmt yuv420p \"{outputPath}\""
+            : $"-y -framerate {fpsStr} -i \"{inputPattern}\" -vf \"{evenScaleFilter}\" -c:v libx264 -pix_fmt yuv420p -movflags +faststart \"{outputPath}\"";
+    }
+
+    private static async Task<string?> RunFfmpegAsync(string ffmpegPath, string arguments, CancellationToken cancellationToken)
+    {
+        using var proc = new Process
+        {
+            StartInfo = new ProcessStartInfo
+            {
+                FileName = ffmpegPath,
+                Arguments = arguments,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            }
+        };
+        if (!proc.Start())
+            return "Failed to start ffmpeg process.";
+
+        var stderrTask = proc.StandardError.ReadToEndAsync(cancellationToken);
+        var stdoutTask = proc.StandardOutput.ReadToEndAsync(cancellationToken);
+        await proc.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+        var stderr = await stderrTask.ConfigureAwait(false);
+        _ = await stdoutTask.ConfigureAwait(false);
+        return proc.ExitCode == 0 ? null : $"exit code {proc.ExitCode}: {stderr.Trim()}";
+    }
+
+    internal static string ResolveAndValidateScreenshotPath(string sessionId, string? outputPath, VsInstallProfile? profile) =>
+        ResolveAndValidateMediaPath(sessionId, outputPath, profile, "vs-screenshots", "Screenshot", ".png");
+
+    internal static string ResolveAndValidateVideoPath(string sessionId, string? outputPath, VsInstallProfile? profile) =>
+        ResolveAndValidateMediaPath(sessionId, outputPath, profile, "vs-videos", "Video", ".mp4", ".webm");
+
+    private static string ResolveAndValidateMediaPath(
+        string sessionId,
+        string? outputPath,
+        VsInstallProfile? profile,
+        string defaultFolder,
+        string label,
+        params string[] allowedExtensions)
+    {
+        var defaultExt = allowedExtensions[0];
         var target = string.IsNullOrWhiteSpace(outputPath)
             ? Path.Combine(
                 Directory.GetCurrentDirectory(),
                 "temp",
-                "vs-screenshots",
-                $"{ToolkitPaths.SanitizeVersionId(sessionId)}_{DateTime.UtcNow:yyyyMMdd_HHmmss}.png")
+                defaultFolder,
+                $"{ToolkitPaths.SanitizeVersionId(sessionId)}_{DateTime.UtcNow:yyyyMMdd_HHmmss}{defaultExt}")
             : Path.GetFullPath(outputPath.Trim());
 
-        if (!target.EndsWith(".png", StringComparison.OrdinalIgnoreCase))
+        if (!allowedExtensions.Any(ext => target.EndsWith(ext, StringComparison.OrdinalIgnoreCase)))
         {
-            throw new InvalidOperationException($"Screenshot outputPath '{target}' must end with '.png'.");
+            var extList = string.Join(" or ", allowedExtensions.Select(e => $"'{e}'"));
+            throw new InvalidOperationException($"{label} outputPath '{target}' must end with {extList}.");
         }
 
         var targetDir = Path.GetDirectoryName(target) ?? target;
@@ -668,7 +858,8 @@ public sealed class DebugBridgeSessionService
         "interact:held_interact", "interact:set_active_slot", "interact:look_at",
         "interact:list_guis", "interact:close_guis", "interact:read_gui",
         "interact:click_button", "interact:confirm_character", "interact:open_gui",
-        "interact:trigger_hotkey"
+        "interact:trigger_hotkey",
+        "interact:set_camera_mode"
     };
 
     internal static int? ResolveTargetPort(DebugSessionDescriptor desc, string actionHint, string side, out string resolvedSide, out string? error)
