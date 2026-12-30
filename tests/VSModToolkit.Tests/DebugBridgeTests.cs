@@ -1149,4 +1149,75 @@ public sealed class DebugBridgeTests : IDisposable
             "client", Path.Combine(_paths.SandboxRunsDirectory, "ephemeral"), _paths.SandboxClientDataDirectory, "client-persist", keepLogs: false, keepWorld: false);
         Assert.False(File.Exists(saveFile));
     }
+
+    [Fact]
+    public void DebugBridgeModTemplate_AndToolDescription_ExposeGameplayExpansionHandlers()
+    {
+        var source = DebugBridgeModTemplate.BuildSourceCode();
+        Assert.Contains("ResolveBlockEntityInventory", source);
+        Assert.Contains("IBlockEntityContainer", source);
+        Assert.Contains("InspectContainer", source);
+        Assert.Contains("\"container\" => InspectContainer", source);
+        Assert.Contains("HandleCraftGrid", source);
+        Assert.Contains("case \"craft_grid\":", source);
+        Assert.Contains("HandleMoveSlot", source);
+        Assert.Contains("case \"move_slot\":", source);
+        Assert.Contains("HandleInteractEntity", source);
+        Assert.Contains("case \"interact_entity\":", source);
+        Assert.Contains("HandleAttackEntity", source);
+        Assert.Contains("case \"attack_entity\":", source);
+        Assert.Contains("FindMatchingRecipe", source);
+        Assert.Contains("ActivateSlot", source);
+        Assert.Contains("ReceiveDamage", source);
+
+        var method = typeof(DebugBridgeTools).GetMethod(nameof(DebugBridgeTools.DebugSession))!;
+        var targetParam = method.GetParameters().First(p => p.Name == "target");
+        var desc = targetParam.GetCustomAttributes(typeof(System.ComponentModel.DescriptionAttribute), false)
+            .Cast<System.ComponentModel.DescriptionAttribute>()
+            .Single().Description;
+        foreach (var expected in new[] { "container", "craft_grid", "move_slot", "interact_entity", "attack_entity" })
+        {
+            Assert.Contains(expected, desc);
+        }
+    }
+
+    [Theory]
+    [InlineData("server", "interact:craft_grid", "server")]
+    [InlineData("server", "interact:move_slot", "server")]
+    [InlineData("server", "interact:interact_entity", "server")]
+    [InlineData("server", "interact:attack_entity", "server")]
+    [InlineData("server", "inspect:container", "server")]
+    [InlineData("client", "interact:craft_grid", "client")]
+    [InlineData("multiplayer", "interact:craft_grid", "server")]
+    [InlineData("multiplayer", "interact:move_slot", "server")]
+    [InlineData("multiplayer", "interact:interact_entity", "server")]
+    [InlineData("multiplayer", "interact:attack_entity", "server")]
+    [InlineData("multiplayer", "inspect:container", "server")]
+    public void ResolveTargetPort_RoutesNewGameplayActionsToAuthoritativeSide(string mode, string actionHint, string expectedSide)
+    {
+        var desc = new DebugSessionDescriptor(
+            SessionId: "s1",
+            Pid: 1,
+            CompanionPid: mode == "multiplayer" ? 2 : null,
+            Mode: mode,
+            TargetVersion: "1.23.0",
+            ModId: null,
+            ModSide: null,
+            ServerPort: mode == "client" ? null : 5001,
+            ClientPort: mode == "server" ? null : (mode == "multiplayer" ? 5002 : 5001),
+            Token: "tok",
+            RunDir: _tempRoot,
+            DataPath: _tempRoot,
+            LogPath: _tempRoot,
+            ClientLogPath: null,
+            ClientWorldName: null,
+            CreatedUtc: DateTime.UtcNow,
+            ExpiresAtUtc: DateTime.UtcNow.AddMinutes(5),
+            KeepLogs: false);
+
+        var port = DebugBridgeSessionService.ResolveTargetPort(desc, actionHint, "auto", out var resolvedSide, out var error);
+        Assert.Null(error);
+        Assert.Equal(expectedSide, resolvedSide);
+        Assert.Equal(5001, port);
+    }
 }

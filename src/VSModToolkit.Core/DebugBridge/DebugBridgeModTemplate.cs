@@ -685,6 +685,7 @@ public static class DebugBridgeModTemplate
                         "entities" => InspectEntities(body),
                         "weather" => InspectWeather(body),
                         "inventory" => InspectInventory(body.Value<string>("playerName")),
+                        "container" => InspectContainer(body.Value<int?>("x") ?? 0, body.Value<int?>("y") ?? 0, body.Value<int?>("z") ?? 0),
                         "recipes" => InspectRecipes(body),
                         "codes" => InspectCodes(body),
                         _ => throw new ArgumentException($"Unsupported inspect target '{target}'.")
@@ -1278,9 +1279,7 @@ public static class DebugBridgeModTemplate
                                 var pos = new BlockPos(body.Value<int?>("x") ?? 0, body.Value<int?>("y") ?? 0, body.Value<int?>("z") ?? 0);
                                 var be = _api.World.BlockAccessor.GetBlockEntity(pos)
                                          ?? throw new InvalidOperationException($"No block entity at ({pos.X},{pos.Y},{pos.Z}).");
-                                var invProp = be.GetType().GetProperty("Inventory", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-                                var inv = invProp?.GetValue(be) as IInventory
-                                          ?? throw new InvalidOperationException($"BlockEntity '{be.GetType().Name}' has no accessible IInventory 'Inventory' property.");
+                                var inv = ResolveBlockEntityInventory(be);
                                 int slotIndex = body.Value<int?>("slotIndex") ?? body.Value<int?>("slot") ?? 0;
                                 if (slotIndex < 0 || slotIndex >= inv.Count)
                                 {
@@ -1302,6 +1301,14 @@ public static class DebugBridgeModTemplate
                                     slot = DescribeSlot(inv[slotIndex])
                                 };
                             }
+                            case "craft_grid":
+                                return HandleCraftGrid(body);
+                            case "move_slot":
+                                return HandleMoveSlot(body);
+                            case "interact_entity":
+                                return HandleInteractEntity(body);
+                            case "attack_entity":
+                                return HandleAttackEntity(body);
                             case "set_active_slot":
                             {
                                 int index = Math.Clamp(body.Value<int?>("index") ?? body.Value<int?>("slotIndex") ?? 0, 0, 9);
@@ -1449,6 +1456,329 @@ public static class DebugBridgeModTemplate
                                 throw new ArgumentException($"Unsupported interact kind '{kind}'.");
                         }
                     });
+                }
+
+                private static IInventory ResolveBlockEntityInventory(BlockEntity be)
+                {
+                    if (be is IBlockEntityContainer container && container.Inventory != null)
+                        return container.Inventory;
+                    var invProp = be.GetType().GetProperty("Inventory", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                    if (invProp?.GetValue(be) is IInventory inv)
+                        return inv;
+                    throw new InvalidOperationException($"BlockEntity '{be.GetType().Name}' does not implement IBlockEntityContainer and has no accessible IInventory 'Inventory' property.");
+                }
+
+                private object InspectContainer(int x, int y, int z)
+                {
+                    var pos = new BlockPos(x, y, z);
+                    var block = _api.World.BlockAccessor.GetBlock(pos);
+                    var be = _api.World.BlockAccessor.GetBlockEntity(pos)
+                             ?? throw new InvalidOperationException($"No block entity at ({x},{y},{z}).");
+                    var inv = ResolveBlockEntityInventory(be);
+                    var slots = new List<object>(inv.Count);
+                    for (int i = 0; i < inv.Count; i++)
+                    {
+                        slots.Add(new
+                        {
+                            slotIndex = i,
+                            stack = inv[i]?.Itemstack != null ? DescribeStack(inv[i].Itemstack) : null
+                        });
+                    }
+                    var tree = new TreeAttribute();
+                    be.ToTreeAttributes(tree);
+                    return new
+                    {
+                        pos = new { x, y, z },
+                        blockCode = block?.Code?.ToString(),
+                        blockEntityType = be.GetType().FullName,
+                        slotCount = inv.Count,
+                        slots,
+                        blockEntityAttributes = tree.ToJsonToken()
+                    };
+                }
+
+                private IInventory ResolveInventorySpec(JObject spec, IPlayer player, out BlockEntity be)
+                {
+                    be = null;
+                    var invName = (spec?.Value<string>("inventory") ?? "").Trim().ToLowerInvariant();
+                    switch (invName)
+                    {
+                        case "hotbar":
+                            return player?.InventoryManager?.GetOwnInventory(GlobalConstants.hotBarInvClassName)
+                                   ?? throw new InvalidOperationException("Player hotbar inventory unavailable.");
+                        case "backpack":
+                            return player?.InventoryManager?.GetOwnInventory(GlobalConstants.backpackInvClassName)
+                                   ?? throw new InvalidOperationException("Player backpack inventory unavailable.");
+                        case "craftinggrid":
+                        case "crafting":
+                            return player?.InventoryManager?.GetOwnInventory(GlobalConstants.craftingInvClassName)
+                                   ?? throw new InvalidOperationException("Player crafting grid inventory unavailable.");
+                        case "container":
+                        {
+                            var pos = new BlockPos(spec.Value<int?>("x") ?? 0, spec.Value<int?>("y") ?? 0, spec.Value<int?>("z") ?? 0);
+                            be = _api.World.BlockAccessor.GetBlockEntity(pos)
+                                 ?? throw new InvalidOperationException($"No block entity at ({pos.X},{pos.Y},{pos.Z}).");
+                            return ResolveBlockEntityInventory(be);
+                        }
+                        default:
+                            throw new ArgumentException($"Unsupported inventory '{invName}'. Use 'hotbar', 'backpack', 'craftinggrid', or 'container'.");
+                    }
+                }
+
+                private static void MarkSlotChanged(IInventory inv, int idx)
+                {
+                    inv.MarkSlotDirty(idx);
+                    if (inv is InventoryBase invBase && inv[idx] != null)
+                        invBase.DidModifyItemSlot(inv[idx]);
+                }
+
+                private object HandleCraftGrid(JObject body)
+                {
+                    var player = ResolvePlayer(body.Value<string>("playerName"))
+                                 ?? throw new InvalidOperationException("No online player found for craft_grid.");
+                    var inv = player.InventoryManager?.GetOwnInventory(GlobalConstants.craftingInvClassName)
+                              ?? throw new InvalidOperationException("Crafting grid inventory unavailable.");
+                    int outputIndex = inv.Count - 1;
+                    bool clearFirst = body.Value<bool?>("clear") ?? false;
+                    if (clearFirst)
+                    {
+                        for (int i = 0; i < outputIndex; i++)
+                        {
+                            inv[i].Itemstack = null;
+                            MarkSlotChanged(inv, i);
+                        }
+                    }
+
+                    if (body["slots"] is JArray slotSpecs)
+                    {
+                        foreach (var tok in slotSpecs)
+                        {
+                            if (tok is not JObject s) continue;
+                            int idx = s.Value<int?>("slotIndex") ?? s.Value<int?>("slot") ?? -1;
+                            if (idx < 0 || idx >= outputIndex)
+                                throw new ArgumentOutOfRangeException($"craft_grid slotIndex {idx} out of range (0..{outputIndex - 1}).");
+                            var itemCode = s.Value<string>("itemCode");
+                            var blockCode = s.Value<string>("blockCode");
+                            if (string.IsNullOrWhiteSpace(itemCode) && string.IsNullOrWhiteSpace(blockCode))
+                            {
+                                inv[idx].Itemstack = null;
+                            }
+                            else
+                            {
+                                inv[idx].Itemstack = CreateItemStack(
+                                    itemCode,
+                                    blockCode,
+                                    s.Value<int?>("count") ?? s.Value<int?>("stackSize") ?? 1,
+                                    s.Value<string>("attributesJson"));
+                            }
+                            MarkSlotChanged(inv, idx);
+                        }
+                    }
+
+                    var findMatch = inv.GetType().GetMethod("FindMatchingRecipe", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                    findMatch?.Invoke(inv, null);
+
+                    var recipeObj = inv.GetType().GetField("MatchingRecipe", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(inv)
+                                    ?? inv.GetType().GetProperty("MatchingRecipe", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(inv);
+                    var matchedRecipe = recipeObj?.GetType().GetProperty("Name")?.GetValue(recipeObj)?.ToString()
+                                        ?? recipeObj?.GetType().GetField("Name")?.GetValue(recipeObj)?.ToString();
+
+                    var outputSlot = inv[outputIndex];
+                    var outputBefore = DescribeSlot(outputSlot);
+                    bool takeOutput = body.Value<bool?>("takeOutput") ?? true;
+                    bool crafted = false;
+                    bool givenToPlayer = false;
+                    bool droppedOverflow = false;
+                    object craftedStack = null;
+
+                    if (takeOutput && outputSlot?.Itemstack != null)
+                    {
+                        var sinkInv = new InventoryGeneric(1, "vsmod-craft-sink", _api);
+                        var sinkSlot = sinkInv[0];
+                        var op = new ItemStackMoveOperation(_api.World, EnumMouseButton.Left, 0, EnumMergePriority.DirectMerge, outputSlot.StackSize)
+                        {
+                            ActingPlayer = player
+                        };
+                        inv.ActivateSlot(outputIndex, sinkSlot, ref op);
+                        if (sinkSlot.Itemstack != null)
+                        {
+                            crafted = true;
+                            craftedStack = DescribeStack(sinkSlot.Itemstack);
+                            givenToPlayer = player.InventoryManager.TryGiveItemstack(sinkSlot.Itemstack, true);
+                            if (sinkSlot.Itemstack != null && sinkSlot.StackSize > 0)
+                            {
+                                _api.World.SpawnItemEntity(sinkSlot.Itemstack, player.Entity.Pos.XYZ);
+                                droppedOverflow = true;
+                            }
+                        }
+                    }
+
+                    if (body.Value<bool?>("clearAfter") ?? false)
+                    {
+                        for (int i = 0; i < outputIndex; i++)
+                        {
+                            inv[i].Itemstack = null;
+                            MarkSlotChanged(inv, i);
+                        }
+                        findMatch?.Invoke(inv, null);
+                    }
+
+                    var inputsAfter = new List<object>();
+                    for (int i = 0; i < outputIndex; i++)
+                    {
+                        if (inv[i]?.Itemstack == null) continue;
+                        inputsAfter.Add(new { slotIndex = i, stack = DescribeStack(inv[i].Itemstack) });
+                    }
+
+                    return new
+                    {
+                        playerName = player.PlayerName,
+                        matchedRecipe,
+                        outputBefore,
+                        crafted,
+                        craftedStack,
+                        givenToPlayer,
+                        droppedOverflow,
+                        inputsAfter,
+                        outputAfter = DescribeSlot(outputSlot)
+                    };
+                }
+
+                private object HandleMoveSlot(JObject body)
+                {
+                    var fromSpec = body["from"] as JObject ?? throw new ArgumentException("Missing 'from' object for move_slot.");
+                    var player = ResolvePlayer(body.Value<string>("playerName"));
+                    var fromInv = ResolveInventorySpec(fromSpec, player, out var fromBe);
+                    int fromIdx = fromSpec.Value<int?>("slotIndex") ?? fromSpec.Value<int?>("slot") ?? 0;
+                    if (fromIdx < 0 || fromIdx >= fromInv.Count)
+                        throw new ArgumentOutOfRangeException($"from.slotIndex {fromIdx} out of range (0..{fromInv.Count - 1}).");
+                    var srcSlot = fromInv[fromIdx];
+
+                    if (body.Value<bool?>("clear") ?? false)
+                    {
+                        srcSlot.Itemstack = null;
+                        MarkSlotChanged(fromInv, fromIdx);
+                        fromBe?.MarkDirty(true);
+                        return new { cleared = true, from = DescribeSlot(srcSlot) };
+                    }
+
+                    var toSpec = body["to"] as JObject ?? throw new ArgumentException("Missing 'to' object for move_slot (or set clear=true).");
+                    var toInv = ResolveInventorySpec(toSpec, player, out var toBe);
+                    int toIdx = toSpec.Value<int?>("slotIndex") ?? toSpec.Value<int?>("slot") ?? 0;
+                    if (toIdx < 0 || toIdx >= toInv.Count)
+                        throw new ArgumentOutOfRangeException($"to.slotIndex {toIdx} out of range (0..{toInv.Count - 1}).");
+                    var dstSlot = toInv[toIdx];
+
+                    int moved = 0;
+                    int? reqCount = body.Value<int?>("count");
+                    if (srcSlot.Itemstack != null)
+                    {
+                        int qty = reqCount.HasValue ? Math.Clamp(reqCount.Value, 1, srcSlot.StackSize) : srcSlot.StackSize;
+                        moved = srcSlot.TryPutInto(_api.World, dstSlot, qty);
+                        if (moved == 0 && !reqCount.HasValue && dstSlot.Itemstack != null)
+                        {
+                            var tmp = dstSlot.Itemstack;
+                            dstSlot.Itemstack = srcSlot.Itemstack;
+                            srcSlot.Itemstack = tmp;
+                            moved = dstSlot.StackSize;
+                        }
+                    }
+
+                    MarkSlotChanged(fromInv, fromIdx);
+                    fromBe?.MarkDirty(true);
+                    MarkSlotChanged(toInv, toIdx);
+                    toBe?.MarkDirty(true);
+
+                    return new
+                    {
+                        moved,
+                        from = DescribeSlot(srcSlot),
+                        to = DescribeSlot(dstSlot)
+                    };
+                }
+
+                private Entity ResolveEntityTarget(JObject body, IPlayer player)
+                {
+                    if (body.Value<long?>("entityId") is long eid)
+                    {
+                        return _api.World.GetEntityById(eid)
+                               ?? throw new InvalidOperationException($"Entity with id {eid} not found.");
+                    }
+
+                    var code = body.Value<string>("code")?.Trim();
+                    if (string.IsNullOrWhiteSpace(code))
+                        throw new ArgumentException("Provide either 'entityId' or 'code'.");
+
+                    var center = body.ContainsKey("x") && body.ContainsKey("y") && body.ContainsKey("z")
+                        ? new Vec3d(body.Value<double>("x"), body.Value<double>("y"), body.Value<double>("z"))
+                        : player?.Entity?.Pos?.XYZ ?? _api.World?.DefaultSpawnPosition?.XYZ ?? new Vec3d(0, 110, 0);
+                    float radius = Math.Clamp(body.Value<float?>("radius") ?? 16f, 1f, 128f);
+                    var found = _api.World.GetEntitiesAround(center, radius, radius) ?? Array.Empty<Entity>();
+                    var target = found
+                        .Where(e => e?.Code != null &&
+                                    (string.Equals(e.Code.ToString(), code, StringComparison.OrdinalIgnoreCase) ||
+                                     e.Code.ToString().IndexOf(code, StringComparison.OrdinalIgnoreCase) >= 0))
+                        .OrderBy(e => e.Pos.DistanceTo(center))
+                        .FirstOrDefault();
+                    return target ?? throw new InvalidOperationException($"No entity matching '{code}' found within {radius} blocks.");
+                }
+
+                private object HandleInteractEntity(JObject body)
+                {
+                    var player = ResolvePlayer(body.Value<string>("playerName"))
+                                 ?? throw new InvalidOperationException("No online player found for interact_entity.");
+                    var entity = ResolveEntityTarget(body, player);
+                    var slot = player.InventoryManager?.ActiveHotbarSlot;
+                    var hitPos = new Vec3d(
+                        body.Value<double?>("hitX") ?? 0,
+                        body.Value<double?>("hitY") ?? 0.5,
+                        body.Value<double?>("hitZ") ?? 0);
+                    var before = entity.WatchedAttributes?.ToJsonToken();
+                    entity.OnInteract(player.Entity, slot, hitPos, EnumInteractMode.Interact);
+                    var after = entity.WatchedAttributes?.ToJsonToken();
+                    return new
+                    {
+                        entityId = entity.EntityId,
+                        code = entity.Code?.ToString(),
+                        watchedAttributesBefore = before,
+                        watchedAttributesAfter = after,
+                        activeSlotAfter = DescribeSlot(slot)
+                    };
+                }
+
+                private object HandleAttackEntity(JObject body)
+                {
+                    var player = ResolvePlayer(body.Value<string>("playerName"))
+                                 ?? throw new InvalidOperationException("No online player found for attack_entity.");
+                    var entity = ResolveEntityTarget(body, player);
+                    float damage = body.Value<float?>("damage") ?? 1.0f;
+                    var typeRaw = body.Value<string>("damageType") ?? "PiercingAttack";
+                    if (!Enum.TryParse<EnumDamageType>(typeRaw, true, out var dmgType))
+                        dmgType = EnumDamageType.PiercingAttack;
+
+                    bool aliveBefore = entity.Alive;
+                    float? healthBefore = entity.WatchedAttributes?.GetTreeAttribute("health")?.GetFloat("currenthealth");
+                    var dmgSource = new DamageSource
+                    {
+                        Source = EnumDamageSource.Player,
+                        SourceEntity = player.Entity,
+                        Type = dmgType
+                    };
+                    bool damageApplied = entity.ReceiveDamage(dmgSource, damage);
+                    float? healthAfter = entity.WatchedAttributes?.GetTreeAttribute("health")?.GetFloat("currenthealth");
+                    return new
+                    {
+                        entityId = entity.EntityId,
+                        code = entity.Code?.ToString(),
+                        damageType = dmgType.ToString(),
+                        damageRequested = damage,
+                        damageApplied,
+                        aliveBefore,
+                        aliveAfter = entity.Alive,
+                        healthBefore,
+                        healthAfter,
+                        watchedAttributesAfter = entity.WatchedAttributes?.ToJsonToken()
+                    };
                 }
 
                 private static BlockFacing ParseFacing(string face) =>

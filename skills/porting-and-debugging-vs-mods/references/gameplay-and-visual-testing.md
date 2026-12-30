@@ -17,9 +17,12 @@ Static validation and `dotnet build` prove only that a mod compiles and has vali
 
 ## 3. End-to-End Gameplay Chains
 
+**Prove every assumption:** never assume save-reload persistence, recipes, side isolation, or rendering work without running the check and attaching concrete evidence (tool output, attribute diff, log check, or inspected screenshot).
+
 Never stop at "item spawns via command" or "block exists in registry". Verify the real player flow:
-- Acquisition (crafting, harvesting, cooking, worldgen, or creative tab discovery).
-- Primary interaction (right-click, `held_interact` with `holdDurationMs`, break/drop, container insert/extract).
+- Acquisition (crafting via `interact:craft_grid`, harvesting, cooking, worldgen, or creative tab discovery).
+- Inventory & containers (`interact:move_slot` across `hotbar`/`backpack`/`craftinggrid`/container, `interact:insert_slot` on `IBlockEntityContainer` blocks, and `inspect:container` to read slots and attributes).
+- Primary interaction (right-click, `held_interact` with `holdDurationMs`, `interact:interact_entity`, `interact:attack_entity`, break/drop, container insert/extract).
 - Side effects (stack consumption, durability loss, spawned entities, sounds/particles, downstream recipes such as pot/pie/barrel/quern/juice).
 - Edge cases (unlit vs lit sources, empty vs full containers, claim safety, multiplayer desync).
 
