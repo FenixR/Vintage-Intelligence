@@ -29,7 +29,7 @@ public sealed class DebugBridgeTools(DebugBridgeSessionService service)
         string? command = null,
         [Description("Target for action='inspect' (world, player, block, entities, weather, inventory, container, recipes, codes) or kind for action='interact' (spawn_item, give_item, drop_active, held_interact, set_block, break_block, insert_slot, move_slot, craft_grid, interact_entity, attack_entity, set_active_slot, interact_block, teleport, look_at, set_block_entity_attr, list_guis, close_guis, read_gui, click_button, confirm_character, open_gui, trigger_hotkey, set_camera_mode).")]
         string? target = null,
-        [Description("Optional JSON object string with action-specific parameters (e.g. coordinates, itemCode, stackSize, attributesJson, holdDurationMs for held_interact, ticks & timeoutMs for wait_ticks, durationSeconds/fps/outputPath for record, withDebugInfo).")]
+        [Description("Optional JSON object string with action-specific parameters (e.g. coordinates, itemCode, stackSize, attributesJson, holdDurationMs for held_interact, ticks & timeoutMs for wait_ticks, durationSeconds/fps/outputPath for record, mode/distance/fovDegrees/yaw/pitch/offsetX/Y/Z for set_camera_mode, withDebugInfo).")]
         string? payloadJson = null,
         [Description("Also add the install's configured modPaths via --addModPath (default false).")]
         bool includeInstalledModpack = false,

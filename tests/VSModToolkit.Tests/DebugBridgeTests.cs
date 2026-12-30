@@ -1251,11 +1251,11 @@ public sealed class DebugBridgeTests : IDisposable
         var mp4Args = DebugBridgeSessionService.BuildFfmpegArguments(_tempRoot, 5.5, mp4Path);
         Assert.Contains("libx264", mp4Args);
         Assert.Contains("-framerate 5.5", mp4Args);
-        Assert.Contains("scale=trunc(iw/2)*2:trunc(ih/2)*2", mp4Args);
-        var webmArgs = DebugBridgeSessionService.BuildFfmpegArguments(_tempRoot, 5, webmPath);
+        Assert.Contains("min(1280\\,iw)", mp4Args);
+        var webmArgs = DebugBridgeSessionService.BuildFfmpegArguments(_tempRoot, 5, webmPath, 960);
         Assert.Contains("libvpx-vp9", webmArgs);
         Assert.Contains("-framerate 5", webmArgs);
-        Assert.Contains("scale=trunc(iw/2)*2:trunc(ih/2)*2", webmArgs);
+        Assert.Contains("min(960\\,iw)", webmArgs);
     }
 
     [Fact]
@@ -1358,6 +1358,11 @@ public sealed class DebugBridgeTests : IDisposable
         Assert.Contains("HandleRecordAsync", template);
         Assert.Contains("MultiFrameCaptureRenderer", template);
         Assert.Contains("GrabScreenshotCrossVersion", template);
+        Assert.Contains("SetCameraModeOnClient", template);
+        Assert.Contains("targetCameraDistance", template);
+        Assert.Contains("Tppcameradistance", template);
+        Assert.Contains("mouseYaw", template);
+        Assert.Contains("CameraOffset", template);
 
         var method = typeof(DebugBridgeTools).GetMethod(nameof(DebugBridgeTools.DebugSession));
         Assert.NotNull(method);

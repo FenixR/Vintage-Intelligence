@@ -558,6 +558,7 @@ public sealed class DebugBridgeSessionService
 
         double durationSeconds = Math.Clamp(options?.Value<double?>("durationSeconds") ?? 10.0, 0.5, 60.0);
         bool keepFrames = options?.Value<bool?>("keepFrames") ?? false;
+        int maxWidth = Math.Clamp(options?.Value<int?>("width") ?? 1280, 160, 3840);
         var framesDir = CreateTempFramesDirectory(targetPath);
 
         try
@@ -568,7 +569,7 @@ public sealed class DebugBridgeSessionService
             var resp = await _httpClient.SendAsync(desc.ClientPort!.Value, desc.Token, "POST", "/record", body, TimeSpan.FromSeconds(durationSeconds + 30.0), cancellationToken).ConfigureAwait(false);
             var captureResult = ToActionResult("record", sessionId, "client", resp);
             return captureResult.IsSuccess && captureResult.Data is JObject captureData
-                ? await EncodeCapturedFramesAsync(sessionId, captureData, framesDir, targetPath, ffmpegPath, keepFrames, cancellationToken).ConfigureAwait(false)
+                ? await EncodeCapturedFramesAsync(sessionId, captureData, framesDir, targetPath, ffmpegPath, maxWidth, keepFrames, cancellationToken).ConfigureAwait(false)
                 : captureResult;
         }
         finally
@@ -639,6 +640,7 @@ public sealed class DebugBridgeSessionService
         string framesDir,
         string targetPath,
         string ffmpegPath,
+        int maxWidth,
         bool keepFrames,
         CancellationToken cancellationToken)
     {
@@ -647,7 +649,7 @@ public sealed class DebugBridgeSessionService
             return new DebugSessionActionResult(false, "record", sessionId, "No frames were captured during recording.");
 
         double actualFps = Math.Max(0.5, captureData.Value<double?>("actualFps") ?? 5.0);
-        var encodeError = await RunFfmpegAsync(ffmpegPath, BuildFfmpegArguments(framesDir, actualFps, targetPath), cancellationToken).ConfigureAwait(false);
+        var encodeError = await RunFfmpegAsync(ffmpegPath, BuildFfmpegArguments(framesDir, actualFps, targetPath, maxWidth), cancellationToken).ConfigureAwait(false);
         if (encodeError is not null)
         {
             try { if (File.Exists(targetPath)) File.Delete(targetPath); } catch { }
@@ -684,14 +686,14 @@ public sealed class DebugBridgeSessionService
         return null;
     }
 
-    internal static string BuildFfmpegArguments(string framesDir, double fps, string outputPath)
+    internal static string BuildFfmpegArguments(string framesDir, double fps, string outputPath, int maxWidth = 1280)
     {
         var inputPattern = Path.Combine(framesDir, "frame_%05d.png");
         var fpsStr = fps.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
-        const string evenScaleFilter = "scale=trunc(iw/2)*2:trunc(ih/2)*2";
+        var scaleFilter = $"scale=trunc(min({maxWidth}\\,iw)/2)*2:trunc(ow/a/2)*2";
         return outputPath.EndsWith(".webm", StringComparison.OrdinalIgnoreCase)
-            ? $"-y -framerate {fpsStr} -i \"{inputPattern}\" -vf \"{evenScaleFilter}\" -c:v libvpx-vp9 -pix_fmt yuv420p \"{outputPath}\""
-            : $"-y -framerate {fpsStr} -i \"{inputPattern}\" -vf \"{evenScaleFilter}\" -c:v libx264 -pix_fmt yuv420p -movflags +faststart \"{outputPath}\"";
+            ? $"-y -framerate {fpsStr} -i \"{inputPattern}\" -vf \"{scaleFilter}\" -c:v libvpx-vp9 -pix_fmt yuv420p \"{outputPath}\""
+            : $"-y -framerate {fpsStr} -i \"{inputPattern}\" -vf \"{scaleFilter}\" -c:v libx264 -pix_fmt yuv420p -movflags +faststart \"{outputPath}\"";
     }
 
     private static async Task<string?> RunFfmpegAsync(string ffmpegPath, string arguments, CancellationToken cancellationToken)

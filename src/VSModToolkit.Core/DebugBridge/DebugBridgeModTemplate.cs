@@ -1455,9 +1455,7 @@ public static class DebugBridgeModTemplate
                                     RequireClientApi("trigger_hotkey"),
                                     body.Value<string>("hotkey") ?? body.Value<string>("code"));
                             case "set_camera_mode":
-                                return SetCameraModeOnClient(
-                                    RequireClientApi("set_camera_mode"),
-                                    body.Value<string>("mode") ?? body.Value<string>("cameraMode"));
+                                return SetCameraModeOnClient(RequireClientApi("set_camera_mode"), body);
                             default:
                                 throw new ArgumentException($"Unsupported interact kind '{kind}'.");
                         }
@@ -2376,36 +2374,134 @@ public static class DebugBridgeModTemplate
                 }
 
                 [MethodImpl(MethodImplOptions.NoInlining)]
-                private static object SetCameraModeOnClient(object capiObj, string modeSpec)
+                private static object SetCameraModeOnClient(object capiObj, JObject body)
                 {
-                    var normalized = (modeSpec ?? "third").Trim().ToLowerInvariant();
-                    int modeValue = normalized switch
-                    {
-                        "0" or "first" or "firstperson" or "first_person" => 0,
-                        "1" or "third" or "thirdperson" or "third_person" => 1,
-                        "2" or "overhead" => 2,
-                        _ => throw new ArgumentException($"Unsupported camera mode '{modeSpec}'. Use first, third, or overhead.")
-                    };
-
                     var capi = (ICoreClientAPI)capiObj;
                     var world = capi.World;
                     var camField = world.GetType().GetField("MainCamera", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
                     var mainCamera = camField?.GetValue(world)
                                      ?? throw new InvalidOperationException("ClientMain.MainCamera field was not found or is null.");
-                    var enumMode = Enum.ToObject(typeof(EnumCameraMode), modeValue);
-                    var setModeMi = mainCamera.GetType().GetMethod("SetMode", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, new[] { typeof(EnumCameraMode) }, null);
-                    if (setModeMi != null)
+                    var camType = mainCamera.GetType();
+                    var baseFlags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+
+                    var modeSpec = body.Value<string>("mode") ?? body.Value<string>("cameraMode");
+                    EnumCameraMode appliedMode = capi.World.Player?.CameraMode ?? EnumCameraMode.FirstPerson;
+                    if (!string.IsNullOrWhiteSpace(modeSpec))
                     {
-                        setModeMi.Invoke(mainCamera, new[] { enumMode });
-                    }
-                    else
-                    {
-                        var modeProp = mainCamera.GetType().GetProperty("CameraMode", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
-                                       ?? throw new MissingMethodException("Camera.SetMode and Camera.CameraMode were not found.");
-                        modeProp.SetValue(mainCamera, enumMode);
+                        var normalized = modeSpec.Trim().ToLowerInvariant();
+                        int modeValue = normalized switch
+                        {
+                            "0" or "first" or "firstperson" or "first_person" => 0,
+                            "1" or "third" or "thirdperson" or "third_person" => 1,
+                            "2" or "overhead" => 2,
+                            _ => throw new ArgumentException($"Unsupported camera mode '{modeSpec}'. Use first, third, or overhead.")
+                        };
+
+                        var enumMode = Enum.ToObject(typeof(EnumCameraMode), modeValue);
+                        appliedMode = (EnumCameraMode)enumMode;
+                        var setModeMi = camType.GetMethod("SetMode", baseFlags, null, new[] { typeof(EnumCameraMode) }, null);
+                        if (setModeMi != null)
+                        {
+                            setModeMi.Invoke(mainCamera, new[] { enumMode });
+                        }
+                        else
+                        {
+                            var modeProp = camType.GetProperty("CameraMode", baseFlags);
+                            var modeField = camType.GetField("CameraMode", baseFlags);
+                            if (modeProp != null) modeProp.SetValue(mainCamera, enumMode);
+                            else if (modeField != null) modeField.SetValue(mainCamera, enumMode);
+                            else throw new MissingMethodException("Camera.SetMode and Camera.CameraMode were not found.");
+                        }
                     }
 
-                    return new { cameraMode = enumMode.ToString(), value = modeValue };
+                    // 3rd-person distance zoom (set both current and target so OnBeforeRenderFrame3D does not lerp it back)
+                    float? minDist = ReadFloatField(mainCamera, "TppCameraDistanceMin");
+                    float? maxDist = ReadFloatField(mainCamera, "TppCameraDistanceMax");
+                    float? appliedDist = ReadFloatField(mainCamera, "Tppcameradistance");
+                    var reqDist = body.Value<float?>("distance") ?? body.Value<float?>("zoom");
+                    if (reqDist.HasValue)
+                    {
+                        float lo = minDist ?? 0f;
+                        float hi = maxDist ?? 50f;
+                        float clamped = Math.Clamp(reqDist.Value, lo, Math.Max(lo, hi));
+                        WriteFloatField(mainCamera, "Tppcameradistance", clamped);
+                        WriteFloatField(mainCamera, "targetCameraDistance", clamped);
+                        appliedDist = clamped;
+                    }
+
+                    // Lens FOV zoom (10..120 deg) for tight inspection without clipping into the player
+                    var reqFovDeg = body.Value<float?>("fovDegrees") ?? body.Value<float?>("fov");
+                    float? appliedFovDeg = null;
+                    var fovProp = camType.GetProperty("Fov", baseFlags);
+                    if (reqFovDeg.HasValue && fovProp != null)
+                    {
+                        float clampedDeg = Math.Clamp(reqFovDeg.Value, 10f, 120f);
+                        fovProp.SetValue(mainCamera, clampedDeg * (float)(Math.PI / 180.0));
+                        appliedFovDeg = clampedDeg;
+                    }
+                    else if (fovProp?.GetValue(mainCamera) is float currentFovRad)
+                    {
+                        appliedFovDeg = (float)Math.Round(currentFovRad * (180.0 / Math.PI), 2);
+                    }
+
+                    // Direct orbit angle via ClientMain.mouseYaw / mousePitch (read every frame by PlayerCamera)
+                    var reqYaw = body.Value<float?>("yaw");
+                    var reqPitch = body.Value<float?>("pitch");
+                    if (reqYaw.HasValue) WriteFloatField(world, "mouseYaw", reqYaw.Value);
+                    if (reqPitch.HasValue) WriteFloatField(world, "mousePitch", Math.Clamp(reqPitch.Value, -1.55f, 1.55f));
+                    float? appliedYaw = ReadFloatField(world, "mouseYaw");
+                    float? appliedPitch = ReadFloatField(world, "mousePitch");
+
+                    // Optional framing offset on Camera.CameraOffset.Translation (useful for inspecting hands/feet/props)
+                    float? offX = body.Value<float?>("offsetX");
+                    float? offY = body.Value<float?>("offsetY");
+                    float? offZ = body.Value<float?>("offsetZ");
+                    object offsetObj = null;
+                    var offsetField = camType.GetField("CameraOffset", baseFlags);
+                    if (offsetField?.GetValue(mainCamera) is ModelTransform mt)
+                    {
+                        if (offX.HasValue || offY.HasValue || offZ.HasValue)
+                        {
+                            mt.Translation.Set(
+                                offX ?? mt.Translation.X,
+                                offY ?? mt.Translation.Y,
+                                offZ ?? mt.Translation.Z);
+                        }
+                        offsetObj = new { x = mt.Translation.X, y = mt.Translation.Y, z = mt.Translation.Z };
+                    }
+
+                    return new
+                    {
+                        cameraMode = appliedMode.ToString(),
+                        value = (int)appliedMode,
+                        distance = appliedDist,
+                        minDistance = minDist,
+                        maxDistance = maxDist,
+                        fovDegrees = appliedFovDeg,
+                        yaw = appliedYaw,
+                        pitch = appliedPitch,
+                        offset = offsetObj
+                    };
+                }
+
+                private static float? ReadFloatField(object obj, string name)
+                {
+                    var flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+                    var fi = obj.GetType().GetField(name, flags);
+                    if (fi == null) return null;
+                    var v = fi.GetValue(obj);
+                    if (v is float f) return f;
+                    if (v is int i) return i;
+                    return null;
+                }
+
+                private static void WriteFloatField(object obj, string name, float value)
+                {
+                    var flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+                    var fi = obj.GetType().GetField(name, flags);
+                    if (fi == null) return;
+                    if (fi.FieldType == typeof(float)) fi.SetValue(obj, value);
+                    else if (fi.FieldType == typeof(int)) fi.SetValue(obj, (int)Math.Round(value));
                 }
 
                 private const int HandInteractStartHeldItemUse = 0; // EnumHandInteractNw.StartHeldItemUse (namespace moved in 1.22+)
@@ -2794,10 +2890,10 @@ public static class DebugBridgeModTemplate
                     }
 
                     double durationSeconds = Math.Clamp(body.Value<double?>("durationSeconds") ?? 10.0, 0.5, 60.0);
-                    int fps = Math.Clamp(body.Value<int?>("fps") ?? 5, 1, 30);
-                    int? width = body.Value<int?>("width");
-                    int? height = body.Value<int?>("height");
-                    bool scaleScreenshot = body.Value<bool?>("scaleScreenshot") ?? false;
+                    int fps = Math.Clamp(body.Value<int?>("fps") ?? 8, 1, 30);
+                    int? width = body.Value<int?>("width") ?? 1280;
+                    int? height = body.Value<int?>("height") ?? 720;
+                    bool scaleScreenshot = body.Value<bool?>("scaleScreenshot") ?? true;
                     bool flip = body.Value<bool?>("flip") ?? true;
                     return RecordVideoOnClientAsync(_capiObj, framesDir, durationSeconds, fps, width, height, scaleScreenshot, flip);
                 }
