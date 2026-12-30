@@ -3,7 +3,7 @@ name: modding-vintage-story
 description: Use when creating, modifying, planning, patching, porting, or debugging any Vintage Story mod, feature, asset, JSON patch, or C# ModSystem, or choosing between JSON overrides, patches, and C# DLLs
 ---
 
-# Modding Vintage Story (1.22.7 & 1.23.0)
+# Modding Vintage Story (1.22.8 & 1.23.0)
 
 **Lowest sufficient tier wins. Never guess vanilla paths, domains (`game:`/`survival:`), JSON keys, or C# signatures.** Query `vs_search_assets`, `vs_read_asset`, `vs_search_api`, or `vs_decompile_type` first.
 
@@ -13,7 +13,7 @@ description: Use when creating, modifying, planning, patching, porting, or debug
 |---|---|---|
 | 1–3 | Overrides, `JsonPatch`, JSON blocks/items/entities, 1.23 `abilities`/`statetrees` | `authoring-vs-json-assets` |
 | 4–6 | C# `ModSystem`, behaviors, Protobuf, Cairo GUI, `0Harmony` | `building-vs-code-mods` |
-| Any | Porting (`1.21`/`1.22.7`↔`1.23.0`), conflicts, crash/log triage | `porting-and-debugging-vs-mods` |
+| Any | Porting (`1.21`/`1.22.8`↔`1.23.0`), conflicts, crash/log triage | `porting-and-debugging-vs-mods` |
 
 ## Before Editing
 

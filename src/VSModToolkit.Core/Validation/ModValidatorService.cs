@@ -918,6 +918,7 @@ public sealed partial class ModValidatorService(
             RedirectStandardError = true,
             UseShellExecute = false
         };
+        psi.Environment["VINTAGE_STORY"] = gamePath;
 
         using var proc = Process.Start(psi);
         if (proc is null)

@@ -820,4 +820,48 @@ public sealed class ModValidatorTests : IDisposable
         Assert.DoesNotContain(diagnostics, d => d.RuleId == "CSHARP-BUILD-FAILED");
         Assert.True(File.Exists(Path.Combine(copyDir, "OutDirSepMod.dll")));
     }
+
+    [Fact]
+    public void TryBuildCsproj_SetsVintageStoryEnvVar_EvenWhenUnsetInCaller()
+    {
+        var modDir = Path.Combine(_tempRoot, "vs_env_mod");
+        var outDir = Path.Combine(_tempRoot, "vs_env_out");
+        var fakeGameDir = Path.Combine(_tempRoot, "vs_env_game");
+        Directory.CreateDirectory(modDir);
+        Directory.CreateDirectory(outDir);
+        Directory.CreateDirectory(fakeGameDir);
+
+        var markerPath = Path.Combine(fakeGameDir, "env_check.txt");
+        var csprojPath = Path.Combine(modDir, "VsEnvMod.csproj");
+        File.WriteAllText(csprojPath, $$"""
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <TargetFramework>net10.0</TargetFramework>
+              </PropertyGroup>
+              <Target Name="VerifyEnv" BeforeTargets="Build">
+                <Error Condition="'$(VINTAGE_STORY)' == ''" Text="VINTAGE_STORY env var was empty" />
+                <WriteLinesToFile File="{{markerPath}}" Lines="$(VINTAGE_STORY)" Overwrite="true" />
+              </Target>
+            </Project>
+            """);
+        File.WriteAllText(Path.Combine(modDir, "Dummy.cs"), "public sealed class VsEnvDummy {}");
+
+        var prevEnv = Environment.GetEnvironmentVariable("VINTAGE_STORY");
+        try
+        {
+            Environment.SetEnvironmentVariable("VINTAGE_STORY", null);
+            var dlls = new List<(string DisplayPath, string DiskPath, bool IsTemp)>();
+            var diagnostics = new List<ValidationDiagnostic>();
+
+            ModValidatorService.TryBuildCsproj(csprojPath, fakeGameDir, outDir, modDir, dlls, diagnostics);
+
+            Assert.DoesNotContain(diagnostics, d => d.RuleId == "CSHARP-BUILD-FAILED");
+            Assert.True(File.Exists(markerPath));
+            Assert.Equal(fakeGameDir, File.ReadAllText(markerPath).Trim());
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("VINTAGE_STORY", prevEnv);
+        }
+    }
 }

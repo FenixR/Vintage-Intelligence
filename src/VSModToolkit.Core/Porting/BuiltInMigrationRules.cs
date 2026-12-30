@@ -7,7 +7,7 @@ public static class BuiltInMigrationRules
         new(
             "PORT-123-TFM-NET10",
             ".NET 10.0 Target Framework",
-            "Both Vintage Story 1.22.7 and 1.23.0 run on .NET 10.0 (`net10.0`), replacing `net7.0`/`net8.0` used in 1.20/1.21.",
+            "Both Vintage Story 1.22.8 and 1.23.0 run on .NET 10.0 (`net10.0`), replacing `net7.0`/`net8.0` used in 1.20/1.21.",
             "Set `<TargetFramework>net10.0</TargetFramework>` in `.csproj` and verify `<Private>false</Private>` on game assembly references."),
         new(
             "PORT-123-SIDE-ISOLATION",
@@ -43,6 +43,21 @@ public static class BuiltInMigrationRules
             "PORT-123-DATA-ASSETS-DOLLAR-TYPE",
             "1.23 Polymorphic `$type` Assets (`abilities/` & `statetrees/`)",
             "VS 1.23 introduces `AbilityAsset` (`assets/*/abilities/`) and `StateTreeAsset` (`assets/*/statetrees/`) requiring concrete `*Definition` `$type` names.",
-            "Validate `$type` names with `vs_search_api` and `vs_validate_mod` against the target 1.23 install.")
+            "Validate `$type` names with `vs_search_api` and `vs_validate_mod` against the target 1.23 install."),
+        new(
+            "PORT-123-NETWORK-OBSOLETE",
+            "1.23 Obsolete Packet Helpers (`CS0619`)",
+            "`IServerNetworkAPI.BroadcastBlockEntityPacket`, `IInventoryNetworkUtil.HandleClientPacket`, and `BlockEntityContainedBagWorkspace.OnReceivedClientPacket` are `[Obsolete(..., true)]` in `1.23.0-rc.1`.",
+            "Use the current typed channel/packet overloads (`vs_decompile_type` on `IServerNetworkAPI` / `IInventoryNetworkUtil`) and avoid calling removed legacy packet helpers."),
+        new(
+            "PORT-123-GUI-RANGE-OBSOLETE",
+            "1.23 GUI Range & Browser Helper Replacements (`CS0619`)",
+            "`GuiDialog.IsInRangeOf(Vec3d)` and `GuiDialogGeneric.IsInRangeOfBlock(BlockPos)` are `[Obsolete(..., true)]` in `1.23.0-rc.1`; `NetUtil.OpenUrlInBrowser` is also replaced.",
+            "Replace GUI range checks with `player.IsInInteractionRangeOf(...)` and browser launches with `IXPlatformInterface.OpenWithDefaultBrowser`."),
+        new(
+            "PORT-123-REMOVED-TYPES",
+            "1.23 Removed Legacy Types",
+            "Common legacy types removed in `1.23.0-rc.1`: `GuiElementSliderOld`, `GuiElementSwitchOld`, `GuiDialogHandbook`, `GuiHandbookGroupedItemstackPage`, `TrySpawnGroupDelegate`, `FastSerializerDelegate`, `BlockReinforcementOld`, `EntityElevatorSeat`, `EnumStructurePlacement`, `SpawnOppurtunity`, and `WorldGenAreaProvider`.",
+            "Replace with modern equivalents (e.g. `GuiElementSlider`, `GuiElementSwitch`, `GuiDialogSurvivalHandbook`) or inspect alternatives via `vs_diff_versions --breakingOnly true`.")
     ];
 }

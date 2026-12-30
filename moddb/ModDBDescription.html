@@ -1,7 +1,7 @@
-<h2>VSModToolkit v0.3.1 &mdash; Vintage Story Modding &amp; Validation Toolkit (1.21.x, 1.22.7 &amp; 1.23.0)</h2>
+<h2>VSModToolkit v0.3.1 &mdash; Vintage Story Modding &amp; Validation Toolkit (1.21.x, 1.22.8 &amp; 1.23.0)</h2>
 
 <p>
-  <strong>VSModToolkit</strong> is a free, open-source <code>.NET 10</code> developer CLI (<code>vsmod</code>), stdio MCP server, mod scaffolder, static/CIL validator, <code>JsonPatch</code> simulator, silent isolated server/client smoke runner, loopback debug bridge, and <code>1.22.7 &lt;-&gt; 1.23.0</code> porting auditor for <strong>Vintage Story</strong> modders (<code>1.21.x</code>, <code>1.22.7</code>, and <code>1.23.0-rc.1</code>).
+  <strong>VSModToolkit</strong> is a free, open-source <code>.NET 10</code> developer CLI (<code>vsmod</code>), stdio MCP server, mod scaffolder, static/CIL validator, <code>JsonPatch</code> simulator, silent isolated server/client smoke runner, loopback debug bridge, and <code>1.22.8 &lt;-&gt; 1.23.0</code> porting auditor for <strong>Vintage Story</strong> modders (<code>1.21.x</code>, <code>1.22.8</code>, and <code>1.23.0-rc.1</code>).
 </p>
 
 <blockquote>
@@ -28,7 +28,7 @@
 <h3>Earlier in v0.2.2</h3>
 <ul>
   <li><strong>Automated In-Game Test Primitives:</strong> <code>vs_debug_session --action interact</code> now includes <code>break_block</code>, <code>insert_slot</code>, <code>set_active_slot</code>, <code>interact_block</code>, enhanced <code>held_interact</code> (<code>face</code>, <code>hitX/Y/Z</code>, <code>callStop</code>), <code>teleport</code>, <code>look_at</code>, <code>read_gui</code>, <code>click_button</code>, and recursive <code>set_block_entity_attr</code> with dotted-path <code>persistedKeys</code>/<code>droppedKeys</code> reporting.</li>
-  <li><strong>Recipe &amp; Block Render Inspection:</strong> <code>inspect:recipes</code> queries registered grid and barrel recipes (cross-version reflection across <code>1.21.6</code>, <code>1.22.7</code>, and <code>1.23.0</code>); <code>inspect:block</code> reports <code>drawType</code>, <code>shape</code>, color maps, <code>vertexFlags</code>, and client <code>tintColorHex</code>.</li>
+  <li><strong>Recipe &amp; Block Render Inspection:</strong> <code>inspect:recipes</code> queries registered grid and barrel recipes (cross-version reflection across <code>1.21.6</code>, <code>1.22.8</code>, and <code>1.23.0</code>); <code>inspect:block</code> reports <code>drawType</code>, <code>shape</code>, color maps, <code>vertexFlags</code>, and client <code>tintColorHex</code>.</li>
 </ul>
 
 <h3>Earlier in v0.2.0</h3>
@@ -61,7 +61,7 @@
     <tr>
       <td><strong>Multi-Version Registry</strong></td>
       <td><code>vs_list_installs</code>, <code>vs_register_install</code></td>
-      <td>Register multiple local Vintage Story installs (<code>1.21.x</code>, <code>1.22.7</code>, <code>1.23.0-rc.1</code>) with aliases, TFM detection, and modpack paths.</td>
+      <td>Register multiple local Vintage Story installs (<code>1.21.x</code>, <code>1.22.8</code>, <code>1.23.0-rc.1</code>) with aliases, TFM detection, and modpack paths.</td>
     </tr>
     <tr>
       <td><strong>Asset &amp; C# API Inspection</strong></td>
@@ -86,12 +86,12 @@
     <tr>
       <td><strong>Porting &amp; Version Diff</strong></td>
       <td><code>vs_diff_versions</code></td>
-      <td>Binary C# API signature/<code>[Obsolete]</code> diff, vanilla JSON schema diff, built-in <code>1.22.7 &lt;-&gt; 1.23.0</code> migration rules, and mod folder/<code>.zip</code> porting audit.</td>
+      <td>Binary C# API signature/<code>[Obsolete]</code> diff, vanilla JSON schema diff, built-in <code>1.22.8 &lt;-&gt; 1.23.0</code> migration rules, and mod folder/<code>.zip</code> porting audit.</td>
     </tr>
     <tr>
       <td><strong>Merged Asset Export &amp; Diff</strong></td>
       <td><code>vs_export_merged_assets</code></td>
-      <td>Export post-load merged assets &amp; C# <code>AssetsLoaded</code>/<code>AssetsFinalize</code>/<code>StartServerSide</code> registry snapshots (rewritten per world, excluded from 500 MB <code>cache/</code>+<code>sandbox/</code> cap) across <code>1.21.x</code>, <code>1.22.7</code>, and <code>1.23.0-rc.1</code>, plus <code>mode='diff'</code> server-vs-client drift comparison.</td>
+      <td>Export post-load merged assets &amp; C# <code>AssetsLoaded</code>/<code>AssetsFinalize</code>/<code>StartServerSide</code> registry snapshots (rewritten per world, excluded from 500 MB <code>cache/</code>+<code>sandbox/</code> cap) across <code>1.21.x</code>, <code>1.22.8</code>, and <code>1.23.0-rc.1</code>, plus <code>mode='diff'</code> server-vs-client drift comparison.</td>
     </tr>
     <tr>
       <td><strong>Release Packaging</strong></td>

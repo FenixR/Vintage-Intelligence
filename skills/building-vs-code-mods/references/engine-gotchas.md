@@ -1,4 +1,4 @@
-# Cross-Version (`1.22.7` ↔ `1.23.0`) & Engine Gotchas
+# Cross-Version (`1.22.8` ↔ `1.23.0`) & Engine Gotchas
 
 ## 1.23 Breaking Binary IO (`CS0619`)
 
@@ -12,7 +12,7 @@
 
 ## Map Zoom & Texture RGBA Byte Order
 
-- **Cross-version map zoom:** Use `mapElem.ZoomLevel` (`ScaledZoomLevel` is `1.23`-only and breaks compilation or runtime on `1.22.7`).
+- **Cross-version map zoom:** Use `mapElem.ZoomLevel` (`ScaledZoomLevel` is `1.23`-only and breaks compilation or runtime on `1.22.8`).
 - **RGBA byte order:** `LoadOrUpdateTextureFromRgba` expects `ColorUtil.ColorFromRgba(r, g, b, a)` — **not** `ColorUtil.ToRgba(a, r, g, b)`. Swapping the helper flips red/blue or alpha channels and produces discolored or invisible overlays.
 
 ## Worldgen Layer Overwrite

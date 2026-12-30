@@ -234,7 +234,7 @@ public sealed partial class ModPortingAuditor(AssetIndexService _assetIndex)
                 PortingSeverity.Error,
                 relPath,
                 line,
-                $"Project targets '{tfmRaw}', but Vintage Story 1.22.7 / 1.23.0 require '.NET 10.0' (`net10.0`).",
+                $"Project targets '{tfmRaw}', but Vintage Story 1.22.8 / 1.23.0 require '.NET 10.0' (`net10.0`).",
                 "Update `<TargetFramework>net10.0</TargetFramework>` and rebuild against the target install.");
         }
     }
