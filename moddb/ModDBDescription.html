@@ -1,4 +1,4 @@
-<h2>VSModToolkit v0.3.1 &mdash; Vintage Story Modding &amp; Validation Toolkit (1.21.x, 1.22.8 &amp; 1.23.0)</h2>
+<h2>VSModToolkit v0.3.2 &mdash; Vintage Story Modding &amp; Validation Toolkit (1.21.x, 1.22.8 &amp; 1.23.0)</h2>
 
 <p>
   <strong>VSModToolkit</strong> is a free, open-source <code>.NET 10</code> developer CLI (<code>vsmod</code>), stdio MCP server, mod scaffolder, static/CIL validator, <code>JsonPatch</code> simulator, silent isolated server/client smoke runner, loopback debug bridge, and <code>1.22.8 &lt;-&gt; 1.23.0</code> porting auditor for <strong>Vintage Story</strong> modders (<code>1.21.x</code>, <code>1.22.8</code>, and <code>1.23.0-rc.1</code>).
@@ -11,7 +11,14 @@
 
 <hr>
 
-<h3>New in v0.3.1</h3>
+<h3>New in v0.3.2</h3>
+<ul>
+  <li><strong>Vintage Story <code>1.22.8</code> &amp; <code>1.23.0-rc.1</code> Support:</strong> Updated active defaults, porting rules, docs, and skills from <code>1.22.7</code> / <code>1.23.0-pre</code> to <code>1.22.8</code> / <code>1.23.0-rc.1</code>.</li>
+  <li><strong>3 New <code>PORT-123-*</code> Rules:</strong> Added <code>PORT-123-NETWORK-OBSOLETE</code>, <code>PORT-123-GUI-RANGE-OBSOLETE</code>, and <code>PORT-123-REMOVED-TYPES</code> from the live <code>1.22.8 -&gt; 1.23.0-rc.1</code> binary/asset diff.</li>
+  <li><strong>Build &amp; Diff Reliability:</strong> <code>ModValidatorService.TryBuildCsproj</code> (shared with <code>vs_package_mod</code>) now sets <code>VINTAGE_STORY</code> directly in the child process environment; <code>VersionDiffService.EnsureInstallIntact</code> fails fast if <code>VintagestoryAPI.dll</code> is missing.</li>
+</ul>
+
+<h3>Earlier in v0.3.1</h3>
 <ul>
   <li><strong>Optional Video Capture (<code>action='record'</code>):</strong> Record <code>.mp4</code> / <code>.webm</code> clips via optional <code>ffmpeg</code> (<code>PATH</code> or <code>VSMOD_FFMPEG_PATH</code>; default <code>fps: 8</code>, scaled to max width <code>1280</code> with even dimensions, partial-output cleanup, optional <code>-InstallFfmpeg</code> setup prompt).</li>
   <li><strong>3rd-Person Camera Framing &amp; Window Resize:</strong> Added <code>interact:set_camera_mode</code> (<code>mode</code>, <code>distance</code>/<code>zoom</code>, <code>fovDegrees</code> on <code>1.23+</code>, <code>yaw</code>/<code>pitch</code> orbit, <code>offsetX/Y/Z</code>) and cross-version <code>interact:set_window_size</code> (faster 720p recording and compact previews; VS enforces <code>600x400</code> min).</li>

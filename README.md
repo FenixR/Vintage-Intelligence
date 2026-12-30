@@ -1,6 +1,6 @@
 # VSModToolkit -- Vintage Story Modding Toolkit (`1.21.x`, `1.22.8` & `1.23.0`)
 
-> **Latest Release: `v0.3.1`** — Adds optional `ffmpeg` video capture (`action='record'`), 3rd-person camera controls (`set_camera_mode`), client window resizing (`set_window_size`), gameplay expansion actions (`inspect:container`, `craft_grid`, `move_slot`, `interact_entity`, `attack_entity`), and progressive skill `references/*.md` guides.
+> **Latest Release: `v0.3.2`** — Upgrades baselines and migration rules to Vintage Story `1.22.8` and `1.23.0-rc.1`, adds fail-fast install integrity guards in `vs_diff_versions`, and passes `VINTAGE_STORY` reliably during `.csproj` builds in `vs_validate_mod` / `vs_package_mod`.
 
 `VSModToolkit` is a portable `.NET 10` stdio MCP server, reflection-parity CLI (`vsmod`), embedded Tier 1-6 mod scaffolder, and 4-skill cross-harness agent plugin for creating, maintaining, debugging, and porting **Vintage Story** mods across `1.21.x`, `1.22.8` (stable), and `1.23.0` (preview).
 
