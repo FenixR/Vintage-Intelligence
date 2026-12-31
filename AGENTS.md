@@ -1,6 +1,6 @@
 # VintageStoryModding (`VSModToolkit`) — Agent Instructions
 
-Last update-context: 26-12-30 23:37
+Last update-context: 26-12-31 18:54
 
 ## Stack & Layout
 - **Runtime:** `.NET 10.0` (`net10.0`, C#).
