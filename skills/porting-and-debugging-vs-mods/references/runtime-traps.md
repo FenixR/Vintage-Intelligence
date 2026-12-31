@@ -46,3 +46,11 @@ Check this list when a mod compiles cleanly and passes static validation yet beh
 
 - Player-scoped commands (`/gamemode`, `/entity spawn`, inventory/look commands) throw `NullReferenceException` when dispatched from the headless server console stdin (`byPlayer == null`).
 - Use `vs_debug_session` in `client` or `multiplayer` mode (with a connected player context) to run player-scoped interactions and commands.
+
+## Side Declaration & Mod Loading Traps
+
+- **`"side": "Server"` in singleplayer:** Singleplayer runs an integrated client and server, so `"side": "Server"` logs an expected `SIDE-DISABLED` warning on the client side. Prefer `"side": "Universal"` with `ShouldLoad(EnumAppSide forSide) => forSide == EnumAppSide.Server` when you want clean singleplayer load logs.
+- **Unpacked `src/*.cs` Roslyn loader:** Dropping raw `.cs` source files into a mod folder triggers Vintage Story's built-in Roslyn source loader, which omits `0Harmony.dll`. Always compile and ship a prebuilt `.dll` instead.
+- **`--addModPath` directory level:** Pass the **parent directory** containing `<modid>/` folders or `.zip` archives, not the mod folder itself.
+- **`set_block` `game:air` fluid & soil trap:** Replacing a block with `game:air` does **not** clear `BlockLayersAccess.Fluid` (layer `2`) and skips block lifecycle hooks such as `OnCreatedFromSoil`. Clear the fluid layer explicitly when resetting waterlogged test cells.
+- **`set_block_entity_attr` reflection fallback:** Non-persisted keys fall back to setting matching instance fields or properties directly via reflection, which can bypass custom setter side effects if a block entity only exposes a backing field. Verify live behavior (or trigger the block entity's own API/interaction) after mutating non-persisted state.

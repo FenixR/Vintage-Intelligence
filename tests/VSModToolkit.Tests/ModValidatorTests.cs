@@ -972,4 +972,47 @@ public sealed class ModValidatorTests : IDisposable
         ModValidatorService.CheckUnrewrittenCloneTargets("assets/mymod/itemtypes/single_char.json", singleCharDomainJson, "mymod", diagnostics);
         Assert.Single(diagnostics, d => d.RuleId == "CLONE-TARGET-STATIC");
     }
+
+    [Fact]
+    public void CheckInPieProperties_AndPieLangKeys_FlagsObjectTextureAndMissingGameLang()
+    {
+        var diags = new List<ValidationDiagnostic>();
+        var objTex = Newtonsoft.Json.Linq.JObject.Parse("""
+            {
+              "code": "jam-berry",
+              "attributes": {
+                "inPieProperties": {
+                  "texture": { "base": "mymod:block/food/pie/jam{bakeLevel}" }
+                }
+              }
+            }
+            """);
+        var strTex = Newtonsoft.Json.Linq.JObject.Parse("""
+            {
+              "code": "jam-apple",
+              "attributes": {
+                "inPieProperties": {
+                  "texture": "mymod:block/food/pie/jam{bakeLevel}"
+                }
+              }
+            }
+            """);
+        ModValidatorService.CheckInPieProperties("assets/mymod/itemtypes/jam.json", objTex, diags);
+        ModValidatorService.CheckInPieProperties("assets/mymod/itemtypes/apple.json", strTex, diags);
+        Assert.Single(diags, d => d.RuleId == "PIE-TEXTURE-OBJECT" && d.Severity == ValidationSeverity.Warning);
+
+        var modDir = Path.Combine(_tempRoot, "piemod");
+        Directory.CreateDirectory(Path.Combine(modDir, "assets", "piemod", "lang"));
+        Directory.CreateDirectory(Path.Combine(modDir, "assets", "piemod", "itemtypes"));
+        File.WriteAllText(Path.Combine(modDir, "modinfo.json"), """{ "type": "Content", "modid": "piemod", "name": "Pie Mod", "version": "1.0.0" }""");
+        File.WriteAllText(Path.Combine(modDir, "assets", "piemod", "lang", "en.json"), """{ "item-jam": "Jam" }""");
+        File.WriteAllText(Path.Combine(modDir, "assets", "piemod", "itemtypes", "jam.json"), """{ "code": "jam", "attributes": { "inPieProperties": { "texture": "piemod:block/food/pie/jam{bakeLevel}" } } }""");
+        var missingPieLangReport = _validator.ValidateMod(modDir, buildCode: false);
+        Assert.Contains(missingPieLangReport.Diagnostics, d => d.RuleId == "LANG-PIE-MISSING" && d.Severity == ValidationSeverity.Warning);
+
+        Directory.CreateDirectory(Path.Combine(modDir, "assets", "game", "lang"));
+        File.WriteAllText(Path.Combine(modDir, "assets", "game", "lang", "en.json"), """{ "pie-single-piemod:jam-raw": "Raw jam pie" }""");
+        var cleanReport = _validator.ValidateMod(modDir, buildCode: false);
+        Assert.DoesNotContain(cleanReport.Diagnostics, d => d.RuleId == "LANG-PIE-MISSING");
+    }
 }
