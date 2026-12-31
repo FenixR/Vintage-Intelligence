@@ -1,8 +1,8 @@
 # Vintage Story Modding Toolkit (`VSModToolkit`) — Design Specification
 
-**Date:** 2026-12-30  
+**Date:** 2026-12-31  
 **Target Runtime:** `.NET 10.0` (`net10.0`; cross-TFM bridge/dumper support for `net8.0` / VS `1.21.x`)  
-**Version / Tools:** `v0.3.2` (`16` MCP/CLI tools)  
+**Version / Tools:** `v0.3.3` (`16` MCP/CLI tools)  
 **Status:** Active (`[Current]` contract)
 
 ---
@@ -30,11 +30,11 @@ Build a **portable, free non-commercial toolkit** (`.NET 10` `Core` + `MCP` + `C
 - `skills/`: 4 progressive cross-harness `SKILL.md` routers (`modding-vintage-story` `<200w`, `authoring-vs-json-assets` `<500w`, `building-vs-code-mods` `<500w`, `porting-and-debugging-vs-mods` `<500w`) + 7 `references/*.md` guides.
 - `templates/`: embedded Tier 1–6 mod scaffolds (`theme`, `content`, `code`).
 
-### 15-Tool Catalog `[Current]`
+### 16-Tool Catalog `[Current]`
 - **Install & Index:** `vs_list_installs`, `vs_register_install`, `vs_search_assets`, `vs_read_asset`, `vs_search_api`, `vs_decompile_type`
 - **Author & Validate:** `vs_scaffold_mod`, `vs_validate_mod`, `vs_simulate_patches`
 - **Runtime & Porting:** `vs_run_smoke_test`, `vs_analyze_logs`, `vs_diff_versions`
-- **Export, Package & Debug:** `vs_export_merged_assets` (`server`/`client`/`static`/`diff`), `vs_package_mod` (root-allowlist atomic release `.zip`), `vs_debug_session` (loopback `VSModToolkitBridge`, persistent `worldName`, `screenshot`, optional `ffmpeg` `record`, camera/window controls, gameplay actions)
+- **Export, Package & Debug:** `vs_export_merged_assets` (`server`/`client`/`static`/`diff`), `vs_package_mod` (root-allowlist atomic release `.zip`), `vs_debug_session` (loopback `VSModToolkitBridge`, persistent `worldName`, `screenshot`, optional `ffmpeg` `record`, camera/window controls, gameplay actions), `vs_audit_clone_parity` (client-side 5-category clone-parity audit with `LoadHeldItemModelMatrix` held-item transforms, `{bakeLevel}` `1..4`, and `BlockTextureAtlas` fallback)
 
 ### Guardrail Services `[Current]`
 - `StorageHygieneService`: `500 MB` cap across `cache/` and `sandbox/` (evicts oldest `runs/*` → `dumper-cache/*` → `debug-bridge-cache/*` → `cache/*.db`; protects `installs.json`, `clientsettings.json`, and active debug sessions).
@@ -79,7 +79,7 @@ Build a **portable, free non-commercial toolkit** (`.NET 10` `Core` + `MCP` + `C
 - **BR-01** `[Current]`: WHEN no install is configured, tools SHALL resolve `%LOCALAPPDATA%\VSModToolkit\installs.json` (overridable via `VSMODTOOLKIT_HOME`) and `VINTAGE_STORY` env var, emitting registration guidance with zero hardcoded paths.
 - **BR-02** `[Current]`: WHEN parsing JSON with unquoted keys, `//` or `/* */` comments, or trailing commas, `RelaxedJsonParser` (`Newtonsoft.Json`) SHALL parse cleanly without false syntax errors.
 - **BR-03** `[Current]`: WHEN any search returns `0` matches, the tool SHALL report searched scope and nearest fuzzy suggestions rather than empty output.
-- **BR-04** `[Current]`: WHEN a `[McpServerTool]` method is added in `VSModToolkit.Core`, `VSModToolkit.CLI` SHALL automatically expose and invoke it via reflection with zero manual CLI wiring (`15` tools verified).
+- **BR-04** `[Current]`: WHEN a `[McpServerTool]` method is added in `VSModToolkit.Core`, `VSModToolkit.CLI` SHALL automatically expose and invoke it via reflection with zero manual CLI wiring (`16` tools verified).
 - **BR-05** `[Current]`: WHEN validating a `Universal` or `Server` C# mod `.dll`, IF server-reachable code references `Vintagestory.API.Client`, `Cairo`, or `OpenTK`, `vs_validate_mod` SHALL emit `1.23-SIDE-VIOLATION` (allowlisting shared `INetworkChannel`; isolate client-only code via `[MethodImpl(MethodImplOptions.NoInlining)]` or client-only `ModSystem`).
 - **BR-06** `[Current]`: WHEN validating `*byType` objects, IF an earlier wildcard matches a superset of a later key, `vs_validate_mod` SHALL emit `UNREACHABLE-BYTYPE-BRANCH`.
 - **BR-07** `[Current]`: WHEN executing smoke tests, debug sessions, or client exports, `SandboxSmokeRunner` / `DebugBridgeSessionService` / `MergedAssetExportService` SHALL enforce isolated `--dataPath` and `--logPath` under `sandbox/`, reject live production `Data` paths, and use an **existence-only** check on `clientsettings.json` (never read, print, copy, or log contents).
@@ -132,3 +132,4 @@ Build a **portable, free non-commercial toolkit** (`.NET 10` `Core` + `MCP` + `C
 | 2026-12-30 | `BR-11`, Stack, Pitfalls | Optional `ffmpeg` `record` (`min(<maxWidth>,iw)` even scaling), `set_camera_mode` orbit/zoom/offset, `set_window_size` (`600x400` min), gameplay actions (`container`, `craft_grid`, `move_slot`, `interact_entity`, `attack_entity`), 7 progressive `references/*.md` guides, pitfalls #6–#8 | Sync `Specs.MD` across all sections with `v0.3.1` | User + LLM |
 | 2026-12-30 | `BR-09`, `EARS-17.2`, Matrix | Upgraded active baselines/rules to `1.22.8` & `1.23.0-rc.1`; added `PORT-123-NETWORK-OBSOLETE`, `PORT-123-GUI-RANGE-OBSOLETE`, `PORT-123-REMOVED-TYPES`; added `EnsureInstallIntact` guard in `vs_diff_versions`; set `VINTAGE_STORY` env var in `ModValidatorService.TryBuildCsproj` | Sync `Specs.MD` with shipped `v0.3.2` behavior | User + LLM |
 | 2026-12-30 | `BR-11`, Tools | Added client-side 5-category `vs_audit_clone_parity` (`15`→`16` MCP/CLI tools) and static `CLONE-TARGET-STATIC` pre-flight check in `ModValidatorService`; updated skill guides for `vs_analyze_logs(pattern=...)` and cloned-variant checks | Sync `Specs.MD` with merged `feature/clone-parity-audit` on `release/0.3.2` | User + LLM |
+| 2026-12-31 | `BR-04`, `BR-11`, Tools | Updated tool catalog heading `15`→`16`; recorded `v0.3.3` fixes (`{bakeLevel}` `1..4`, `BlockTextureAtlas` fallback, `LoadHeldItemModelMatrix`, GUI `controls`/snapshots/`_guiGate`, `FloatAttribute` coercion, `insert_slot` `stackSize<=0` clear, `chunk.MarkModified()` + reflection fallback, `PIE-TEXTURE-OBJECT`/`LANG-PIE-MISSING`, `mode: "client"` `SIDE-DISABLED`, and 5 public skill reference upgrades) | Sync `Specs.MD` with merged `bugfix/audit-2w-fixes` on `release/0.3.3` | User + LLM |
