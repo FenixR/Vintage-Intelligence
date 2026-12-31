@@ -88,6 +88,7 @@ public static class DebugBridgeModTemplate
                 private int _idleTimeoutSec;
                 private int _disposed;
                 private float? _savedMasterSoundLevel;
+                private readonly SemaphoreSlim _guiGate = new SemaphoreSlim(1, 1);
 
                 public override double ExecuteOrder()
                 {
@@ -1134,31 +1135,49 @@ public static class DebugBridgeModTemplate
                     {
                         return await HandleHeldInteractAsync(body).ConfigureAwait(false);
                     }
-                    if (kind == "open_gui" && !string.IsNullOrWhiteSpace(body.Value<string>("pageCode")))
+                    bool isGuiKind = kind is "open_gui" or "read_gui" or "list_guis" or "close_guis" or "click_button" or "confirm_character";
+                    if (isGuiKind)
                     {
-                        var deadline = DateTime.UtcNow.AddSeconds(5);
-                        while (true)
+                        await _guiGate.WaitAsync().ConfigureAwait(false);
+                        try
                         {
-                            var resObj = await InvokeOnMainThreadAsync(() =>
-                                OpenGuiOnClient(
-                                    RequireClientApi("open_gui"),
-                                    body.Value<string>("gui") ?? body.Value<string>("dialogName") ?? body.Value<string>("dialog"),
-                                    body.Value<string>("pageCode"),
-                                    body.Value<bool?>("toggle") ?? false)).ConfigureAwait(false);
-                            var json = JObject.FromObject(resObj);
-                            var data = json["data"] as JObject;
-                            bool pageFound = data?.Value<bool?>("pageFound") ?? true;
-                            bool loading = data?.Value<bool?>("loadingPagesAsync") ?? false;
-                            int pageCount = data?.Value<int?>("pageCount") ?? -1;
-                            if (pageFound || (!loading && pageCount != 0) || DateTime.UtcNow >= deadline)
+                            if (kind == "open_gui" && !string.IsNullOrWhiteSpace(body.Value<string>("pageCode")))
                             {
-                                return resObj;
+                                var deadline = DateTime.UtcNow.AddSeconds(5);
+                                while (true)
+                                {
+                                    var resObj = await InvokeOnMainThreadAsync(() =>
+                                        OpenGuiOnClient(
+                                            RequireClientApi("open_gui"),
+                                            body.Value<string>("gui") ?? body.Value<string>("dialogName") ?? body.Value<string>("dialog"),
+                                            body.Value<string>("pageCode"),
+                                            body.Value<bool?>("toggle") ?? false)).ConfigureAwait(false);
+                                    var json = JObject.FromObject(resObj);
+                                    var data = json["data"] as JObject;
+                                    bool pageFound = data?.Value<bool?>("pageFound") ?? true;
+                                    bool loading = data?.Value<bool?>("loadingPagesAsync") ?? false;
+                                    int pageCount = data?.Value<int?>("pageCount") ?? -1;
+                                    if (pageFound || (!loading && pageCount != 0) || DateTime.UtcNow >= deadline)
+                                    {
+                                        return resObj;
+                                    }
+                                    await Task.Delay(200).ConfigureAwait(false);
+                                }
                             }
-                            await Task.Delay(200).ConfigureAwait(false);
+                            return await HandleInteractSyncAsync(kind, body).ConfigureAwait(false);
+                        }
+                        finally
+                        {
+                            _guiGate.Release();
                         }
                     }
 
-                    return await InvokeOnMainThreadAsync(() =>
+                    return await HandleInteractSyncAsync(kind, body).ConfigureAwait(false);
+                }
+
+                private Task<object> HandleInteractSyncAsync(string kind, JObject body)
+                {
+                    return InvokeOnMainThreadAsync(() =>
                     {
                         switch (kind)
                         {
@@ -1293,11 +1312,14 @@ public static class DebugBridgeModTemplate
                                 {
                                     throw new ArgumentOutOfRangeException($"slotIndex {slotIndex} out of range (0..{inv.Count - 1}).");
                                 }
-                                var stack = CreateItemStack(
-                                    body.Value<string>("itemCode"),
-                                    body.Value<string>("blockCode"),
-                                    body.Value<int?>("count") ?? body.Value<int?>("stackSize") ?? 1,
-                                    body.Value<string>("attributesJson"));
+                                int reqSize = body.Value<int?>("count") ?? body.Value<int?>("stackSize") ?? 1;
+                                var stack = reqSize <= 0
+                                    ? null
+                                    : CreateItemStack(
+                                        body.Value<string>("itemCode"),
+                                        body.Value<string>("blockCode"),
+                                        reqSize,
+                                        body.Value<string>("attributesJson"));
                                 inv[slotIndex].Itemstack = stack;
                                 inv.MarkSlotDirty(slotIndex);
                                 be.MarkDirty(true);
@@ -1412,16 +1434,23 @@ public static class DebugBridgeModTemplate
                                 ApplyJsonToTree(tree, patchObj);
                                 be.FromTreeAttributes(tree, _api.World);
                                 be.MarkDirty(true);
+                                _api.World.BlockAccessor.GetChunkAtBlockPos(pos)?.MarkModified();
                                 var verifyTree = new TreeAttribute();
                                 be.ToTreeAttributes(verifyTree);
                                 var persistedKeys = new List<string>();
                                 var droppedKeys = new List<string>();
+                                var reflectedKeys = new List<string>();
                                 CollectKeyPersistence("", patchObj, verifyTree, persistedKeys, droppedKeys);
+                                if (droppedKeys.Count > 0)
+                                {
+                                    TryApplyNonPersistedFields(be, patchObj, droppedKeys, reflectedKeys);
+                                }
                                 return new
                                 {
                                     pos = new { x = pos.X, y = pos.Y, z = pos.Z },
                                     blockEntityType = be.GetType().FullName,
                                     persistedKeys,
+                                    reflectedKeys,
                                     droppedKeys,
                                     blockEntityAttributes = verifyTree.ToJsonToken()
                                 };
@@ -1947,13 +1976,56 @@ public static class DebugBridgeModTemplate
                     };
                 }
 
+                private static void TryApplyNonPersistedFields(BlockEntity be, JObject patchObj, List<string> droppedKeys, List<string> reflectedKeys)
+                {
+                    const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.IgnoreCase;
+                    var beType = be.GetType();
+                    foreach (var key in droppedKeys.ToList())
+                    {
+                        if (key.Contains('.')) continue;
+                        var prop = patchObj.Properties().FirstOrDefault(p => string.Equals(p.Name, key, StringComparison.OrdinalIgnoreCase));
+                        if (prop == null) continue;
+                        var field = beType.GetField(key, flags);
+                        if (field != null && TryConvertToken(prop.Value, field.FieldType, out var fVal))
+                        {
+                            try { field.SetValue(be, fVal); reflectedKeys.Add(key); droppedKeys.Remove(key); continue; } catch { }
+                        }
+                        var pi = beType.GetProperty(key, flags);
+                        if (pi != null && pi.CanWrite && TryConvertToken(prop.Value, pi.PropertyType, out var pVal))
+                        {
+                            try { pi.SetValue(be, pVal); reflectedKeys.Add(key); droppedKeys.Remove(key); } catch { }
+                        }
+                    }
+                }
+
+                private static bool TryConvertToken(JToken tok, Type targetType, out object value)
+                {
+                    value = null;
+                    var t = Nullable.GetUnderlyingType(targetType) ?? targetType;
+                    try
+                    {
+                        if (tok.Type == JTokenType.Null) { value = null; return !t.IsValueType || Nullable.GetUnderlyingType(targetType) != null; }
+                        if (t == typeof(bool) && tok.Type == JTokenType.Boolean) { value = tok.Value<bool>(); return true; }
+                        if (t == typeof(int) && tok.Type == JTokenType.Integer) { value = tok.Value<int>(); return true; }
+                        if (t == typeof(long) && tok.Type == JTokenType.Integer) { value = tok.Value<long>(); return true; }
+                        if (t == typeof(float) && tok.Type is JTokenType.Integer or JTokenType.Float) { value = tok.Value<float>(); return true; }
+                        if (t == typeof(double) && tok.Type is JTokenType.Integer or JTokenType.Float) { value = tok.Value<double>(); return true; }
+                        if (t == typeof(string) && tok.Type == JTokenType.String) { value = tok.Value<string>(); return true; }
+                    }
+                    catch { }
+                    return false;
+                }
+
                 private static IEnumerable<GuiComposer> EnumerateComposers(GuiDialog dlg)
                 {
                     if (dlg.SingleComposer != null) yield return dlg.SingleComposer;
                     var compProp = dlg.GetType().GetProperty("Composers", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
                     if (compProp?.GetValue(dlg) is System.Collections.IDictionary dict)
                     {
-                        foreach (var val in dict.Values)
+                        List<object> snapshot;
+                        try { snapshot = dict.Values.Cast<object>().ToList(); }
+                        catch { yield break; }
+                        foreach (var val in snapshot)
                         {
                             if (val is GuiComposer c && c != dlg.SingleComposer) yield return c;
                         }
@@ -2018,54 +2090,84 @@ public static class DebugBridgeModTemplate
                 {
                     var capi = (ICoreClientAPI)capiObj;
                     var dialogs = new List<object>();
-                    foreach (var gui in capi.Gui.OpenedGuis)
+                    var guiSnapshot = capi.Gui.OpenedGuis.ToList();
+                    foreach (var gui in guiSnapshot)
                     {
                         if (gui == null) continue;
                         var typeName = gui.GetType().Name;
                         if (!string.IsNullOrWhiteSpace(filter) && typeName.IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0) continue;
 
-                        var buttons = new List<object>();
-                        var texts = new List<object>();
-                        var seenTextKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                        void CollectTexts(IDictionary<string, GuiElement> elems)
+                        try
                         {
-                            if (elems == null) return;
-                            foreach (var kv in elems)
+                            var buttons = new List<object>();
+                            var controls = new List<object>();
+                            var texts = new List<object>();
+                            var seenTextKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                            void CollectTexts(IDictionary<string, GuiElement> elems)
                             {
-                                if (texts.Count >= 50 || kv.Value == null || !seenTextKeys.Add(kv.Key)) continue;
-                                var en = kv.Value.GetType().Name;
-                                if (en.IndexOf("Text", StringComparison.OrdinalIgnoreCase) >= 0
-                                    && en.IndexOf("Button", StringComparison.OrdinalIgnoreCase) < 0)
+                                if (elems == null) return;
+                                List<KeyValuePair<string, GuiElement>> snapshot;
+                                try { snapshot = elems.ToList(); }
+                                catch { return; }
+                                foreach (var kv in snapshot)
                                 {
-                                    var txt = ExtractElementText(kv.Value);
-                                    if (!string.IsNullOrWhiteSpace(txt))
-                                    {
-                                        texts.Add(new { key = kv.Key, type = en, text = txt });
-                                    }
-                                }
-                            }
-                        }
-                        foreach (var comp in EnumerateComposers(gui))
-                        {
-                            var interactive = GetComposerElements(comp, "interactiveElements");
-                            if (interactive != null)
-                            {
-                                foreach (var kv in interactive)
-                                {
-                                    if (buttons.Count >= 50 || kv.Value == null) continue;
+                                    if (texts.Count >= 50 || kv.Value == null || !seenTextKeys.Add(kv.Key)) continue;
                                     var en = kv.Value.GetType().Name;
-                                    if (en.IndexOf("Button", StringComparison.OrdinalIgnoreCase) >= 0)
+                                    if (en.IndexOf("Text", StringComparison.OrdinalIgnoreCase) >= 0
+                                        && en.IndexOf("Button", StringComparison.OrdinalIgnoreCase) < 0)
                                     {
-                                        var enabledProp = kv.Value.GetType().GetProperty("Enabled", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-                                        bool? enabled = enabledProp?.GetValue(kv.Value) as bool?;
-                                        buttons.Add(new { key = kv.Key, type = en, text = ExtractElementText(kv.Value), enabled });
+                                        var txt = ExtractElementText(kv.Value);
+                                        if (!string.IsNullOrWhiteSpace(txt))
+                                        {
+                                            texts.Add(new { key = kv.Key, type = en, text = txt });
+                                        }
                                     }
                                 }
                             }
-                            CollectTexts(interactive);
-                            CollectTexts(GetComposerElements(comp, "staticElements"));
+                            foreach (var comp in EnumerateComposers(gui))
+                            {
+                                var interactive = GetComposerElements(comp, "interactiveElements");
+                                if (interactive != null)
+                                {
+                                    List<KeyValuePair<string, GuiElement>> intSnapshot;
+                                    try { intSnapshot = interactive.ToList(); }
+                                    catch { intSnapshot = new List<KeyValuePair<string, GuiElement>>(); }
+                                    foreach (var kv in intSnapshot)
+                                    {
+                                        if (kv.Value == null) continue;
+                                        var elemType = kv.Value.GetType();
+                                        var en = elemType.Name;
+                                        var enabledProp = elemType.GetProperty("Enabled", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                                        bool? enabled = enabledProp?.GetValue(kv.Value) as bool?;
+                                        var onProp = elemType.GetProperty("On", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                                        bool? on = onProp?.GetValue(kv.Value) as bool?;
+                                        if (en.IndexOf("Button", StringComparison.OrdinalIgnoreCase) >= 0)
+                                        {
+                                            if (buttons.Count < 50)
+                                                buttons.Add(new { key = kv.Key, type = en, text = ExtractElementText(kv.Value), enabled, on });
+                                        }
+                                        else if (controls.Count < 50 &&
+                                                 (en.IndexOf("Toggle", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                                  en.IndexOf("Switch", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                                  en.IndexOf("Tab", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                                  en.IndexOf("Checkbox", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                                  en.IndexOf("Slider", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                                  en.IndexOf("DropDown", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                                  en.IndexOf("Input", StringComparison.OrdinalIgnoreCase) >= 0))
+                                        {
+                                            controls.Add(new { key = kv.Key, type = en, text = ExtractElementText(kv.Value), enabled, on });
+                                        }
+                                    }
+                                }
+                                CollectTexts(interactive);
+                                CollectTexts(GetComposerElements(comp, "staticElements"));
+                            }
+                            dialogs.Add(new { type = typeName, buttons, controls, texts });
                         }
-                        dialogs.Add(new { type = typeName, buttons, texts });
+                        catch (Exception ex)
+                        {
+                            dialogs.Add(new { type = typeName, error = ex.Message });
+                        }
                     }
                     return new { count = dialogs.Count, dialogs };
                 }
@@ -2077,7 +2179,8 @@ public static class DebugBridgeModTemplate
                         throw new ArgumentException("Provide 'key' or 'label' for click_button.");
                     var capi = (ICoreClientAPI)capiObj;
                     const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
-                    foreach (var gui in capi.Gui.OpenedGuis)
+                    var guiSnapshot = capi.Gui.OpenedGuis.ToList();
+                    foreach (var gui in guiSnapshot)
                     {
                         if (gui == null) continue;
                         var typeName = gui.GetType().Name;
@@ -2087,7 +2190,10 @@ public static class DebugBridgeModTemplate
                         {
                             var interactive = GetComposerElements(comp, "interactiveElements");
                             if (interactive == null) continue;
-                            foreach (var kv in interactive)
+                            List<KeyValuePair<string, GuiElement>> intSnapshot;
+                            try { intSnapshot = interactive.ToList(); }
+                            catch { continue; }
+                            foreach (var kv in intSnapshot)
                             {
                                 if (kv.Value == null) continue;
                                 var btnText = ExtractElementText(kv.Value) ?? "";
@@ -2128,12 +2234,12 @@ public static class DebugBridgeModTemplate
                     var capi = (ICoreClientAPI)capiObj;
                     var opened = new List<object>();
                     var loaded = new List<object>();
-                    foreach (var gui in capi.Gui.OpenedGuis)
+                    foreach (var gui in capi.Gui.OpenedGuis.ToList())
                     {
                         if (gui == null) continue;
                         opened.Add(DescribeGui(gui));
                     }
-                    foreach (var gui in capi.Gui.LoadedGuis)
+                    foreach (var gui in capi.Gui.LoadedGuis.ToList())
                     {
                         if (gui == null) continue;
                         loaded.Add(DescribeGui(gui));
@@ -3307,7 +3413,7 @@ public static class DebugBridgeModTemplate
                     HashSet<string> ignored,
                     Action<string, string, string, string, string, string, string, string> addIssue)
                 {
-                    void CheckTexLoc(string field, string texPath, string severityIfMissing)
+                    void CheckTexLoc(string field, string texPath, string severityIfMissing, bool allowBlockAtlas = false)
                     {
                         if (ignored.Contains(field) || string.IsNullOrWhiteSpace(texPath)) return;
                         var loc = AssetLocation.Create(texPath, cln.Code.Domain);
@@ -3316,10 +3422,17 @@ public static class DebugBridgeModTemplate
                             texLoc.Path = "textures/" + texLoc.Path;
                         if (!texLoc.Path.EndsWith(".png", StringComparison.OrdinalIgnoreCase))
                             texLoc.Path += ".png";
-                        if (!capi.Assets.Exists(texLoc))
+                        if (capi.Assets.Exists(texLoc)) return;
+                        if (allowBlockAtlas)
                         {
-                            addIssue(severityIfMissing, "textures", sCode, cCode, field, texLoc.ToString(), "missing asset", "Texture asset does not exist in AssetManager.");
+                            try
+                            {
+                                var atlasPos = capi.BlockTextureAtlas[loc];
+                                if (atlasPos != null && atlasPos != capi.BlockTextureAtlas.UnknownTexturePosition) return;
+                            }
+                            catch { }
                         }
+                        addIssue(severityIfMissing, "textures", sCode, cCode, field, texLoc.ToString(), "missing asset", "Texture asset does not exist in AssetManager.");
                     }
 
                     // Atlas check for primary texture
@@ -3356,14 +3469,14 @@ public static class DebugBridgeModTemplate
                     // Nested attribute texture paths
                     if (cln.Attributes != null)
                     {
-                        CheckTexLoc("waterTightContainerProps.texture.base", cln.Attributes["waterTightContainerProps"]?["texture"]?["base"]?.AsString(), "ERROR");
-                        CheckTexLoc("inContainerTexture.base", cln.Attributes["inContainerTexture"]?["base"]?.AsString(), "WARN");
+                        CheckTexLoc("waterTightContainerProps.texture.base", cln.Attributes["waterTightContainerProps"]?["texture"]?["base"]?.AsString(), "ERROR", allowBlockAtlas: true);
+                        CheckTexLoc("inContainerTexture.base", cln.Attributes["inContainerTexture"]?["base"]?.AsString(), "WARN", allowBlockAtlas: true);
                         var pieTex = cln.Attributes["inPieProperties"]?["texture"]?.AsString();
                         if (!string.IsNullOrWhiteSpace(pieTex))
                         {
                             if (pieTex.Contains("{bakeLevel}"))
                             {
-                                foreach (var lvl in new[] { "raw", "partbaked", "perfect", "charred" })
+                                foreach (var lvl in new[] { "1", "2", "3", "4" })
                                     CheckTexLoc($"inPieProperties.texture[{lvl}]", pieTex.Replace("{bakeLevel}", lvl), "ERROR");
                             }
                             else
@@ -3609,20 +3722,20 @@ public static class DebugBridgeModTemplate
                     var sCenter = ComputeShapeCenter(capi, src) ?? new Vec3f(0.5f, 0.5f, 0.5f);
                     var cCenter = ComputeShapeCenter(capi, cln) ?? new Vec3f(0.5f, 0.5f, 0.5f);
 
-                    var tfChecks = new (string Name, ModelTransform Src, ModelTransform Cln)[]
+                    var tfChecks = new (string Name, ModelTransform Src, ModelTransform Cln, bool IsHeld)[]
                     {
-                        ("FpHandTransform", src.FpHandTransform, cln.FpHandTransform),
-                        ("TpHandTransform", src.TpHandTransform, cln.TpHandTransform),
-                        ("TpOffHandTransform", src.TpOffHandTransform, cln.TpOffHandTransform),
-                        ("GuiTransform", src.GuiTransform, cln.GuiTransform),
-                        ("GroundTransform", src.GroundTransform, cln.GroundTransform)
+                        ("FpHandTransform", src.FpHandTransform, cln.FpHandTransform, true),
+                        ("TpHandTransform", src.TpHandTransform, cln.TpHandTransform, true),
+                        ("TpOffHandTransform", src.TpOffHandTransform, cln.TpOffHandTransform, true),
+                        ("GuiTransform", src.GuiTransform, cln.GuiTransform, false),
+                        ("GroundTransform", src.GroundTransform, cln.GroundTransform, false)
                     };
 
                     foreach (var tf in tfChecks)
                     {
                         if (ignored.Contains(tf.Name) || tf.Src == null || tf.Cln == null) continue;
-                        var sMat = tf.Src.AsMatrix;
-                        var cMat = tf.Cln.AsMatrix;
+                        var sMat = tf.IsHeld ? ComputeHeldItemMatrix(tf.Src) : tf.Src.AsMatrix;
+                        var cMat = tf.IsHeld ? ComputeHeldItemMatrix(tf.Cln) : tf.Cln.AsMatrix;
                         var sWorld = Mat4f.MulWithVec4(sMat, new[] { sCenter.X, sCenter.Y, sCenter.Z, 1f });
                         var cWorld = Mat4f.MulWithVec4(cMat, new[] { cCenter.X, cCenter.Y, cCenter.Z, 1f });
                         double dx = cWorld[0] - sWorld[0];
@@ -3637,6 +3750,24 @@ public static class DebugBridgeModTemplate
                                 $"World-center drift {drift:0.000} exceeds 0.01.");
                         }
                     }
+                }
+
+                // Match EntityShapeRenderer.LoadHeldItemModelMatrix order: O * S * (a + T) * RotateByXYZ(aRot + r) * -O
+                private static float[] ComputeHeldItemMatrix(ModelTransform transform)
+                {
+                    var tf = transform.EnsureDefaultValues();
+                    var o = tf.Origin;
+                    var s = tf.ScaleXYZ;
+                    var t = tf.Translation;
+                    var r = tf.Rotation;
+                    const float deg2Rad = (float)(Math.PI / 180.0);
+                    var mat = new Matrixf();
+                    mat.Translate(o.X, o.Y, o.Z)
+                        .Scale(s.X, s.Y, s.Z)
+                        .Translate(t.X, t.Y, t.Z)
+                        .Rotate(r.X * deg2Rad, (-180f + r.Y) * deg2Rad, r.Z * deg2Rad)
+                        .Translate(-o.X, -o.Y, -o.Z);
+                    return mat.Values;
                 }
 
                 private static Vec3f ComputeShapeCenter(ICoreClientAPI capi, CollectibleObject obj)
@@ -3765,10 +3896,20 @@ public static class DebugBridgeModTemplate
                     var stack = new ItemStack(obj, size);
                     if (!string.IsNullOrWhiteSpace(attributesJson))
                     {
-                        var attr = JsonObject.FromJson(attributesJson).ToAttribute();
-                        if (attr is ITreeAttribute tree)
+                        try
                         {
+                            var jObj = JObject.Parse(attributesJson);
+                            var tree = new TreeAttribute();
+                            ApplyJsonToTree(tree, jObj);
                             stack.Attributes = tree;
+                        }
+                        catch (JsonException)
+                        {
+                            var attr = JsonObject.FromJson(attributesJson).ToAttribute();
+                            if (attr is ITreeAttribute tree)
+                            {
+                                stack.Attributes = tree;
+                            }
                         }
                     }
                     return stack;

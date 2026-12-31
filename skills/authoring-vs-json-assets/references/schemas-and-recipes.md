@@ -28,14 +28,22 @@ Provide human-readable English strings for every player-facing key:
 | `item-<code>` / `block-<code>` | Base item and block display names (use `*-*` wildcards or explicit variants). |
 | `tabname-<modid>` | Creative inventory tab label (missing keys display raw slug). |
 | `meal-ingredient-*` | Cooking pot / stew ingredient names (`meal-ingredient-stew-primary-*`, `-secondary-*`, etc.). |
-| `pie-single-*` / `recipeingredient-*` | Pie fillings, flour/dough, and handbook ingredient labels. |
+| `pie-single-*` / `recipeingredient-*` | Pie fillings, flour/dough, and handbook ingredient labels. Note: `pie-single-<modid>:<item>-<state>` must live in **`assets/game/lang/en.json`** (the `game` domain). |
 | `<modid>:itemdesc-*` / `blockdesc-*` | Handbook and tooltip descriptions. |
 
 ## Creative Tab & Handbook Discovery
 
 - Place every craftable/usable mod item and block in a localized `creativeinventory` tab (`"creativeinventory": { "general": [...], "<modid>": [...] }`).
-- Add handbook guides for multi-step mechanics, curing/brining/cooking chains, or non-obvious placement rules.
+- Add handbook guides for multi-step mechanics, curing/brining/cooking chains, or non-obvious placement rules (`config/handbook/*.json` with `pageCode`, `title`, and VTML `text`).
 - Verify every tooltip claim (nutrition, satiety, spoilage, protection, light level, range) matches the actual JSON/code stat.
+
+## Vanilla Soil, Farmland, Pie & Arrow Schemas
+
+- **Pie `mixingCodes` matrix:** Custom pie fillings integrate with vanilla `InPieProperties` (`partType`, `texture` as plain string with `{bakeLevel}` `1..4`, `allowMixing`, and `mixingCodes` matching compatible filling categories).
+- **Soil fertility codes & worldgen layers:** Vanilla soil blocks scale across `soil-verylow` (`100`), `soil-low` (`150`), `soil-medium` (`200`), `soil-compost` (`250`), and `soil-high` (`300`).
+- **Farmland fertilizer attributes:** Use `attributes.fertilizerProps` (not `nutrientProps`) and `fertilizerTextureCode` suffixes `-low`, `-med`, and `-high`.
+- **Moisture & barrel sizing:** Vanilla soil nutrition moisture falls off by distance (`75%` / `50%` / `25%` / `0%`). Standard wooden barrels hold `50 L` with `itemsPerLitre: 100`.
+- **1.23 arrow tags:** Custom arrows should include `"tags": ["arrow"]` so bows and quivers recognize them consistently.
 
 ## Downstream Recipe Parity Checklist
 

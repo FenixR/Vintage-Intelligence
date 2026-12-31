@@ -1023,6 +1023,29 @@ public sealed class SandboxSmokeRunnerTests : IDisposable
         Assert.False(hardKillResult.StopSignalSent);
     }
 
+    [Fact]
+    public void RunSmokeTest_ClientMode_AllowsServerOnlyModDisabledOnClientSide()
+    {
+        EnsureFakeClientSession();
+        var modDir = CreateModDir("srvonly", "Content", "Server");
+        var fake = new FakeProcessRunner((spec, monitor) =>
+        {
+            File.WriteAllText(Path.Combine(spec.LogDirectory, "client-main.log"), """
+                1.1.2026 12:00:00 [Notification] Mods, sorted by dependency: game, survival, srvonly
+                1.1.2026 12:00:01 [Warning] Mod srvonly will not be loaded because its side is Server, not Client
+                1.1.2026 12:00:03 [Notification] Received level finalize
+                """);
+            monitor(new SmokeMonitorContext("Received level finalize", ""));
+            return new SmokeProcessResult(0, false, true, "", "");
+        });
+
+        var runner = new SandboxSmokeRunnerService(_registry, new LogAnalyzerService(), fake);
+        var report = runner.RunSmokeTest(new SmokeRunRequest(modDir, Mode: "client", KeepLogs: false));
+
+        Assert.True(report.IsSuccess, report.SummaryMessage);
+        Assert.Equal(SmokeOutcome.Completed, report.Outcome);
+    }
+
     private void EnsureFakeClientSession()
     {
         Directory.CreateDirectory(_paths.SandboxClientDataDirectory);
