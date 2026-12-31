@@ -15,7 +15,7 @@ It replaces fragile guesswork and blind log-grepping with engine-accurate inspec
 3. [Prerequisites & Quickstart](#prerequisites--quickstart)
 4. [Scripts Reference (`scripts/`)](#scripts-reference-scripts)
 5. [Cross-Harness Plugin, MCP & CLI Integration](#cross-harness-plugin-mcp--cli-integration)
-6. [Complete 15-Tool Reference](#complete-15-tool-reference)
+6. [Complete 16-Tool Reference](#complete-16-tool-reference)
    - [A. Multi-Version Install Registry](#a-multi-version-install-registry)
    - [B. Relaxed-JSON Assets & C# API Inspection](#b-relaxed-json-assets--c-api-inspection)
    - [C. Scaffolding, Static/1.23 CIL Validation & JsonPatch Simulation](#c-scaffolding-static123-cil-validation--jsonpatch-simulation)
@@ -91,7 +91,7 @@ Zero game binaries, vanilla assets, or credentials are stored in this repository
 # 1. Verify .NET 10 SDK, build Release, publish MCP/CLI + standalone plugin bundle, and register installs
 .\scripts\setup.ps1 -GamePaths "C:\Games\Vintagestory1.22", "C:\Games\Vintagestory1.23"
 
-# 2. List all 15 tools via the reflection-parity CLI
+# 2. List all 16 tools via the reflection-parity CLI
 dotnet .\publish\cli\vsmod.dll list-tools
 
 # 3. Inspect registered installs (or set a default alias)
@@ -133,9 +133,9 @@ Run `.\scripts\publish.ps1` first to generate `publish/mcp/`, `publish/cli/`, an
 
 ---
 
-## Complete 15-Tool Reference
+## Complete 16-Tool Reference
 
-All 15 tools share identical `camelCase` parameter names across MCP and `vsmod` CLI.
+All 16 tools share identical `camelCase` parameter names across MCP and `vsmod` CLI.
 
 ### A. Multi-Version Install Registry
 

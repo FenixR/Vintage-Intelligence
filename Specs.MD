@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-30  
 **Target Runtime:** `.NET 10.0` (`net10.0`; cross-TFM bridge/dumper support for `net8.0` / VS `1.21.x`)  
-**Version / Tools:** `v0.3.2` (`15` MCP/CLI tools)  
+**Version / Tools:** `v0.3.2` (`16` MCP/CLI tools)  
 **Status:** Active (`[Current]` contract)
 
 ---
@@ -131,3 +131,4 @@ Build a **portable, free non-commercial toolkit** (`.NET 10` `Core` + `MCP` + `C
 | 2026-12-28 | `BR-11`, `BR-12`, `BR-16`, `BR-17` | Persistent `worldName` + `EnumExitMode.SoftExit`, `set_block` client guard, root-allowlist packaging, game-driven `held_interact` mouse sync, `vs_decompile_type` exact short-name + fuzzy member hints | Document shipped `v0.3.0` behavior | User + LLM |
 | 2026-12-30 | `BR-11`, Stack, Pitfalls | Optional `ffmpeg` `record` (`min(<maxWidth>,iw)` even scaling), `set_camera_mode` orbit/zoom/offset, `set_window_size` (`600x400` min), gameplay actions (`container`, `craft_grid`, `move_slot`, `interact_entity`, `attack_entity`), 7 progressive `references/*.md` guides, pitfalls #6–#8 | Sync `Specs.MD` across all sections with `v0.3.1` | User + LLM |
 | 2026-12-30 | `BR-09`, `EARS-17.2`, Matrix | Upgraded active baselines/rules to `1.22.8` & `1.23.0-rc.1`; added `PORT-123-NETWORK-OBSOLETE`, `PORT-123-GUI-RANGE-OBSOLETE`, `PORT-123-REMOVED-TYPES`; added `EnsureInstallIntact` guard in `vs_diff_versions`; set `VINTAGE_STORY` env var in `ModValidatorService.TryBuildCsproj` | Sync `Specs.MD` with shipped `v0.3.2` behavior | User + LLM |
+| 2026-12-30 | `BR-11`, Tools | Added client-side 5-category `vs_audit_clone_parity` (`15`→`16` MCP/CLI tools) and static `CLONE-TARGET-STATIC` pre-flight check in `ModValidatorService`; updated skill guides for `vs_analyze_logs(pattern=...)` and cloned-variant checks | Sync `Specs.MD` with merged `feature/clone-parity-audit` on `release/0.3.2` | User + LLM |

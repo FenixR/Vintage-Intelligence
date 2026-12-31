@@ -14,6 +14,8 @@
 <h3>New in v0.3.2</h3>
 <ul>
   <li><strong>Vintage Story <code>1.22.8</code> &amp; <code>1.23.0-rc.1</code> Support:</strong> Updated active defaults, porting rules, docs, and skills from <code>1.22.7</code> / <code>1.23.0-pre</code> to <code>1.22.8</code> / <code>1.23.0-rc.1</code>.</li>
+  <li><strong>Client-Side Clone-Parity Audit (<code>vs_audit_clone_parity</code>, <code>16</code> tools):</strong> Generic 5-category runtime audit covering textures/atlases, translations, property parity &amp; unrewritten target codes, recipe parity, and hand/GUI/ground transform centering drift, outputting a YAML+Markdown report.</li>
+  <li><strong>Static Clone Check (<code>CLONE-TARGET-STATIC</code>):</strong> Warns in <code>vs_validate_mod</code> when cloned JSON items still reference base <code>whenSpilled</code> / <code>juiceableProperties</code> codes.</li>
   <li><strong>3 New <code>PORT-123-*</code> Rules:</strong> Added <code>PORT-123-NETWORK-OBSOLETE</code>, <code>PORT-123-GUI-RANGE-OBSOLETE</code>, and <code>PORT-123-REMOVED-TYPES</code> from the live <code>1.22.8 -&gt; 1.23.0-rc.1</code> binary/asset diff.</li>
   <li><strong>Build &amp; Diff Reliability:</strong> <code>ModValidatorService.TryBuildCsproj</code> (shared with <code>vs_package_mod</code>) now sets <code>VINTAGE_STORY</code> directly in the child process environment; <code>VersionDiffService.EnsureInstallIntact</code> fails fast if <code>VintagestoryAPI.dll</code> is missing.</li>
 </ul>

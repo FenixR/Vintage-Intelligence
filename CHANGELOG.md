@@ -10,6 +10,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Vintage Story `1.22.8` & `1.23.0-rc.1` Baseline:** Updated active defaults, tool descriptions, skills, docs, and ModDB metadata from `1.22.7` / `1.23.0-pre` to `1.22.8` and `1.23.0-rc.1`.
 
 ### Added
+- **Client-Side Clone-Parity Audit (`vs_audit_clone_parity`, `15`→`16` MCP/CLI tools):** Generic 5-category runtime audit via `VSModToolkitBridge` (`/audit_clone_parity`) covering textures/atlases, translation strings (`GetHeldItemName`, `GetPlacedBlockName`, `GetContentInfo`, `BlockPie`, `CookingRecipe`, `GetHeldItemInfo`), property parity & unrewritten target codes (`whenSpilled.stack.code`, `pressedStack`, `liquidStack`, `TransitionedStack`, `GroundStack`, `SmeltedStack`), recipe parity (`GridRecipe`/`BarrelRecipe`/`CookingRecipe`), and hand/GUI/ground transform centering drift, writing a YAML+Markdown report.
+- **Static Clone Target Check (`CLONE-TARGET-STATIC`):** Pre-flight warning in `vs_validate_mod` when cloned JSON items still point `waterTightContainerProps.whenSpilled.stack.code` or `juiceableProperties.{pressedStack,liquidStack}.code` to their base code.
 - **3 New `PORT-123-*` Migration Rules:** Added `PORT-123-NETWORK-OBSOLETE`, `PORT-123-GUI-RANGE-OBSOLETE`, and `PORT-123-REMOVED-TYPES` derived from the live `1.22.8 -> 1.23.0-rc.1` diff.
 - **Install Integrity Guard (`vs_diff_versions`):** Added `EnsureInstallIntact` fail-fast check when a registered install lacks `VintagestoryAPI.dll`.
 
