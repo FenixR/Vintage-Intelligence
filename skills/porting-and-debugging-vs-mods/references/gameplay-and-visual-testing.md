@@ -28,6 +28,8 @@ Never stop at "item spawns via command" or "block exists in registry". Verify th
 
 ## 4. Mandatory Visual Check (`action='screenshot'`)
 
+For mods that clone/derive variants (e.g., wild/superb or compat tiers), also run **`vs_audit_clone_parity`** (`modDomain`, optional `cloneMapPath`, `extraModPathsCsv`) on a live client session to catch missing atlas/nested textures, untranslated `GetContentInfo`/`BlockPie`/`CookingRecipe` keys, unrewritten target codes (`whenSpilled.stack.code`, `pressedStack`, `TransitionedStack`, `GroundStack`, `SmeltedStack`), recipe parity gaps, and hand-transform center drift.
+
 Inspect captured PNGs directly — never infer visuals from JSON definitions or clean logs alone:
 
 | Visual Area | What to Inspect in Screenshots |

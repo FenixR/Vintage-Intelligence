@@ -182,6 +182,7 @@ public sealed partial class ModValidatorService(
                 norm, root, diagnostics,
                 propRef => ResolveWorldPropertyVariantCount(propRef, assetDomain, modId, modWorldProps, profile, worldPropCache));
             CheckMissingAssetReferences(norm, root, modId, modAssets, profile, diagnostics);
+            CheckUnrewrittenCloneTargets(norm, root, assetDomain, diagnostics);
         }
 
         if (IsAssetCategory(norm, "entities"))
@@ -189,6 +190,75 @@ public sealed partial class ModValidatorService(
 
         if (IsAssetCategory(norm, "abilities") || IsAssetCategory(norm, "statetrees"))
             CheckDollarTypes(norm, root, profile, modDefinedTypes, diagnostics);
+    }
+
+    private static readonly Regex CloneCodeRegex = new(
+        @"^(?<kind>[a-z]+)-(?<tier>wild|superb)-(?<rest>.+)$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    internal static void CheckUnrewrittenCloneTargets(
+        string relPath,
+        JToken root,
+        string? assetDomain,
+        List<ValidationDiagnostic> diagnostics)
+    {
+        if (root is not JObject obj) return;
+        var code = obj.Value<string>("code");
+        if (string.IsNullOrWhiteSpace(code)) return;
+
+        var m = CloneCodeRegex.Match(code);
+        if (!m.Success) return;
+
+        var expectedBase = BuildCloneBaseCandidate(m.Groups["kind"].Value, m.Groups["rest"].Value);
+        if (obj["attributes"] is not JObject attrs) return;
+
+        CheckStaticCloneTarget(relPath, assetDomain, expectedBase,
+            "waterTightContainerProps.whenSpilled.stack.code",
+            attrs["waterTightContainerProps"]?["whenSpilled"]?["stack"]?.Value<string>("code"),
+            diagnostics);
+        CheckStaticCloneTarget(relPath, assetDomain, expectedBase,
+            "juiceableProperties.pressedStack.code",
+            attrs["juiceableProperties"]?["pressedStack"]?.Value<string>("code"),
+            diagnostics);
+        CheckStaticCloneTarget(relPath, assetDomain, expectedBase,
+            "juiceableProperties.liquidStack.code",
+            attrs["juiceableProperties"]?["liquidStack"]?.Value<string>("code"),
+            diagnostics);
+    }
+
+    private static string BuildCloneBaseCandidate(string kind, string rest)
+    {
+        var dunderIdx = rest.IndexOf("__", StringComparison.Ordinal);
+        return dunderIdx > 0
+            ? $"{rest[..dunderIdx]}:{rest[(dunderIdx + 2)..]}"
+            : $"{kind}-{rest}";
+    }
+
+    private static void CheckStaticCloneTarget(
+        string relPath,
+        string? assetDomain,
+        string expectedBase,
+        string fieldPath,
+        string? targetCode,
+        List<ValidationDiagnostic> diagnostics)
+    {
+        if (string.IsNullOrWhiteSpace(targetCode)) return;
+        var normTarget = targetCode.Trim();
+        var isForeignBase = expectedBase.Contains(':') && string.Equals(normTarget, expectedBase, StringComparison.OrdinalIgnoreCase);
+        var isSameDomainBase = !expectedBase.Contains(':') &&
+            (string.Equals(normTarget, expectedBase, StringComparison.OrdinalIgnoreCase) ||
+             (assetDomain is not null && string.Equals(normTarget, $"{assetDomain}:{expectedBase}", StringComparison.OrdinalIgnoreCase)) ||
+             string.Equals(normTarget, $"game:{expectedBase}", StringComparison.OrdinalIgnoreCase));
+
+        if (!isForeignBase && !isSameDomainBase) return;
+
+        diagnostics.Add(new ValidationDiagnostic(
+            "CLONE-TARGET-STATIC",
+            ValidationSeverity.Warning,
+            relPath,
+            null,
+            $"Cloned variant field '{fieldPath}' still points to base code '{normTarget}'.",
+            "Rewrite it to the clone's own code or verify with vs_audit_clone_parity at client runtime."));
     }
 
     private static bool IsWildcardCheckedCategory(string normPath) =>

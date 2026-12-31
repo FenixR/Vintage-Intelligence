@@ -409,6 +409,102 @@ public sealed class DebugBridgeSessionService
     public Task<DebugSessionActionResult> InspectAsync(string sessionId, string target, JObject? payload = null, string side = "auto", CancellationToken cancellationToken = default) =>
         DispatchTargetPostAsync(sessionId, "inspect", "/inspect", "target", target, payload, side, cancellationToken);
 
+    public async Task<DebugSessionActionResult> AuditCloneParityAsync(
+        string modDomain,
+        string? sessionId = null,
+        string? modPath = null,
+        string? version = null,
+        string? extraModPathsCsv = null,
+        string? cloneMapPath = null,
+        string? autoPattern = null,
+        string? outputDir = null,
+        int timeoutSeconds = 180,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(modDomain))
+            return new DebugSessionActionResult(false, "audit_clone_parity", sessionId ?? "", "'modDomain' is required.");
+
+        var effectivePattern = string.IsNullOrWhiteSpace(autoPattern)
+            ? CloneParityPairMatcher.DefaultAutoPattern
+            : autoPattern.Trim();
+        if (!CloneParityPairMatcher.IsValidAutoPattern(effectivePattern, out var rxError))
+            return new DebugSessionActionResult(false, "audit_clone_parity", sessionId ?? "", $"Invalid autoPattern regex: {rxError}");
+
+        IReadOnlyList<CloneMapEntry> cloneMap;
+        try
+        {
+            cloneMap = CloneParityPairMatcher.LoadCloneMap(cloneMapPath);
+        }
+        catch (Exception ex)
+        {
+            return new DebugSessionActionResult(false, "audit_clone_parity", sessionId ?? "", ex.Message);
+        }
+
+        var startedTemp = false;
+        var activeSid = sessionId?.Trim() ?? "";
+        try
+        {
+            if (string.IsNullOrEmpty(activeSid))
+            {
+                var extraMods = string.IsNullOrWhiteSpace(extraModPathsCsv)
+                    ? null
+                    : extraModPathsCsv.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                var startRes = await StartSessionAsync(
+                    new DebugSessionStartRequest(modPath, version, "client", false, extraMods, true, false, Math.Clamp(timeoutSeconds, 30, 600), 600, false, null),
+                    cancellationToken).ConfigureAwait(false);
+                if (!startRes.IsSuccess || string.IsNullOrWhiteSpace(startRes.SessionId))
+                    return new DebugSessionActionResult(false, "audit_clone_parity", "", $"Failed to start temporary client session: {startRes.Summary}");
+                activeSid = startRes.SessionId;
+                startedTemp = true;
+            }
+
+            var body = new JObject
+            {
+                ["modDomain"] = modDomain.Trim(),
+                ["autoPattern"] = effectivePattern,
+                ["timeoutMs"] = 60_000
+            };
+            if (cloneMap.Count > 0)
+            {
+                body["cloneMap"] = JArray.FromObject(cloneMap);
+            }
+
+            var auditRes = await DispatchBridgePostAsync(
+                activeSid, "audit_clone_parity", "/audit_clone_parity", "client", body, cancellationToken,
+                actionHint: "audit_clone_parity", httpTimeout: TimeSpan.FromSeconds(75)).ConfigureAwait(false);
+            if (!auditRes.IsSuccess || auditRes.Data is not JObject dataObj)
+                return auditRes;
+
+            var report = CloneParityPairMatcher.ParseBridgeReport(modDomain.Trim(), dataObj);
+            var reportPath = CloneParityReportFormatter.ResolveReportPath(outputDir, report.ModDomain, report.VsVersion, DateTime.UtcNow);
+            await File.WriteAllTextAsync(reportPath, CloneParityReportFormatter.FormatMarkdown(report), new System.Text.UTF8Encoding(false), cancellationToken).ConfigureAwait(false);
+
+            var payload = new JObject
+            {
+                ["reportPath"] = reportPath,
+                ["vsVersion"] = report.VsVersion,
+                ["pairsAudited"] = report.PairsAudited,
+                ["countsBySeverity"] = JObject.FromObject(report.CountsBySeverity),
+                ["countsByCategory"] = JObject.FromObject(report.CountsByCategory),
+                ["issueCount"] = report.Issues.Count
+            };
+
+            return new DebugSessionActionResult(
+                true,
+                "audit_clone_parity",
+                activeSid,
+                $"Audited {report.PairsAudited} clone pair(s) on {report.VsVersion}: {report.CountsBySeverity["ERROR"]} error(s), {report.CountsBySeverity["WARN"]} warning(s), {report.CountsBySeverity["INFO"]} info. Report: {reportPath}",
+                payload);
+        }
+        finally
+        {
+            if (startedTemp && !string.IsNullOrEmpty(activeSid))
+            {
+                try { await StopSessionAsync(activeSid, CancellationToken.None).ConfigureAwait(false); } catch { }
+            }
+        }
+    }
+
     public Task<DebugSessionActionResult> ProbeTooltipAsync(string sessionId, JObject? payload = null, string side = "auto", CancellationToken cancellationToken = default) =>
         DispatchBridgePostAsync(sessionId, "probe_tooltip", "/probe_tooltip", side, payload ?? new JObject(), cancellationToken);
 
@@ -862,7 +958,8 @@ public sealed class DebugBridgeSessionService
         "interact:click_button", "interact:confirm_character", "interact:open_gui",
         "interact:trigger_hotkey",
         "interact:set_camera_mode",
-        "interact:set_window_size"
+        "interact:set_window_size",
+        "audit_clone_parity"
     };
 
     internal static int? ResolveTargetPort(DebugSessionDescriptor desc, string actionHint, string side, out string resolvedSide, out string? error)

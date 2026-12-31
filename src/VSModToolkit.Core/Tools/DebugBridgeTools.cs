@@ -10,6 +10,35 @@ namespace VSModToolkit.Core.Tools;
 [McpServerToolType]
 public sealed class DebugBridgeTools(DebugBridgeSessionService service)
 {
+    [McpServerTool(Name = "vs_audit_clone_parity", Title = "Audit Cloned Variant Parity (Client Runtime)")]
+    [Description("Run a generic 5-category client-side clone-parity audit (textures/atlases, translations, property parity & unrewritten target codes, recipes/handbook, hand transform centering) on any registered VS version and mod combo, writing a YAML+Markdown report.")]
+    public async Task<string> AuditCloneParity(
+        [Description("Target mod domain(s) to audit, comma-separated (e.g. 'wildwildcrops').")]
+        string modDomain,
+        [Description("Optional active client debug session ID (if omitted, starts and stops a temporary client session automatically).")]
+        string? sessionId = null,
+        [Description("Optional path to target mod folder or .zip to stage when sessionId is omitted.")]
+        string? modPath = null,
+        [Description("Registered VS version ID or alias (defaults to the active default install).")]
+        string? version = null,
+        [Description("Optional comma-separated extra mod folders or .zip paths to load alongside the session.")]
+        string? extraModPathsCsv = null,
+        [Description("Optional path to explicit clone-map JSON array ([{source, clone, tier?, expectedScale?, expectedNutritionMul?, ignoredFields?}]).")]
+        string? cloneMapPath = null,
+        [Description("Optional regex fallback for auto-discovering clones when cloneMapPath is omitted.")]
+        string? autoPattern = null,
+        [Description("Optional output directory for the Markdown report (defaults to <cwd>/reports/).")]
+        string? outputDir = null,
+        [Description("Startup readiness timeout in seconds when starting a temporary client session (30-600, default 180).")]
+        int timeoutSeconds = 180,
+        [Description("Cancellation token for aborting the operation.")]
+        CancellationToken cancellationToken = default)
+    {
+        var result = await service.AuditCloneParityAsync(
+            modDomain, sessionId, modPath, version, extraModPathsCsv, cloneMapPath, autoPattern, outputDir, timeoutSeconds, cancellationToken).ConfigureAwait(false);
+        return FormatResult(result);
+    }
+
     [McpServerTool(Name = "vs_debug_session", Title = "Interactive Vintage Story Sandbox Debug Session")]
     [Description("Start, inspect, interact with, probe tooltips, read live logs from, and stop an isolated loopback Vintage Story debug session (server default, client, or multiplayer).")]
     public async Task<string> DebugSession(

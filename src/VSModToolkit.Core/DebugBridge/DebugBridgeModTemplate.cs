@@ -53,6 +53,7 @@ public static class DebugBridgeModTemplate
         using System.Runtime.CompilerServices;
         using System.Security.Cryptography;
         using System.Text;
+        using System.Text.RegularExpressions;
         using System.Threading;
         using System.Threading.Tasks;
         using Newtonsoft.Json;
@@ -575,6 +576,8 @@ public static class DebugBridgeModTemplate
                             return (200, await HandleScreenshotAsync(body).ConfigureAwait(false));
                         case "/record":
                             return (200, await HandleRecordAsync(body).ConfigureAwait(false));
+                        case "/audit_clone_parity":
+                            return (200, await HandleAuditCloneParityAsync(body).ConfigureAwait(false));
                         case "/shutdown":
                             return (200, OkPayload(new { shuttingDown = true }));
                         default:
@@ -599,7 +602,10 @@ public static class DebugBridgeModTemplate
                     };
                 }
 
-                private async Task<object> InvokeOnMainThreadAsync(Func<object> action)
+                private Task<object> InvokeOnMainThreadAsync(Func<object> action) =>
+                    InvokeOnMainThreadAsync(action, MainThreadTimeoutMs);
+
+                private async Task<object> InvokeOnMainThreadAsync(Func<object> action, int timeoutMs)
                 {
                     var tcs = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously);
                     _api.Event.EnqueueMainThreadTask(() =>
@@ -614,10 +620,10 @@ public static class DebugBridgeModTemplate
                         }
                     }, "vsmodbridge");
 
-                    var completed = await Task.WhenAny(tcs.Task, Task.Delay(MainThreadTimeoutMs)).ConfigureAwait(false);
+                    var completed = await Task.WhenAny(tcs.Task, Task.Delay(timeoutMs)).ConfigureAwait(false);
                     if (completed != tcs.Task)
                     {
-                        return ErrorPayload($"Main-thread action timed out after {MainThreadTimeoutMs}ms.", "TimeoutException");
+                        return ErrorPayload($"Main-thread action timed out after {timeoutMs}ms.", "TimeoutException");
                     }
 
                     return await tcs.Task.ConfigureAwait(false);
@@ -3120,6 +3126,599 @@ public static class DebugBridgeModTemplate
                     }
 
                     public void Dispose() { }
+                }
+
+                private Task<object> HandleAuditCloneParityAsync(JObject body)
+                {
+                    if (_capiObj == null)
+                    {
+                        return Task.FromResult(ErrorPayload("audit_clone_parity requires a client bridge (mode='client' or 'multiplayer')."));
+                    }
+
+                    var modDomainRaw = body.Value<string>("modDomain") ?? "";
+                    var domains = modDomainRaw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                        .Select(d => d.ToLowerInvariant())
+                        .Distinct()
+                        .ToList();
+                    if (domains.Count == 0)
+                    {
+                        return Task.FromResult(ErrorPayload("Missing required 'modDomain'."));
+                    }
+
+                    var autoPattern = body.Value<string>("autoPattern");
+                    if (string.IsNullOrWhiteSpace(autoPattern))
+                    {
+                        autoPattern = @"^(?<kind>seeds|prod|crop)-(?<tier>wild|superb)-(?<rest>.+)$";
+                    }
+
+                    var explicitPairs = body["cloneMap"] as JArray;
+                    int timeoutMs = Math.Clamp(body.Value<int?>("timeoutMs") ?? 60000, 10000, 120000);
+
+                    return InvokeOnMainThreadAsync(() => RunCloneParityAudit((ICoreClientAPI)_capiObj, domains, explicitPairs, autoPattern), timeoutMs);
+                }
+
+                private object RunCloneParityAudit(ICoreClientAPI capi, List<string> domains, JArray explicitPairs, string autoPattern)
+                {
+                    var issues = new List<object>();
+                    void AddIssue(string severity, string category, string source, string clone, string field, string expected, string actual, string note)
+                    {
+                        issues.Add(new { severity, category, source, clone, field, expected, actual, note });
+                    }
+
+                    var world = capi.World;
+                    var allCollectibles = new Dictionary<string, CollectibleObject>(StringComparer.OrdinalIgnoreCase);
+                    if (world.Items != null)
+                    {
+                        foreach (var item in world.Items)
+                        {
+                            var code = item?.Code?.ToString();
+                            if (!string.IsNullOrEmpty(code)) allCollectibles[code] = item;
+                        }
+                    }
+                    if (world.Blocks != null)
+                    {
+                        foreach (var block in world.Blocks)
+                        {
+                            var code = block?.Code?.ToString();
+                            if (!string.IsNullOrEmpty(code)) allCollectibles[code] = block;
+                        }
+                    }
+
+                    var pairs = new List<(CollectibleObject Source, CollectibleObject Clone, double? ExpectedNutritionMul, HashSet<string> Ignored)>();
+                    if (explicitPairs != null && explicitPairs.Count > 0)
+                    {
+                        foreach (var tok in explicitPairs.OfType<JObject>())
+                        {
+                            var sCode = tok.Value<string>("source") ?? "";
+                            var cCode = tok.Value<string>("clone") ?? "";
+                            if (!allCollectibles.TryGetValue(sCode, out var srcObj) || !allCollectibles.TryGetValue(cCode, out var clnObj))
+                            {
+                                AddIssue("ERROR", "properties", sCode, cCode, "code", "both loaded", $"{allCollectibles.ContainsKey(sCode)}/{allCollectibles.ContainsKey(cCode)}", "Clone-map pair could not be resolved in loaded world.");
+                                continue;
+                            }
+                            var ignored = new HashSet<string>(
+                                (tok["ignoredFields"]?.Values<string>() ?? Array.Empty<string>()).Where(s => !string.IsNullOrWhiteSpace(s)),
+                                StringComparer.OrdinalIgnoreCase);
+                            pairs.Add((srcObj, clnObj, tok.Value<double?>("expectedNutritionMul"), ignored));
+                        }
+                    }
+                    else
+                    {
+                        var rx = new Regex(autoPattern, RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(250));
+                        foreach (var kv in allCollectibles)
+                        {
+                            var loc = kv.Value.Code;
+                            if (loc == null || !domains.Contains(loc.Domain.ToLowerInvariant())) continue;
+                            var m = rx.Match(loc.Path);
+                            if (!m.Success) continue;
+
+                            var kind = m.Groups["kind"].Success ? m.Groups["kind"].Value : "";
+                            var rest = m.Groups["rest"].Success ? m.Groups["rest"].Value : "";
+                            CollectibleObject srcObj = FindAutoSource(allCollectibles, loc.Domain, kind, rest);
+                            if (srcObj != null && srcObj != kv.Value)
+                            {
+                                pairs.Add((srcObj, kv.Value, null, new HashSet<string>(StringComparer.OrdinalIgnoreCase)));
+                            }
+                        }
+                    }
+
+                    // Pre-index recipes once for Category 4
+                    var gridRecipes = world.GridRecipes?.ToList() ?? new List<GridRecipe>();
+                    var regSys = _api.ModLoader.GetModSystem("Vintagestory.GameContent.RecipeRegistrySystem");
+                    var barrelRecipes = ReadRecipeList(regSys, "BarrelRecipes");
+                    var cookingRecipes = ReadRecipeList(regSys, "CookingRecipes");
+
+                    var dummySlotSrc = new DummySlot();
+                    var dummySlotCln = new DummySlot();
+                    var woodBucketObj = allCollectibles.TryGetValue("game:woodbucket", out var wb) ? wb : null;
+                    var pieBlockObj = allCollectibles.TryGetValue("game:pie-perfect", out var pb) ? pb : null;
+
+                    foreach (var pair in pairs)
+                    {
+                        var src = pair.Source;
+                        var cln = pair.Clone;
+                        var sCode = src.Code.ToString();
+                        var cCode = cln.Code.ToString();
+                        var ignored = pair.Ignored;
+
+                        // 1. Textures & Atlases
+                        AuditCloneTextures(capi, src, cln, sCode, cCode, ignored, AddIssue);
+
+                        // 2. Translation Strings
+                        AuditCloneTranslations(capi, domains, src, cln, sCode, cCode, dummySlotSrc, dummySlotCln, woodBucketObj, pieBlockObj, cookingRecipes, ignored, AddIssue);
+
+                        // 3. Property Parity & Unrewritten Target Codes
+                        AuditCloneProperties(src, cln, sCode, cCode, pair.ExpectedNutritionMul, ignored, AddIssue);
+
+                        // 4. Recipe & Handbook Parity
+                        AuditCloneRecipes(src, cln, sCode, cCode, gridRecipes, barrelRecipes, cookingRecipes, ignored, AddIssue);
+
+                        // 5. Hand / Transform Centering Parity
+                        AuditCloneTransforms(capi, src, cln, sCode, cCode, ignored, AddIssue);
+                    }
+
+                    var modsLoaded = _api.ModLoader?.Mods?
+                        .Select(m => $"{m.Info?.ModID}@{m.Info?.Version}")
+                        .Where(s => !string.IsNullOrEmpty(s))
+                        .OrderBy(s => s, StringComparer.OrdinalIgnoreCase)
+                        .ToList() ?? new List<string>();
+
+                    return new
+                    {
+                        vsVersion = GameVersion.OverallVersion,
+                        modsLoaded,
+                        pairsAudited = pairs.Count,
+                        issues
+                    };
+                }
+
+                private static CollectibleObject FindAutoSource(Dictionary<string, CollectibleObject> all, string cloneDomain, string kind, string rest)
+                {
+                    var candidates = new List<string>();
+                    int dunderIdx = rest.IndexOf("__", StringComparison.Ordinal);
+                    if (dunderIdx > 0)
+                    {
+                        var srcDomain = rest.Substring(0, dunderIdx);
+                        var srcRest = rest.Substring(dunderIdx + 2);
+                        if (!string.IsNullOrEmpty(kind)) candidates.Add($"{srcDomain}:{kind}-{srcRest}");
+                        candidates.Add($"{srcDomain}:{srcRest}");
+                    }
+                    if (!string.IsNullOrEmpty(kind))
+                    {
+                        candidates.Add($"game:{kind}-{rest}");
+                        candidates.Add($"{cloneDomain}:{kind}-{rest}");
+                    }
+                    candidates.Add($"game:{rest}");
+                    candidates.Add($"{cloneDomain}:{rest}");
+
+                    foreach (var cand in candidates)
+                    {
+                        if (all.TryGetValue(cand, out var found)) return found;
+                    }
+                    return null;
+                }
+
+                private static void AuditCloneTextures(
+                    ICoreClientAPI capi,
+                    CollectibleObject src,
+                    CollectibleObject cln,
+                    string sCode,
+                    string cCode,
+                    HashSet<string> ignored,
+                    Action<string, string, string, string, string, string, string, string> addIssue)
+                {
+                    void CheckTexLoc(string field, string texPath, string severityIfMissing)
+                    {
+                        if (ignored.Contains(field) || string.IsNullOrWhiteSpace(texPath)) return;
+                        var loc = AssetLocation.Create(texPath, cln.Code.Domain);
+                        var texLoc = loc.Clone();
+                        if (!texLoc.Path.StartsWith("textures/", StringComparison.OrdinalIgnoreCase))
+                            texLoc.Path = "textures/" + texLoc.Path;
+                        if (!texLoc.Path.EndsWith(".png", StringComparison.OrdinalIgnoreCase))
+                            texLoc.Path += ".png";
+                        if (!capi.Assets.Exists(texLoc))
+                        {
+                            addIssue(severityIfMissing, "textures", sCode, cCode, field, texLoc.ToString(), "missing asset", "Texture asset does not exist in AssetManager.");
+                        }
+                    }
+
+                    // Atlas check for primary texture
+                    if (!ignored.Contains("atlas"))
+                    {
+                        var atlas = cln is Block ? (ITextureAtlasAPI)capi.BlockTextureAtlas : capi.ItemTextureAtlas;
+                        try
+                        {
+                            var pos = cln is Block blk ? capi.BlockTextureAtlas.GetPosition(blk, blk.Textures?.Keys?.FirstOrDefault() ?? "all")
+                                    : capi.ItemTextureAtlas.GetPosition((Item)cln, ((Item)cln).Textures?.Keys?.FirstOrDefault() ?? "all");
+                            if (pos == null || (atlas.Positions != null && atlas.Positions.Length > 0 && pos == atlas.Positions[0]))
+                            {
+                                addIssue("ERROR", "textures", sCode, cCode, "atlas", "valid atlas TextureAtlasPosition", pos == null ? "null" : "unknown(0)", "Clone resolved to missing or unknown atlas texture.");
+                            }
+                        }
+                        catch { }
+                    }
+
+                    // Shape asset check
+                    var shapeObj = cln is Block cb ? cb.Shape : (cln as Item)?.Shape;
+                    if (!ignored.Contains("shape") && shapeObj?.Base != null)
+                    {
+                        var shapeLoc = shapeObj.Base.Clone();
+                        if (!shapeLoc.Path.StartsWith("shapes/", StringComparison.OrdinalIgnoreCase))
+                            shapeLoc.Path = "shapes/" + shapeLoc.Path;
+                        if (!shapeLoc.Path.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+                            shapeLoc.Path += ".json";
+                        if (!capi.Assets.Exists(shapeLoc))
+                        {
+                            addIssue("ERROR", "textures", sCode, cCode, "shape.base", shapeLoc.ToString(), "missing asset", "Shape JSON asset does not exist.");
+                        }
+                    }
+
+                    // Nested attribute texture paths
+                    if (cln.Attributes != null)
+                    {
+                        CheckTexLoc("waterTightContainerProps.texture.base", cln.Attributes["waterTightContainerProps"]?["texture"]?["base"]?.AsString(), "ERROR");
+                        CheckTexLoc("inContainerTexture.base", cln.Attributes["inContainerTexture"]?["base"]?.AsString(), "WARN");
+                        var pieTex = cln.Attributes["inPieProperties"]?["texture"]?.AsString();
+                        if (!string.IsNullOrWhiteSpace(pieTex))
+                        {
+                            if (pieTex.Contains("{bakeLevel}"))
+                            {
+                                foreach (var lvl in new[] { "raw", "partbaked", "perfect", "charred" })
+                                    CheckTexLoc($"inPieProperties.texture[{lvl}]", pieTex.Replace("{bakeLevel}", lvl), "ERROR");
+                            }
+                            else
+                            {
+                                CheckTexLoc("inPieProperties.texture", pieTex, "ERROR");
+                            }
+                        }
+                    }
+                }
+
+                private static void AuditCloneTranslations(
+                    ICoreClientAPI capi,
+                    List<string> domains,
+                    CollectibleObject src,
+                    CollectibleObject cln,
+                    string sCode,
+                    string cCode,
+                    DummySlot srcSlot,
+                    DummySlot clnSlot,
+                    CollectibleObject woodBucketObj,
+                    CollectibleObject pieBlockObj,
+                    List<object> cookingRecipes,
+                    HashSet<string> ignored,
+                    Action<string, string, string, string, string, string, string, string> addIssue)
+                {
+                    bool HasRawKey(string text)
+                    {
+                        if (string.IsNullOrEmpty(text)) return false;
+                        if (text.IndexOf("meal-ingredient-", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+                        if (text.IndexOf("incontainer-", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+                        foreach (var d in domains)
+                        {
+                            if (text.IndexOf(d + ":", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+                        }
+                        return false;
+                    }
+
+                    clnSlot.Itemstack = new ItemStack(cln, 1);
+                    if (!ignored.Contains("GetHeldItemName"))
+                    {
+                        var heldName = cln.GetHeldItemName(clnSlot.Itemstack) ?? "";
+                        if (HasRawKey(heldName))
+                            addIssue("ERROR", "translations", sCode, cCode, "GetHeldItemName", "localized string", heldName, "Raw/untranslated key visible in held item name.");
+                    }
+
+                    if (cln is Block cBlk && !ignored.Contains("GetPlacedBlockName"))
+                    {
+                        try
+                        {
+                            var placedName = cBlk.GetPlacedBlockName(capi.World, capi.World.Player?.Entity?.Pos?.AsBlockPos ?? new BlockPos(0, 0, 0)) ?? "";
+                            if (HasRawKey(placedName))
+                                addIssue("ERROR", "translations", sCode, cCode, "GetPlacedBlockName", "localized string", placedName, "Raw/untranslated key visible in placed block name.");
+                        }
+                        catch { }
+                    }
+
+                    if (!ignored.Contains("GetHeldItemInfo"))
+                    {
+                        try
+                        {
+                            var sb = new StringBuilder();
+                            cln.GetHeldItemInfo(clnSlot, sb, capi.World, false);
+                            var info = sb.ToString();
+                            if (HasRawKey(info))
+                                addIssue("ERROR", "translations", sCode, cCode, "GetHeldItemInfo", "localized info text", info.Length > 120 ? info.Substring(0, 120) : info, "Raw/untranslated key found in item tooltip/info.");
+                        }
+                        catch { }
+                    }
+
+                    // Liquid container GetContentInfo via reflection
+                    if (woodBucketObj != null && cln.Attributes?["waterTightContainerProps"].Exists == true && !ignored.Contains("GetContentInfo"))
+                    {
+                        try
+                        {
+                            var getInfoMi = woodBucketObj.GetType().GetMethod("GetContentInfo", BindingFlags.Instance | BindingFlags.Public);
+                            var setContentsMi = woodBucketObj.GetType().GetMethod("SetContents", BindingFlags.Instance | BindingFlags.Public, null, new[] { typeof(ItemStack), typeof(ItemStack) }, null);
+                            if (getInfoMi != null && setContentsMi != null)
+                            {
+                                var bucketStack = new ItemStack(woodBucketObj, 1);
+                                setContentsMi.Invoke(woodBucketObj, new object[] { bucketStack, new ItemStack(cln, 100) });
+                                var contentInfo = getInfoMi.Invoke(woodBucketObj, new object[] { bucketStack })?.ToString() ?? "";
+                                if (HasRawKey(contentInfo))
+                                    addIssue("ERROR", "translations", sCode, cCode, "BlockLiquidContainerBase.GetContentInfo", "localized content name", contentInfo, "Liquid container displays raw/untranslated key.");
+                            }
+                        }
+                        catch { }
+                    }
+
+                    // Pie name check across bake levels
+                    if (pieBlockObj != null && cln.Attributes?["inPieProperties"].Exists == true && !ignored.Contains("BlockPie.GetHeldItemName"))
+                    {
+                        foreach (var lvl in new[] { "raw", "partbaked", "perfect", "charred" })
+                        {
+                            var key = $"recipeingredient-item-{cln.Code.Path}-insturmentalcase";
+                            try
+                            {
+                                var pieKey = Lang.GetIfExists($"{cln.Code.Domain}:pie-filling-{cln.Code.Path}") ?? Lang.GetMatchingIfExists($"{cln.Code.Domain}:meal-ingredient-*{cln.Code.Path}*");
+                                if (pieKey != null && HasRawKey(pieKey))
+                                    addIssue("ERROR", "translations", sCode, cCode, $"BlockPie[{lvl}]", "localized pie filling name", pieKey, "Raw key in pie filling translation.");
+                            }
+                            catch { }
+                        }
+                    }
+
+                    // CookingRecipe.GetOutputName check
+                    if (!ignored.Contains("CookingRecipe.GetOutputName"))
+                    {
+                        foreach (var cr in cookingRecipes)
+                        {
+                            try
+                            {
+                                var getOut = cr.GetType().GetMethod("GetOutputName", BindingFlags.Instance | BindingFlags.Public, null, new[] { typeof(IWorldAccessor), typeof(ItemStack[]) }, null);
+                                if (getOut != null && RecipeReferencesCode(cr, cCode))
+                                {
+                                    var outName = getOut.Invoke(cr, new object[] { capi.World, new[] { clnSlot.Itemstack } })?.ToString() ?? "";
+                                    if (HasRawKey(outName))
+                                        addIssue("ERROR", "translations", sCode, cCode, "CookingRecipe.GetOutputName", "localized meal name", outName, "CookingRecipe output name contains raw/untranslated key.");
+                                }
+                            }
+                            catch { }
+                        }
+                    }
+                }
+
+                private static void AuditCloneProperties(
+                    CollectibleObject src,
+                    CollectibleObject cln,
+                    string sCode,
+                    string cCode,
+                    double? expectedNutritionMul,
+                    HashSet<string> ignored,
+                    Action<string, string, string, string, string, string, string, string> addIssue)
+                {
+                    void Cmp(string field, string expected, string actual, string sev = "WARN", string note = "Clone property differs from source.")
+                    {
+                        if (ignored.Contains(field)) return;
+                        if (!string.Equals(expected, actual, StringComparison.Ordinal))
+                            addIssue(sev, "properties", sCode, cCode, field, expected, actual, note);
+                    }
+
+                    // Behaviors
+                    var sBeh = string.Join(",", (src.CollectibleBehaviors ?? Array.Empty<CollectibleBehavior>()).Select(b => b.GetType().Name).OrderBy(n => n));
+                    var cBeh = string.Join(",", (cln.CollectibleBehaviors ?? Array.Empty<CollectibleBehavior>()).Select(b => b.GetType().Name).OrderBy(n => n));
+                    Cmp("CollectibleBehaviors", sBeh, cBeh, "WARN", "Behavior set/count differs from source.");
+                    Cmp("StorageFlags", src.StorageFlags.ToString(), cln.StorageFlags.ToString());
+                    Cmp("MatterState", src.MatterState.ToString(), cln.MatterState.ToString());
+                    Cmp("MaxStackSize", src.MaxStackSize.ToString(), cln.MaxStackSize.ToString());
+                    Cmp("MaterialDensity", src.MaterialDensity.ToString(), cln.MaterialDensity.ToString());
+                    Cmp("HeldLeftTpIdleAnimation", src.HeldLeftTpIdleAnimation ?? "", cln.HeldLeftTpIdleAnimation ?? "");
+                    Cmp("HeldRightTpIdleAnimation", src.HeldRightTpIdleAnimation ?? "", cln.HeldRightTpIdleAnimation ?? "");
+                    Cmp("HeldTpUseAnimation", src.HeldTpUseAnimation ?? "", cln.HeldTpUseAnimation ?? "");
+                    Cmp("HeldTpHitAnimation", src.HeldTpHitAnimation ?? "", cln.HeldTpHitAnimation ?? "");
+
+                    var sTabs = string.Join(",", (src.CreativeInventoryTabs ?? Array.Empty<string>()).OrderBy(t => t));
+                    var cTabs = string.Join(",", (cln.CreativeInventoryTabs ?? Array.Empty<string>()).OrderBy(t => t));
+                    Cmp("CreativeInventoryTabs", sTabs, cTabs, "WARN", "Creative inventory tabs differ from source.");
+
+                    // Attributes top-level key diff
+                    if (!ignored.Contains("Attributes") && src.Attributes?.Token is JObject sAttr && cln.Attributes?.Token is JObject cAttr)
+                    {
+                        var missingKeys = sAttr.Properties().Select(p => p.Name).Except(cAttr.Properties().Select(p => p.Name), StringComparer.OrdinalIgnoreCase).ToList();
+                        if (missingKeys.Count > 0)
+                            addIssue("WARN", "properties", sCode, cCode, "Attributes.keys", string.Join(",", missingKeys), "missing", "Top-level attribute keys present on source are missing on clone.");
+                    }
+
+                    // Nutrition scaling check
+                    if (expectedNutritionMul.HasValue && !ignored.Contains("NutritionProps") && src.NutritionProps != null && cln.NutritionProps != null && src.NutritionProps.Satiety > 0)
+                    {
+                        double actualMul = Math.Round((double)cln.NutritionProps.Satiety / src.NutritionProps.Satiety, 3);
+                        if (Math.Abs(actualMul - expectedNutritionMul.Value) > 0.05)
+                            addIssue("WARN", "properties", sCode, cCode, "NutritionProps.SatietyRatio", expectedNutritionMul.Value.ToString("0.###"), actualMul.ToString("0.###"), "Nutrition multiplier deviates from expected scale.");
+                    }
+
+                    // CRITICAL: Unrewritten target codes still pointing to source
+                    void CheckTargetCode(string field, string targetCode)
+                    {
+                        if (ignored.Contains(field) || string.IsNullOrWhiteSpace(targetCode)) return;
+                        if (string.Equals(targetCode, sCode, StringComparison.OrdinalIgnoreCase))
+                            addIssue("ERROR", "properties", sCode, cCode, field, $"rewritten clone target (not {sCode})", targetCode, "Unrewritten target code still points to source item/block!");
+                    }
+
+                    CheckTargetCode("waterTightContainerProps.whenSpilled.stack.code", cln.Attributes?["waterTightContainerProps"]?["whenSpilled"]?["stack"]?["code"]?.AsString());
+                    CheckTargetCode("juiceableProperties.pressedStack.code", cln.Attributes?["juiceableProperties"]?["pressedStack"]?["code"]?.AsString());
+                    CheckTargetCode("juiceableProperties.liquidStack.code", cln.Attributes?["juiceableProperties"]?["liquidStack"]?["code"]?.AsString());
+                    CheckTargetCode("Squeezable.liquidItemCode", cln.Attributes?["squeezable"]?["liquidItemCode"]?.AsString());
+                    CheckTargetCode("GrindingProps.GroundStack.Code", cln.GrindingProps?.GroundStack?.Code?.ToString());
+                    CheckTargetCode("CombustibleProps.SmeltedStack.Code", cln.CombustibleProps?.SmeltedStack?.Code?.ToString());
+                    if (cln.TransitionableProps != null)
+                    {
+                        for (int i = 0; i < cln.TransitionableProps.Length; i++)
+                        {
+                            var trCode = cln.TransitionableProps[i]?.TransitionedStack?.Code?.ToString();
+                            CheckTargetCode($"TransitionableProps[{i}].TransitionedStack.Code", trCode);
+                        }
+                    }
+                }
+
+                private static void AuditCloneRecipes(
+                    CollectibleObject src,
+                    CollectibleObject cln,
+                    string sCode,
+                    string cCode,
+                    List<GridRecipe> gridRecipes,
+                    List<object> barrelRecipes,
+                    List<object> cookingRecipes,
+                    HashSet<string> ignored,
+                    Action<string, string, string, string, string, string, string, string> addIssue)
+                {
+                    if (!ignored.Contains("GridRecipe"))
+                    {
+                        int sGrid = gridRecipes.Count(r => GridRecipeReferences(r, sCode));
+                        int cGrid = gridRecipes.Count(r => GridRecipeReferences(r, cCode));
+                        if (cGrid < sGrid)
+                            addIssue("WARN", "recipes_handbook", sCode, cCode, "GridRecipe.count", sGrid.ToString(), cGrid.ToString(), "Clone participates in fewer GridRecipes than source.");
+                    }
+
+                    if (!ignored.Contains("BarrelRecipe"))
+                    {
+                        int sBarrel = barrelRecipes.Count(r => RecipeReferencesCode(r, sCode));
+                        int cBarrel = barrelRecipes.Count(r => RecipeReferencesCode(r, cCode));
+                        if (cBarrel < sBarrel)
+                            addIssue("WARN", "recipes_handbook", sCode, cCode, "BarrelRecipe.count", sBarrel.ToString(), cBarrel.ToString(), "Clone participates in fewer BarrelRecipes than source.");
+                    }
+
+                    if (!ignored.Contains("CookingRecipe"))
+                    {
+                        int sCook = cookingRecipes.Count(r => RecipeReferencesCode(r, sCode));
+                        int cCook = cookingRecipes.Count(r => RecipeReferencesCode(r, cCode));
+                        if (cCook < sCook)
+                            addIssue("WARN", "recipes_handbook", sCode, cCode, "CookingRecipe.count", sCook.ToString(), cCook.ToString(), "Clone participates in fewer CookingRecipes than source.");
+                    }
+                }
+
+                private static void AuditCloneTransforms(
+                    ICoreClientAPI capi,
+                    CollectibleObject src,
+                    CollectibleObject cln,
+                    string sCode,
+                    string cCode,
+                    HashSet<string> ignored,
+                    Action<string, string, string, string, string, string, string, string> addIssue)
+                {
+                    var sCenter = ComputeShapeCenter(capi, src) ?? new Vec3f(0.5f, 0.5f, 0.5f);
+                    var cCenter = ComputeShapeCenter(capi, cln) ?? new Vec3f(0.5f, 0.5f, 0.5f);
+
+                    var tfChecks = new (string Name, ModelTransform Src, ModelTransform Cln)[]
+                    {
+                        ("FpHandTransform", src.FpHandTransform, cln.FpHandTransform),
+                        ("TpHandTransform", src.TpHandTransform, cln.TpHandTransform),
+                        ("TpOffHandTransform", src.TpOffHandTransform, cln.TpOffHandTransform),
+                        ("GuiTransform", src.GuiTransform, cln.GuiTransform),
+                        ("GroundTransform", src.GroundTransform, cln.GroundTransform)
+                    };
+
+                    foreach (var tf in tfChecks)
+                    {
+                        if (ignored.Contains(tf.Name) || tf.Src == null || tf.Cln == null) continue;
+                        var sMat = tf.Src.AsMatrix;
+                        var cMat = tf.Cln.AsMatrix;
+                        var sWorld = Mat4f.MulWithVec4(sMat, new[] { sCenter.X, sCenter.Y, sCenter.Z, 1f });
+                        var cWorld = Mat4f.MulWithVec4(cMat, new[] { cCenter.X, cCenter.Y, cCenter.Z, 1f });
+                        double dx = cWorld[0] - sWorld[0];
+                        double dy = cWorld[1] - sWorld[1];
+                        double dz = cWorld[2] - sWorld[2];
+                        double drift = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+                        if (drift > 0.01)
+                        {
+                            addIssue("WARN", "transforms", sCode, cCode, tf.Name,
+                                $"({sWorld[0]:0.000},{sWorld[1]:0.000},{sWorld[2]:0.000})",
+                                $"({cWorld[0]:0.000},{cWorld[1]:0.000},{cWorld[2]:0.000})",
+                                $"World-center drift {drift:0.000} exceeds 0.01.");
+                        }
+                    }
+                }
+
+                private static Vec3f ComputeShapeCenter(ICoreClientAPI capi, CollectibleObject obj)
+                {
+                    var shapeBase = (obj is Block b ? b.Shape : (obj as Item)?.Shape)?.Base;
+                    if (shapeBase == null) return null;
+                    try
+                    {
+                        var shapeLoc = shapeBase.Clone();
+                        if (!shapeLoc.Path.StartsWith("shapes/", StringComparison.OrdinalIgnoreCase))
+                            shapeLoc.Path = "shapes/" + shapeLoc.Path;
+                        if (!shapeLoc.Path.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+                            shapeLoc.Path += ".json";
+                        var shape = Shape.TryGet(capi, shapeLoc);
+                        if (shape?.Elements == null || shape.Elements.Length == 0) return null;
+
+                        double minX = double.MaxValue, minY = double.MaxValue, minZ = double.MaxValue;
+                        double maxX = double.MinValue, maxY = double.MinValue, maxZ = double.MinValue;
+                        foreach (var el in shape.Elements)
+                        {
+                            if (el?.From == null || el.To == null || el.From.Length < 3 || el.To.Length < 3) continue;
+                            minX = Math.Min(minX, Math.Min(el.From[0], el.To[0]));
+                            minY = Math.Min(minY, Math.Min(el.From[1], el.To[1]));
+                            minZ = Math.Min(minZ, Math.Min(el.From[2], el.To[2]));
+                            maxX = Math.Max(maxX, Math.Max(el.From[0], el.To[0]));
+                            maxY = Math.Max(maxY, Math.Max(el.From[1], el.To[1]));
+                            maxZ = Math.Max(maxZ, Math.Max(el.From[2], el.To[2]));
+                        }
+                        if (minX > maxX) return null;
+                        return new Vec3f((float)((minX + maxX) / 32.0), (float)((minY + maxY) / 32.0), (float)((minZ + maxZ) / 32.0));
+                    }
+                    catch { return null; }
+                }
+
+                private static List<object> ReadRecipeList(object regSys, string name)
+                {
+                    var result = new List<object>();
+                    if (regSys == null) return result;
+                    var t = regSys.GetType();
+                    var val = (t.GetField(name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(regSys)
+                            ?? t.GetProperty(name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(regSys));
+                    if (val is System.Collections.IEnumerable en)
+                    {
+                        foreach (var item in en)
+                            if (item != null) result.Add(item);
+                    }
+                    return result;
+                }
+
+                private static bool GridRecipeReferences(GridRecipe r, string code)
+                {
+                    if (r == null) return false;
+                    if (string.Equals(r.Output?.Code?.ToString(), code, StringComparison.OrdinalIgnoreCase)) return true;
+                    if (r.Ingredients != null)
+                    {
+                        foreach (var ing in r.Ingredients.Values)
+                            if (string.Equals(ing?.Code?.ToString(), code, StringComparison.OrdinalIgnoreCase)) return true;
+                    }
+                    return false;
+                }
+
+                private static bool RecipeReferencesCode(object recipe, string code)
+                {
+                    if (recipe == null) return false;
+                    var t = recipe.GetType();
+                    var outObj = t.GetField("Output")?.GetValue(recipe) ?? t.GetProperty("Output")?.GetValue(recipe);
+                    var outCode = outObj?.GetType().GetField("Code")?.GetValue(outObj)?.ToString()
+                               ?? outObj?.GetType().GetProperty("Code")?.GetValue(outObj)?.ToString();
+                    if (string.Equals(outCode, code, StringComparison.OrdinalIgnoreCase)) return true;
+
+                    var ingsObj = t.GetField("Ingredients")?.GetValue(recipe) ?? t.GetProperty("Ingredients")?.GetValue(recipe);
+                    if (ingsObj is System.Collections.IEnumerable en)
+                    {
+                        foreach (var ing in en)
+                        {
+                            if (ing == null) continue;
+                            var it = ing.GetType();
+                            var iCode = (it.GetField("Code")?.GetValue(ing) ?? it.GetProperty("Code")?.GetValue(ing))?.ToString();
+                            if (string.Equals(iCode, code, StringComparison.OrdinalIgnoreCase)) return true;
+                        }
+                    }
+                    return false;
                 }
 
                 private static object GrabScreenshotCrossVersion(ICoreClientAPI capi, int w, int h, bool scaleScreenshot, bool flip)

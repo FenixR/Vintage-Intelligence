@@ -864,4 +864,112 @@ public sealed class ModValidatorTests : IDisposable
             Environment.SetEnvironmentVariable("VINTAGE_STORY", prevEnv);
         }
     }
+
+    [Fact]
+    public void CheckUnrewrittenCloneTargets_FlagsBaseTargets_AndAllowsRewrittenOrNormal()
+    {
+        var diagnostics = new List<ValidationDiagnostic>();
+
+        // 1. Foreign-domain compat clone with unrewritten whenSpilled -> WARN
+        var foreignJson = Newtonsoft.Json.Linq.JObject.Parse("""
+            {
+              "code": "prod-wild-dar__oil",
+              "attributes": {
+                "waterTightContainerProps": {
+                  "whenSpilled": { "stack": { "code": "dar:oil" } }
+                }
+              }
+            }
+            """);
+        ModValidatorService.CheckUnrewrittenCloneTargets("assets/mymod/itemtypes/oil.json", foreignJson, "mymod", diagnostics);
+        Assert.Single(diagnostics, d => d.RuleId == "CLONE-TARGET-STATIC" && d.Message.Contains("whenSpilled.stack.code"));
+
+        // 2. Same-domain clone with unrewritten juiceableProperties -> WARN x2
+        diagnostics.Clear();
+        var sameJson = Newtonsoft.Json.Linq.JObject.Parse("""
+            {
+              "code": "prod-superb-berry",
+              "attributes": {
+                "juiceableProperties": {
+                  "pressedStack": { "code": "game:prod-berry" },
+                  "liquidStack": { "code": "mymod:prod-berry" }
+                }
+              }
+            }
+            """);
+        ModValidatorService.CheckUnrewrittenCloneTargets("assets/mymod/itemtypes/berry.json", sameJson, "mymod", diagnostics);
+        Assert.Equal(2, diagnostics.Count(d => d.RuleId == "CLONE-TARGET-STATIC"));
+
+        // 3. Properly rewritten target + non-clone item -> ZERO warnings
+        diagnostics.Clear();
+        var cleanJson = Newtonsoft.Json.Linq.JObject.Parse("""
+            {
+              "code": "prod-wild-dar__oil",
+              "attributes": {
+                "waterTightContainerProps": {
+                  "whenSpilled": { "stack": { "code": "mymod:prod-wild-dar__oil" } }
+                }
+              }
+            }
+            """);
+        var normalJson = Newtonsoft.Json.Linq.JObject.Parse("""
+            {
+              "code": "oil",
+              "attributes": {
+                "waterTightContainerProps": {
+                  "whenSpilled": { "stack": { "code": "dar:oil" } }
+                }
+              }
+            }
+            """);
+        var wrongForeignJson = Newtonsoft.Json.Linq.JObject.Parse("""
+            {
+              "code": "prod-wild-dar__oil",
+              "attributes": {
+                "waterTightContainerProps": {
+                  "whenSpilled": { "stack": { "code": "dar:other" } }
+                }
+              }
+            }
+            """);
+        var dunderStartJson = Newtonsoft.Json.Linq.JObject.Parse("""
+            {
+              "code": "prod-wild-__oil",
+              "attributes": {
+                "waterTightContainerProps": {
+                  "whenSpilled": { "stack": { "code": ":oil" } }
+                }
+              }
+            }
+            """);
+        var singleCharDomainJson = Newtonsoft.Json.Linq.JObject.Parse("""
+            {
+              "code": "prod-wild-a__oil",
+              "attributes": {
+                "waterTightContainerProps": {
+                  "whenSpilled": { "stack": { "code": "a:oil" } }
+                }
+              }
+            }
+            """);
+        var foreignSameDomainJson = Newtonsoft.Json.Linq.JObject.Parse("""
+            {
+              "code": "prod-wild-berry",
+              "attributes": {
+                "waterTightContainerProps": {
+                  "whenSpilled": { "stack": { "code": "other:prod-berry" } }
+                }
+              }
+            }
+            """);
+        ModValidatorService.CheckUnrewrittenCloneTargets("assets/mymod/itemtypes/clean.json", cleanJson, "mymod", diagnostics);
+        ModValidatorService.CheckUnrewrittenCloneTargets("assets/mymod/itemtypes/normal.json", normalJson, "mymod", diagnostics);
+        ModValidatorService.CheckUnrewrittenCloneTargets("assets/mymod/itemtypes/wrong_foreign.json", wrongForeignJson, "mymod", diagnostics);
+        ModValidatorService.CheckUnrewrittenCloneTargets("assets/mymod/itemtypes/dunder_start.json", dunderStartJson, "mymod", diagnostics);
+        ModValidatorService.CheckUnrewrittenCloneTargets("assets/mymod/itemtypes/foreign_same.json", foreignSameDomainJson, "mymod", diagnostics);
+        Assert.Empty(diagnostics);
+
+        ModValidatorService.CheckUnrewrittenCloneTargets("assets/mymod/itemtypes/single_char.json", singleCharDomainJson, "mymod", diagnostics);
+        Assert.Single(diagnostics, d => d.RuleId == "CLONE-TARGET-STATIC");
+    }
 }

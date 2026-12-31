@@ -30,6 +30,18 @@ Check all four transform blocks whenever adding a custom shape or tall/wide item
 
 Take in-game screenshots showing the item in an inventory slot, held in first-person, dropped on the ground, and placed in-world (for blocks).
 
+## Cloned-Variant Downstream Assets
+
+When cloning items/blocks (e.g., tier or compat variants) in JSON or C#, every nested visual reference must be rewritten or verified — missing overrides fall back to broken textures or the base item:
+
+| Nested Field | Common Clone Regression |
+| :--- | :--- |
+| **`waterTightContainerProps.texture.base`** | Missing/purple liquid texture in buckets, bowls, and barrels. |
+| **`inPieProperties.texture`** (`{bakeLevel}`) | Missing texture on one or more bake levels (`raw`, `partbaked`, `perfect`, `charred`). |
+| **`inContainerTexture.base`** | Blank/placeholder texture inside storage vessels or troughs. |
+| **`juiceableProperties.pressedStack` / `liquidStack`** | Missing mash or juice texture after juicing/pressing. |
+| **Hand & GUI transforms** | Cloned shape bounds differ from base item, causing `fpHandTransform`/`tpHandTransform`/`guiTransform` center drift. |
+
 ## Colors, Tints & Lighting
 
 - **Biome & seasonal tints:** Set `climateColorMap` and `seasonColorMap` intentionally. Greyscale source textures rely on tint maps; pre-colored textures combined with a tint map double-multiply and look overly dark or muddy.

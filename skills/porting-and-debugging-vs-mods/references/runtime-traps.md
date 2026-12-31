@@ -38,6 +38,10 @@ Check this list when a mod compiles cleanly and passes static validation yet beh
 
 - `AiTaskButterflyRest.ShouldExecute()` `NullReferenceException` (`VSSurvivalMod\Entity\AITask\AiTaskButterflyRest.cs:119`) is vanilla background noise in `1.23.0-rc.1` (still unguarded `block.VertexFlags.WindMode` access in RC1) — do not attribute it to your target mod.
 
+## Targeted Log Triage (`vs_analyze_logs` `pattern`)
+
+- Before grepping large sandbox logs manually, call `vs_analyze_logs` with `targetModId` and `pattern` (regex or substring, e.g., `Unable to initialize TextureSource` or `NullReferenceException`) to extract deduplicated, mod-attributed matches.
+
 ## Player-Only Server Console Commands
 
 - Player-scoped commands (`/gamemode`, `/entity spawn`, inventory/look commands) throw `NullReferenceException` when dispatched from the headless server console stdin (`byPlayer == null`).
