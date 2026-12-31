@@ -32,7 +32,7 @@ Check all four transform blocks whenever adding a custom shape or tall/wide item
 
 Take in-game screenshots showing the item in an inventory slot, held in first-person, dropped on the ground, and placed in-world (for blocks).
 
-- **Transform matrix order split:** `guiTransform` and `groundTransform` apply `ModelTransform.AsMatrix` (`T * O * Rx * Ry * Rz * S * -O`), whereas held-item transforms (`fpHandTransform`, `tpHandTransform`, `tpOffHandTransform`) apply `O * S * (a + T) * RotateByXYZ(aRot + r) * -O` (default attachment `apRotY = -180°`). Always call `EnsureDefaultValues()` and compute centers from actual tesselated `MeshData` bounds when re-centering scaled clones.
+- **Transform matrix order split:** `guiTransform` and `groundTransform` apply `ModelTransform.AsMatrix` (`T * O * Rx * Ry * Rz * S * -O`), whereas held-item transforms (`fpHandTransform`, `tpHandTransform`, `tpOffHandTransform`) apply `O * S * (a + T) * RotateByXYZ(aRot + r) * -O` (default attachment `apRotY = -180°`). Always call `EnsureDefaultValues()` and compute centers from actual tesselated `MeshData` bounds when re-centering scaled clones. Because neutral attachment offsets `(0,0,0)` omit per-pose skeletal animation offsets, always confirm held-item alignment visually in-game when tuning transforms.
 
 ## Cloned-Variant Downstream Assets
 
