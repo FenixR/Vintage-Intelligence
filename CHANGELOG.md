@@ -4,6 +4,17 @@ All notable changes to **VSModToolkit** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses [Semantic Versioning](https://semver.org/).
 
+## [0.3.3] - 2026-12-31
+
+### Fixed
+- **Clone-Parity Audit False Positives (`vs_audit_clone_parity`):** Expanded `inPieProperties.texture` `{bakeLevel}` to `1..4` (was `raw`/`partbaked`/`perfect`/`charred`), added `BlockTextureAtlas` fallback in `CheckTexLoc` for runtime container/liquid textures, and matched `EntityShapeRenderer.LoadHeldItemModelMatrix` order (`O * S * (a + T) * RotateByXYZ(aRot + r) * -O`, neutral `apRotY = -180°`) for held-item transforms (`FpHandTransform`, `TpHandTransform`, `TpOffHandTransform`).
+- **Debug Bridge Reliability (`vs_debug_session`):** Exposed non-`Button` interactive controls (`Toggle`/`Switch`/`Tab`/`Checkbox`/`Slider`/`DropDown`/`Input` with `on`/`enabled`) in `read_gui`; reused `ApplyJsonToTree` for `FloatAttribute` coercion in `CreateItemStack`; allowed `insert_slot` `stackSize <= 0` to clear slots; added `chunk.MarkModified()` and optional non-persisted field/property reflection fallback in `set_block_entity_attr`; added `.ToList()` snapshots, per-dialog `try/catch`, and `_guiGate` serialization against `open_gui`/`read_gui` races.
+- **Singleplayer Smoke Mode (`vs_run_smoke_test`):** Allowed expected `SIDE-DISABLED` warnings for `"side": "Server"` mods in `mode: "client"` singleplayer smoke runs.
+
+### Added
+- **Pie Validation Checks (`vs_validate_mod`):** Added `PIE-TEXTURE-OBJECT` (warns when `inPieProperties.texture` is a JSON object instead of a plain string) and `LANG-PIE-MISSING` (checks `assets/game/lang/en.json` for `pie-single-*` keys when a mod defines `inPieProperties`).
+- **Public Skill Reference Upgrades:** Expanded 5 existing `skills/*/references/*.md` guides with deduplicated engine, schema, 1.23 porting, and runtime trap lessons (including reflection-fallback and neutral held-item attachment-offset notes).
+
 ## [0.3.2] - 2026-12-30
 
 ### Changed
