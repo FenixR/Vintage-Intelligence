@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-31  
 **Target Runtime:** `.NET 10.0` (`net10.0`; cross-TFM bridge/dumper support for `net8.0` / VS `1.21.x`)  
-**Version / Tools:** `v0.3.3` (`16` MCP/CLI tools)  
+**Version / Tools:** `v0.4.0` (`16` MCP/CLI tools)  
 **Status:** Active (`[Current]` contract)
 
 ---
@@ -133,3 +133,4 @@ Build a **portable, free non-commercial toolkit** (`.NET 10` `Core` + `MCP` + `C
 | 2026-12-30 | `BR-09`, `EARS-17.2`, Matrix | Upgraded active baselines/rules to `1.22.8` & `1.23.0-rc.1`; added `PORT-123-NETWORK-OBSOLETE`, `PORT-123-GUI-RANGE-OBSOLETE`, `PORT-123-REMOVED-TYPES`; added `EnsureInstallIntact` guard in `vs_diff_versions`; set `VINTAGE_STORY` env var in `ModValidatorService.TryBuildCsproj` | Sync `Specs.MD` with shipped `v0.3.2` behavior | User + LLM |
 | 2026-12-30 | `BR-11`, Tools | Added client-side 5-category `vs_audit_clone_parity` (`15`→`16` MCP/CLI tools) and static `CLONE-TARGET-STATIC` pre-flight check in `ModValidatorService`; updated skill guides for `vs_analyze_logs(pattern=...)` and cloned-variant checks | Sync `Specs.MD` with merged `feature/clone-parity-audit` on `release/0.3.2` | User + LLM |
 | 2026-12-31 | `BR-04`, `BR-11`, Tools | Updated tool catalog heading `15`→`16`; recorded `v0.3.3` fixes (`{bakeLevel}` `1..4`, `BlockTextureAtlas` fallback, `LoadHeldItemModelMatrix`, GUI `controls`/snapshots/`_guiGate`, `FloatAttribute` coercion, `insert_slot` `stackSize<=0` clear, `chunk.MarkModified()` + reflection fallback, `PIE-TEXTURE-OBJECT`/`LANG-PIE-MISSING`, `mode: "client"` `SIDE-DISABLED`, and 5 public skill reference upgrades) | Sync `Specs.MD` with merged `bugfix/audit-2w-fixes` on `release/0.3.3` | User + LLM |
+| 2026-12-31 | `BR-11`, MCP, Skills | Bumped minor `0.3.3`→`0.4.0`: added `hideGui: true` (`AfterFinalComposition`) and optional `ffmpeg` `outputWidth`/`outputHeight` center crop to `vs_debug_session` `action='screenshot'`; marked `vs_analyze_logs` `eager: true` in `mcp_config.json`; documented opt-in `[Trait("Category", "InGame")]` xUnit fixture and screenshot flags in `gameplay-and-visual-testing.md` | Sync `Specs.MD` with merged `feature/pendings-p1-p5` on `release/0.4.0` | User + LLM |

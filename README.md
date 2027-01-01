@@ -1,6 +1,6 @@
 # VSModToolkit -- Vintage Story Modding Toolkit (`1.21.x`, `1.22.8` & `1.23.0`)
 
-> **Latest Release: `v0.3.3`** — Clears all `56` clone-parity audit false positives (`{bakeLevel}` `1..4`, `BlockTextureAtlas` fallback, `LoadHeldItemModelMatrix` held-item order), hardens `DebugBridge` GUI/slot/BE/float-attr primitives, adds `PIE-TEXTURE-OBJECT` / `LANG-PIE-MISSING` validator checks, allows `Server`-only `SIDE-DISABLED` in singleplayer smoke runs, and expands the 5 public skill reference guides.
+> **Latest Release: `v0.4.0`** — Adds `hideGui: true` (`AfterFinalComposition`) and optional `ffmpeg` `outputWidth`/`outputHeight` center-cropped screenshots in `vs_debug_session`, marks `vs_analyze_logs` eager in `mcp_config.json`, and documents opt-in `[Trait("Category", "InGame")]` xUnit testing in skill references.
 
 `VSModToolkit` is a portable `.NET 10` stdio MCP server, reflection-parity CLI (`vsmod`), embedded Tier 1-6 mod scaffolder, and 4-skill cross-harness agent plugin for creating, maintaining, debugging, and porting **Vintage Story** mods across `1.21.x`, `1.22.8` (stable), and `1.23.0` (preview).
 
