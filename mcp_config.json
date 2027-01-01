@@ -4,7 +4,12 @@
       "command": "dotnet",
       "args": [
         "${PLUGIN_ROOT}/publish/mcp/VSModToolkit.MCP.dll"
-      ]
+      ],
+      "tools": {
+        "vs_analyze_logs": {
+          "eager": true
+        }
+      }
     }
   }
 }

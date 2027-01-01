@@ -2930,7 +2930,8 @@ public static class DebugBridgeModTemplate
                     int? height = body.Value<int?>("height");
                     bool scaleScreenshot = body.Value<bool?>("scaleScreenshot") ?? false;
                     bool flip = body.Value<bool?>("flip") ?? true;
-                    return CaptureScreenshotOnClientAsync(_capiObj, outputPath, width, height, scaleScreenshot, flip);
+                    bool hideGui = body.Value<bool?>("hideGui") ?? false;
+                    return CaptureScreenshotOnClientAsync(_capiObj, outputPath, width, height, scaleScreenshot, flip, hideGui);
                 }
 
                 [MethodImpl(MethodImplOptions.NoInlining)]
@@ -2940,17 +2941,19 @@ public static class DebugBridgeModTemplate
                     int? width,
                     int? height,
                     bool scaleScreenshot,
-                    bool flip)
+                    bool flip,
+                    bool hideGui)
                 {
                     var capi = (ICoreClientAPI)capiObj;
+                    var stage = hideGui ? EnumRenderStage.AfterFinalComposition : EnumRenderStage.Done;
                     var tcs = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously);
-                    var renderer = new OneShotScreenshotRenderer(capi, outputPath, width, height, scaleScreenshot, flip, tcs, OkPayload, ErrorPayload);
+                    var renderer = new OneShotScreenshotRenderer(capi, outputPath, width, height, scaleScreenshot, flip, hideGui, stage, tcs, OkPayload, ErrorPayload);
 
                     capi.Event.EnqueueMainThreadTask(() =>
                     {
                         try
                         {
-                            capi.Event.RegisterRenderer(renderer, EnumRenderStage.Done, "vsmodbridge-screenshot");
+                            capi.Event.RegisterRenderer(renderer, stage, "vsmodbridge-screenshot");
                         }
                         catch (Exception ex)
                         {
@@ -2964,7 +2967,7 @@ public static class DebugBridgeModTemplate
                         try
                         {
                             capi.Event.EnqueueMainThreadTask(() =>
-                                capi.Event.UnregisterRenderer(renderer, EnumRenderStage.Done),
+                                capi.Event.UnregisterRenderer(renderer, stage),
                                 "vsmodbridge-screenshot-cleanup");
                         }
                         catch { }
@@ -2982,6 +2985,8 @@ public static class DebugBridgeModTemplate
                     private readonly int? _height;
                     private readonly bool _scaleScreenshot;
                     private readonly bool _flip;
+                    private readonly bool _hideGui;
+                    private readonly EnumRenderStage _stage;
                     private readonly TaskCompletionSource<object> _tcs;
                     private readonly System.Func<object, object> _ok;
                     private readonly System.Func<string, string, string, object> _err;
@@ -2997,6 +3002,8 @@ public static class DebugBridgeModTemplate
                         int? height,
                         bool scaleScreenshot,
                         bool flip,
+                        bool hideGui,
+                        EnumRenderStage stage,
                         TaskCompletionSource<object> tcs,
                         System.Func<object, object> ok,
                         System.Func<string, string, string, object> err)
@@ -3007,6 +3014,8 @@ public static class DebugBridgeModTemplate
                         _height = height;
                         _scaleScreenshot = scaleScreenshot;
                         _flip = flip;
+                        _hideGui = hideGui;
+                        _stage = stage;
                         _tcs = tcs;
                         _ok = ok;
                         _err = err;
@@ -3036,7 +3045,9 @@ public static class DebugBridgeModTemplate
                                     path = _outputPath,
                                     width = bitmap.Width,
                                     height = bitmap.Height,
-                                    bytes
+                                    bytes,
+                                    hideGui = _hideGui,
+                                    renderStage = _stage.ToString()
                                 }));
                             }
                         }
@@ -3046,7 +3057,7 @@ public static class DebugBridgeModTemplate
                         }
                         finally
                         {
-                            try { _capi.Event.UnregisterRenderer(this, EnumRenderStage.Done); } catch { }
+                            try { _capi.Event.UnregisterRenderer(this, _stage); } catch { }
                         }
                     }
 

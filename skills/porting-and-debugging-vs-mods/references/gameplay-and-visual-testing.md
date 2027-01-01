@@ -41,7 +41,8 @@ Inspect captured PNGs directly — never infer visuals from JSON definitions or 
 
 ## 5. Clean Screenshot, Video & Camera Rules
 
-- Hook `EnumRenderStage.Done` when capturing HUD, chat, hotbar, tooltips, or open `GuiDialog`s (earlier stages omit UI overlays).
+- Hook `EnumRenderStage.Done` (default, `hideGui: false`) when capturing HUD, chat, hotbar, tooltips, or open `GuiDialog`s.
+- **Clean UI-hidden & cropped screenshots (`action='screenshot'`):** Pass `hideGui: true` to capture pre-HUD at `EnumRenderStage.AfterFinalComposition` (no hotbar, chat, crosshair, or dialogs). Pass optional `outputWidth`/`outputHeight` (clamped `64..2160`; supplying one creates a square) to center-crop/scale via `ffmpeg` (e.g. `480x480` release cards; requires `ffmpeg` on `PATH` or `VSMOD_FFMPEG_PATH`).
 - Keep the default hidden Win32 desktop (`VSMOD_HIDDEN_DESKTOP=1`); do not occlude client windows with `HWND_BOTTOM` on an interactive desktop (produces black PNGs).
 - **Video capture (`action='record'`):** Requires optional `ffmpeg` on `PATH` or `VSMOD_FFMPEG_PATH` (output `.mp4` / `.webm`, default `fps: 8`, scaled to max width `1280` with even dimensions; audio is muted on the hidden desktop).
 - **Camera framing (`interact:set_camera_mode`):** Switch `mode` (`first`, `third`, `overhead`), zoom (`distance` / `zoom`, clamped to engine min/max), adjust `fovDegrees` (`10..120`, `1.23+`), orbit (`yaw` / `pitch` radians), and shift `offsetX` / `offsetY` / `offsetZ` to inspect held items or animations up close.
@@ -54,3 +55,12 @@ Inspect captured PNGs directly — never infer visuals from JSON definitions or 
 - Before asking the user to playtest, provide:
   1. A concise checklist covering every changed feature and previously reported bug.
   2. A staged PowerShell launch command pointing to an isolated `--dataPath` and `--addModPath` (warn on duplicate mod IDs in existing `Mods/` folders).
+
+## 7. Opt-In In-Game xUnit Tests (`Category=InGame`)
+
+Keep headless `dotnet test` fast and separate live Vintage Story tests behind an opt-in environment variable:
+
+- Tag live test methods with `[Trait("Category", "InGame")]` and a custom `[InGameFact]` that skips unless `VSMOD_RUN_INGAME_TESTS=1`.
+- Drive `vsmod vs_debug_session` from an `IAsyncLifetime` fixture with a deterministic `worldName`, `try/finally` `action='stop'`, and `vs_analyze_logs` check against `targetModId`.
+- Default headless runs: `dotnet test --filter "Category!=InGame"`.
+- Opt-in live runs: `$env:VSMOD_RUN_INGAME_TESTS='1'; dotnet test --filter "Category=InGame"`.

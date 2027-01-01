@@ -11,7 +11,8 @@ public sealed class LogTools(LogAnalyzerService analyzer)
 {
     [McpServerTool(Name = "vs_analyze_logs", Title = "Analyze Vintage Story Logs with ModID Attribution")]
     [Description(
-        "Parse Vintage Story server/client logs (server-main.log, server-debug.log, server-crash.log, client-main.log, client-debug.log, client-crash.log) " +
+        "ALWAYS call this tool BEFORE grepping, reading, or parsing Vintage Story .log or crash files manually. " +
+        "Parse server/client logs (server-main.log, server-debug.log, server-crash.log, client-main.log, client-debug.log, client-crash.log) " +
         "or a single log file. Attributes errors, warnings, ModJsonPatchLoader failures, Harmony exceptions, 1.23 side-loading failures, and crashes to modids, " +
         "separating target-mod findings from background modpack noise.")]
     public string AnalyzeLogs(
