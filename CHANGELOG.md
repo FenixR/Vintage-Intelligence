@@ -4,6 +4,13 @@ All notable changes to **VSModToolkit** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] - 2026-12-31
+
+### Added
+- **Clean UI-Hidden & Cropped Screenshots (`vs_debug_session` `action='screenshot'`):** Added `hideGui: true` (captures pre-HUD at `EnumRenderStage.AfterFinalComposition` without hotbar, chat, crosshair, or dialogs) and optional `outputWidth`/`outputHeight` center-crop/scale via existing `ffmpeg` helpers (`64..2160`, single value creates square, atomic temp replace, fast-fail if `ffmpeg` is missing).
+- **Eager `vs_analyze_logs` Routing:** Marked `vs_analyze_logs` as `eager: true` in `mcp_config.json` and tightened `LogTools.cs` / skill guidance so log triage calls `vs_analyze_logs` before manual reads or grep.
+- **Skill Reference Updates (`gameplay-and-visual-testing.md`):** Documented `hideGui`/`outputWidth`/`outputHeight` screenshots and the opt-in `[Trait("Category", "InGame")]` (`VSMOD_RUN_INGAME_TESTS=1`) xUnit fixture pattern driving `vsmod vs_debug_session`.
+
 ## [0.3.3] - 2026-12-31
 
 ### Fixed

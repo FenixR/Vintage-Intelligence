@@ -1,4 +1,4 @@
-<h2>VSModToolkit v0.3.3 &mdash; Vintage Story Modding &amp; Validation Toolkit (1.21.x, 1.22.8 &amp; 1.23.0)</h2>
+<h2>VSModToolkit v0.4.0 &mdash; Vintage Story Modding &amp; Validation Toolkit (1.21.x, 1.22.8 &amp; 1.23.0)</h2>
 
 <p>
   <strong>VSModToolkit</strong> is a free, open-source <code>.NET 10</code> developer CLI (<code>vsmod</code>), stdio MCP server, mod scaffolder, static/CIL validator, <code>JsonPatch</code> simulator, silent isolated server/client smoke runner, loopback debug bridge, and <code>1.22.8 &lt;-&gt; 1.23.0</code> porting auditor for <strong>Vintage Story</strong> modders (<code>1.21.x</code>, <code>1.22.8</code>, and <code>1.23.0-rc.1</code>).
@@ -11,7 +11,14 @@
 
 <hr>
 
-<h3>New in v0.3.3</h3>
+<h3>New in v0.4.0</h3>
+<ul>
+  <li><strong>Clean UI-Hidden &amp; Cropped Screenshots (<code>vs_debug_session</code>):</strong> Added <code>hideGui: true</code> (pre-HUD <code>EnumRenderStage.AfterFinalComposition</code> capture without hotbar, chat, or dialogs) and optional <code>outputWidth</code>/<code>outputHeight</code> center-crop/scale via existing <code>ffmpeg</code> helpers (e.g. <code>480x480</code> release cards).</li>
+  <li><strong>Eager Log Triage Routing:</strong> Marked <code>vs_analyze_logs</code> eager in <code>mcp_config.json</code> and tightened tool/skill descriptions so sessions analyze logs via the tool before raw reads or grep.</li>
+  <li><strong>Opt-In In-Game xUnit Guidance:</strong> Documented the <code>[Trait("Category", "InGame")]</code> (<code>VSMOD_RUN_INGAME_TESTS=1</code>) fixture pattern and new screenshot flags in <code>gameplay-and-visual-testing.md</code>.</li>
+</ul>
+
+<h3>Earlier in v0.3.3</h3>
 <ul>
   <li><strong>Clone-Parity Audit Fixes (<code>vs_audit_clone_parity</code>):</strong> Expanded <code>inPieProperties.texture</code> <code>{bakeLevel}</code> to <code>1..4</code>, added <code>BlockTextureAtlas</code> fallback for runtime container/liquid textures, and matched <code>LoadHeldItemModelMatrix</code> order for held-item transforms.</li>
   <li><strong>Debug Bridge Hardening (<code>vs_debug_session</code>):</strong> Added non-<code>Button</code> interactive <code>controls</code> (<code>on</code>/<code>enabled</code>), <code>FloatAttribute</code> coercion in <code>CreateItemStack</code>, <code>insert_slot</code> clear on <code>stackSize &lt;= 0</code>, <code>chunk.MarkModified()</code> + reflection fallback in <code>set_block_entity_attr</code>, and GUI snapshot/<code>try-catch</code>/<code>_guiGate</code> serialization.</li>
