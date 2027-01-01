@@ -762,10 +762,99 @@ public sealed class DebugBridgeTests : IDisposable
         var source = DebugBridgeModTemplate.BuildSourceCode();
         Assert.Contains("case \"/screenshot\":", source);
         Assert.Contains("EnumRenderStage.Done", source);
+        Assert.Contains("EnumRenderStage.AfterFinalComposition", source);
+        Assert.Contains("hideGui", source);
         Assert.Contains("GetMethod(\"GrabScreenshot\"", source);
         Assert.Contains("Vintagestory.Client.NoObf.ScreenManager", source);
         Assert.Contains("UnregisterRenderer", source);
         Assert.Contains("bitmap.Save(_outputPath)", source);
+    }
+
+    [Fact]
+    public void ScreenshotCropHelpers_ParseClampAndBuildCenterCropArgs()
+    {
+        var none = DebugBridgeSessionService.ParseRequestedOutputSize(null);
+        Assert.Null(none.Width);
+        Assert.Null(none.Height);
+
+        var square = DebugBridgeSessionService.ParseRequestedOutputSize(new JObject { ["outputWidth"] = 480 });
+        Assert.Equal((480, 480), square);
+
+        var clamped = DebugBridgeSessionService.ParseRequestedOutputSize(new JObject { ["outputWidth"] = 10, ["outputHeight"] = 9999 });
+        Assert.Equal((64, 2160), clamped);
+
+        var args = DebugBridgeSessionService.BuildScreenshotCropArguments("in.png", "out.png", 480, 480);
+        Assert.Contains("scale=480:480:force_original_aspect_ratio=increase,crop=480:480", args);
+        Assert.Contains("\"in.png\"", args);
+        Assert.Contains("\"out.png\"", args);
+    }
+
+    [Fact]
+    public async Task CaptureScreenshot_MissingFfmpegFailsFastWhenOutputSizeRequested()
+    {
+        var profile = _registry.ResolveInstall("test123");
+        PreSeedBridgeCache(profile);
+        Directory.CreateDirectory(_paths.SandboxClientDataDirectory);
+        File.WriteAllText(Path.Combine(_paths.SandboxClientDataDirectory, "clientsettings.json"), "{}");
+
+        var http = new FakeBridgeHttpClient();
+        var launcher = new FakeProcessLauncher();
+        var service = new DebugBridgeSessionService(_registry, _logAnalyzer, _hygiene, http, launcher, _paths);
+        var started = await service.StartSessionAsync(new DebugSessionStartRequest(Mode: "client", Version: "test123", TimeoutSeconds: 20));
+        Assert.True(started.IsSuccess, started.Summary);
+
+        var oldFfmpeg = Environment.GetEnvironmentVariable("VSMOD_FFMPEG_PATH");
+        try
+        {
+            Environment.SetEnvironmentVariable("VSMOD_FFMPEG_PATH", Path.Combine(_tempRoot, "missing-ffmpeg.exe"));
+            var res = await service.CaptureScreenshotAsync(
+                started.SessionId!,
+                Path.Combine(_tempRoot, "out.png"),
+                new JObject { ["hideGui"] = true, ["outputWidth"] = 480, ["outputHeight"] = 480 });
+            Assert.False(res.IsSuccess);
+            Assert.Contains("ffmpeg", res.Summary);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("VSMOD_FFMPEG_PATH", oldFfmpeg);
+            await service.StopSessionAsync(started.SessionId!);
+        }
+    }
+
+    [Fact]
+    public async Task CropScreenshotWithFfmpegAsync_CoversSuccessAndFailurePaths()
+    {
+        var target = Path.Combine(_tempRoot, "shot.png");
+        await File.WriteAllBytesAsync(target, [1, 2, 3, 4]);
+        var baseOk = new DebugSessionActionResult(true, "screenshot", "dbg_1", "ok", new JObject { ["hideGui"] = true });
+
+        var failErr = await DebugBridgeSessionService.CropScreenshotWithFfmpegAsync(
+            "dbg_1", baseOk, target, "ffmpeg", 480, 480,
+            (_, _, _) => Task.FromResult<string?>("boom"), CancellationToken.None);
+        Assert.False(failErr.IsSuccess);
+        Assert.Contains("boom", failErr.Summary);
+
+        var failNoFile = await DebugBridgeSessionService.CropScreenshotWithFfmpegAsync(
+            "dbg_1", baseOk, target, "ffmpeg", 480, 480,
+            (_, _, _) => Task.FromResult<string?>(null), CancellationToken.None);
+        Assert.False(failNoFile.IsSuccess);
+        Assert.Contains("no output file produced", failNoFile.Summary);
+
+        var ok = await DebugBridgeSessionService.CropScreenshotWithFfmpegAsync(
+            "dbg_1", baseOk, target, "ffmpeg", 480, 480,
+            async (_, args, _) =>
+            {
+                var parts = args.Split('"');
+                var outPath = parts[parts.Length - 2];
+                await File.WriteAllBytesAsync(outPath, [9, 8, 7, 6, 5, 4]);
+                return null;
+            },
+            CancellationToken.None);
+        Assert.True(ok.IsSuccess, ok.Summary);
+        Assert.Equal(480, ok.Data?.Value<int>("width"));
+        Assert.Equal(480, ok.Data?.Value<int>("height"));
+        Assert.True(ok.Data?.Value<bool>("cropped"));
+        Assert.Equal(6, new FileInfo(target).Length);
     }
 
     [Theory]

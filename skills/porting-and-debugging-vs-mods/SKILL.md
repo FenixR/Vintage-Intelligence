@@ -5,7 +5,7 @@ description: Use when upgrading or porting Vintage Story mods between 1.21, 1.22
 
 # Porting & Debugging Vintage Story Mods (`1.22.8` ↔ `1.23.0` & Modpacks)
 
-Never raw-grep large modpack logs, edit live `VintagestoryData/Mods` (`BR-07`), or test `"side": "Client"` mods on `VintagestoryServer.exe` (`BR-08`).
+Never raw-grep or manually read `server-*.log`, `client-*.log`, or `*-crash.txt` before calling `vs_analyze_logs`. Never edit live `VintagestoryData/Mods` (`BR-07`) or test `"side": "Client"` mods on `VintagestoryServer.exe` (`BR-08`).
 
 ## 6-Step Porting & Triage Pipeline
 
@@ -14,7 +14,7 @@ Never raw-grep large modpack logs, edit live `VintagestoryData/Mods` (`BR-07`), 
 3. **Simulate Patches (`vs_simulate_patches`):** Use `includeInstalledModpack: true` (or `extraModPathsCsv`) to catch modpack load-order collisions and shifted indices.
 4. **Smoke Test (`vs_run_smoke_test`):** Layer modpacks via `extraModPathsCsv` in `sandbox/runs/` (`BR-07`). Run `mode: "server"` for server/universal and `mode: "client"` for client/visual verification (`BR-08`). Use `mode: "multiplayer"` when networking is involved.
 5. **Interactive Debug (`vs_debug_session`):** Loopback session (`127.0.0.1` + token); reuse a persistent `worldName` across `stop` → `start` for save/quit/reload checks. Test real player interactions and capture screenshots — never stop at build or commands. Always `stop`.
-6. **Analyze Logs (`vs_analyze_logs`):** Pass `targetModId` to isolate mod errors and `pattern` (regex/substring) to grep crash signatures before manual log reading. Use `vs_search_assets`/`vs_read_asset`, never guessed disk `assets/` paths.
+6. **Analyze Logs (`vs_analyze_logs`):** Call this **first** on any `server-*.log`, `client-*.log`, or `*-crash.txt` — before manual reads or shell grep. Pass `targetModId` to isolate mod errors and `pattern` (regex/substring) for crash signatures. Use `vs_search_assets`/`vs_read_asset`, never guessed disk `assets/` paths.
 
 ## References (Load on Demand)
 

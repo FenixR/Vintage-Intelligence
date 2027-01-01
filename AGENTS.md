@@ -32,7 +32,7 @@ Last update-context: 26-12-31 18:56
 | `vs_run_smoke_test` | Isolated `sandbox/` `server`/`client`/`multiplayer` smoke runner (`BR-07`/`BR-08`), allows `Server`-only `SIDE-DISABLED` in singleplayer `client`, paired log analysis. |
 | `vs_debug_session` | Persistent loopback `VSModToolkitBridge` (`server`/`client`/`multiplayer`, `worldName` + `SoftExit`, `CreateDesktopW` + mute): `start`, `status`, `exec`, `inspect`, `probe_tooltip`, `interact` (GUI `controls`/snapshots/`_guiGate`, `FloatAttribute` coercion, `insert_slot` `<=0` clear, `set_block_entity_attr` `chunk.MarkModified()` + reflection fallback, `held_interact`, camera, window resize), `wait_ticks`, `screenshot`, `record` (`ffmpeg`), `logs`, `stop`. |
 | `vs_audit_clone_parity` | Client-side 5-category clone-parity audit (`/audit_clone_parity`): textures/atlases (`{bakeLevel}` `1..4`, `BlockTextureAtlas`), translations, properties/codes, recipes, transforms (`LoadHeldItemModelMatrix`). |
-| `vs_analyze_logs` | Multi-mod log parser w/ 6-source `modid` attribution & optional `pattern` grep. |
+| `vs_analyze_logs` | Multi-mod log parser w/ 6-source `modid` attribution & optional `pattern` grep (marked `eager` in `mcp_config.json`; call before raw log reads/greps). |
 | `vs_diff_versions` | Binary C# API/`[Obsolete]` diff, vanilla JSON diff, `1.22.8 <-> 1.23.0` rules (`BR-09`), porting audit. |
 | `vs_export_merged_assets` | Dump post-load merged assets + registry snapshots (`server`/`client`/`static`/`diff`, outside 500 MB cap). |
 | `vs_package_mod` | Root-allowlist Release `.zip` packager (excludes stray scripts & game DLLs, SHA-256). |

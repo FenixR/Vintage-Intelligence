@@ -632,11 +632,95 @@ public sealed class DebugBridgeSessionService
             return new DebugSessionActionResult(false, "screenshot", sessionId, ex.Message);
         }
 
+        if (!TryPrepareScreenshotCrop(sessionId, options, out var cropWidth, out var cropHeight, out var ffmpegPath, out var cropError))
+            return cropError!;
+
         var body = options is null ? new JObject() : (JObject)options.DeepClone();
         body["outputPath"] = targetPath;
 
         var resp = await _httpClient.SendAsync(desc.ClientPort.Value, desc.Token, "POST", "/screenshot", body, TimeSpan.FromSeconds(20), cancellationToken).ConfigureAwait(false);
-        return ToActionResult("screenshot", sessionId, "client", resp);
+        var result = ToActionResult("screenshot", sessionId, "client", resp);
+        if (!result.IsSuccess || ffmpegPath is null)
+            return result;
+
+        return await CropScreenshotWithFfmpegAsync(sessionId, result, targetPath, ffmpegPath, cropWidth!.Value, cropHeight!.Value, RunFfmpegAsync, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static bool TryPrepareScreenshotCrop(
+        string sessionId,
+        JObject? options,
+        out int? width,
+        out int? height,
+        out string? ffmpegPath,
+        out DebugSessionActionResult? failure)
+    {
+        (width, height) = ParseRequestedOutputSize(options);
+        ffmpegPath = null;
+        failure = null;
+        if (!width.HasValue)
+            return true;
+
+        ffmpegPath = ResolveFfmpegPath();
+        if (ffmpegPath is not null)
+            return true;
+
+        failure = new DebugSessionActionResult(
+            false,
+            "screenshot",
+            sessionId,
+            "outputWidth/outputHeight cropping requires ffmpeg on PATH (or VSMOD_FFMPEG_PATH). Install it with 'winget install --id Gyan.FFmpeg -e' or rerun scripts/setup.ps1 -InstallFfmpeg.");
+        return false;
+    }
+
+    internal static (int? Width, int? Height) ParseRequestedOutputSize(JObject? options)
+    {
+        var reqW = options?.Value<int?>("outputWidth");
+        var reqH = options?.Value<int?>("outputHeight");
+        if (!reqW.HasValue && !reqH.HasValue)
+            return (null, null);
+
+        var w = Math.Clamp(reqW ?? reqH!.Value, 64, 2160);
+        var h = Math.Clamp(reqH ?? reqW!.Value, 64, 2160);
+        return (w, h);
+    }
+
+    internal static string BuildScreenshotCropArguments(string inputPath, string outputPath, int width, int height)
+    {
+        var filter = $"scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height}";
+        return $"-y -i \"{inputPath}\" -vf \"{filter}\" -frames:v 1 \"{outputPath}\"";
+    }
+
+    internal static async Task<DebugSessionActionResult> CropScreenshotWithFfmpegAsync(
+        string sessionId,
+        DebugSessionActionResult captureResult,
+        string targetPath,
+        string ffmpegPath,
+        int width,
+        int height,
+        Func<string, string, CancellationToken, Task<string?>> runner,
+        CancellationToken cancellationToken)
+    {
+        var tempPath = $"{targetPath}.tmp_{Guid.NewGuid():N}.png";
+        try
+        {
+            var err = await runner(ffmpegPath, BuildScreenshotCropArguments(targetPath, tempPath, width, height), cancellationToken).ConfigureAwait(false);
+            if (err is not null || !File.Exists(tempPath))
+                return new DebugSessionActionResult(false, "screenshot", sessionId, $"ffmpeg crop/scale failed: {err ?? "no output file produced"}");
+
+            File.Move(tempPath, targetPath, overwrite: true);
+            var bytes = new FileInfo(targetPath).Length;
+            var data = captureResult.Data is JObject obj ? (JObject)obj.DeepClone() : new JObject();
+            data["path"] = targetPath;
+            data["width"] = width;
+            data["height"] = height;
+            data["bytes"] = bytes;
+            data["cropped"] = true;
+            return new DebugSessionActionResult(true, "screenshot", sessionId, $"Captured and center-cropped screenshot to '{targetPath}' ({width}x{height}, {bytes} bytes).", data);
+        }
+        finally
+        {
+            try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+        }
     }
 
     public async Task<DebugSessionActionResult> RecordVideoAsync(
