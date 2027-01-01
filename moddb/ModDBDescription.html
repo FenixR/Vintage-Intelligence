@@ -1,7 +1,7 @@
-<h2>VSModToolkit v0.3.0 &mdash; Vintage Story Modding &amp; Validation Toolkit (1.21.x, 1.22.7 &amp; 1.23.0)</h2>
+<h2>VSModToolkit v0.4.0 &mdash; Vintage Story Modding &amp; Validation Toolkit (1.21.x, 1.22.8 &amp; 1.23.0)</h2>
 
 <p>
-  <strong>VSModToolkit</strong> is a free, open-source <code>.NET 10</code> developer CLI (<code>vsmod</code>), stdio MCP server, mod scaffolder, static/CIL validator, <code>JsonPatch</code> simulator, silent isolated server/client smoke runner, loopback debug bridge, and <code>1.22.7 &lt;-&gt; 1.23.0</code> porting auditor for <strong>Vintage Story</strong> modders (<code>1.21.x</code>, <code>1.22.7</code>, and <code>1.23.0-pre</code>).
+  <strong>VSModToolkit</strong> is a free, open-source <code>.NET 10</code> developer CLI (<code>vsmod</code>), stdio MCP server, mod scaffolder, static/CIL validator, <code>JsonPatch</code> simulator, silent isolated server/client smoke runner, loopback debug bridge, and <code>1.22.8 &lt;-&gt; 1.23.0</code> porting auditor for <strong>Vintage Story</strong> modders (<code>1.21.x</code>, <code>1.22.8</code>, and <code>1.23.0-rc.1</code>).
 </p>
 
 <blockquote>
@@ -11,7 +11,37 @@
 
 <hr>
 
-<h3>New in v0.3.0</h3>
+<h3>New in v0.4.0</h3>
+<ul>
+  <li><strong>Clean UI-Hidden &amp; Cropped Screenshots (<code>vs_debug_session</code>):</strong> Added <code>hideGui: true</code> (pre-HUD <code>EnumRenderStage.AfterFinalComposition</code> capture without hotbar, chat, or dialogs) and optional <code>outputWidth</code>/<code>outputHeight</code> center-crop/scale via existing <code>ffmpeg</code> helpers (e.g. <code>480x480</code> release cards).</li>
+  <li><strong>Eager Log Triage Routing:</strong> Marked <code>vs_analyze_logs</code> eager in <code>mcp_config.json</code> and tightened tool/skill descriptions so sessions analyze logs via the tool before raw reads or grep.</li>
+  <li><strong>Opt-In In-Game xUnit Guidance:</strong> Documented the <code>[Trait("Category", "InGame")]</code> (<code>VSMOD_RUN_INGAME_TESTS=1</code>) fixture pattern and new screenshot flags in <code>gameplay-and-visual-testing.md</code>.</li>
+</ul>
+
+<h3>Earlier in v0.3.3</h3>
+<ul>
+  <li><strong>Clone-Parity Audit Fixes (<code>vs_audit_clone_parity</code>):</strong> Expanded <code>inPieProperties.texture</code> <code>{bakeLevel}</code> to <code>1..4</code>, added <code>BlockTextureAtlas</code> fallback for runtime container/liquid textures, and matched <code>LoadHeldItemModelMatrix</code> order for held-item transforms.</li>
+  <li><strong>Debug Bridge Hardening (<code>vs_debug_session</code>):</strong> Added non-<code>Button</code> interactive <code>controls</code> (<code>on</code>/<code>enabled</code>), <code>FloatAttribute</code> coercion in <code>CreateItemStack</code>, <code>insert_slot</code> clear on <code>stackSize &lt;= 0</code>, <code>chunk.MarkModified()</code> + reflection fallback in <code>set_block_entity_attr</code>, and GUI snapshot/<code>try-catch</code>/<code>_guiGate</code> serialization.</li>
+  <li><strong>Validator, Smoke &amp; Skill Guides:</strong> Added <code>PIE-TEXTURE-OBJECT</code> &amp; <code>LANG-PIE-MISSING</code> checks in <code>vs_validate_mod</code>, allowed expected <code>SIDE-DISABLED</code> for <code>Server</code>-only mods in singleplayer <code>client</code> smoke tests, and expanded the 5 public skill reference guides.</li>
+</ul>
+
+<h3>Earlier in v0.3.2</h3>
+<ul>
+  <li><strong>Vintage Story <code>1.22.8</code> &amp; <code>1.23.0-rc.1</code> Support:</strong> Updated active defaults, porting rules, docs, and skills from <code>1.22.7</code> / <code>1.23.0-pre</code> to <code>1.22.8</code> / <code>1.23.0-rc.1</code>.</li>
+  <li><strong>Client-Side Clone-Parity Audit (<code>vs_audit_clone_parity</code>, <code>16</code> tools):</strong> Generic 5-category runtime audit covering textures/atlases, translations, property parity &amp; unrewritten target codes, recipe parity, and hand/GUI/ground transform centering drift, outputting a YAML+Markdown report.</li>
+  <li><strong>Static Clone Check (<code>CLONE-TARGET-STATIC</code>):</strong> Warns in <code>vs_validate_mod</code> when cloned JSON items still reference base <code>whenSpilled</code> / <code>juiceableProperties</code> codes.</li>
+  <li><strong>3 New <code>PORT-123-*</code> Rules:</strong> Added <code>PORT-123-NETWORK-OBSOLETE</code>, <code>PORT-123-GUI-RANGE-OBSOLETE</code>, and <code>PORT-123-REMOVED-TYPES</code> from the live <code>1.22.8 -&gt; 1.23.0-rc.1</code> binary/asset diff.</li>
+  <li><strong>Build &amp; Diff Reliability:</strong> <code>ModValidatorService.TryBuildCsproj</code> (shared with <code>vs_package_mod</code>) now sets <code>VINTAGE_STORY</code> directly in the child process environment; <code>VersionDiffService.EnsureInstallIntact</code> fails fast if <code>VintagestoryAPI.dll</code> is missing.</li>
+</ul>
+
+<h3>Earlier in v0.3.1</h3>
+<ul>
+  <li><strong>Optional Video Capture (<code>action='record'</code>):</strong> Record <code>.mp4</code> / <code>.webm</code> clips via optional <code>ffmpeg</code> (<code>PATH</code> or <code>VSMOD_FFMPEG_PATH</code>; default <code>fps: 8</code>, scaled to max width <code>1280</code> with even dimensions, partial-output cleanup, optional <code>-InstallFfmpeg</code> setup prompt).</li>
+  <li><strong>3rd-Person Camera Framing &amp; Window Resize:</strong> Added <code>interact:set_camera_mode</code> (<code>mode</code>, <code>distance</code>/<code>zoom</code>, <code>fovDegrees</code> on <code>1.23+</code>, <code>yaw</code>/<code>pitch</code> orbit, <code>offsetX/Y/Z</code>) and cross-version <code>interact:set_window_size</code> (faster 720p recording and compact previews; VS enforces <code>600x400</code> min).</li>
+  <li><strong>Gameplay Expansion &amp; Progressive Skill Guides:</strong> Added <code>inspect:container</code>, <code>interact:craft_grid</code>, <code>interact:move_slot</code>, <code>interact:interact_entity</code>, <code>interact:attack_entity</code>, and expanded the <code>7</code> progressive <code>references/*.md</code> guides.</li>
+</ul>
+
+<h3>Earlier in v0.3.0</h3>
 <ul>
   <li><strong>Persistent Debug Worlds &amp; Held Interaction Sync:</strong> Added optional <code>worldName</code> reuse and singleplayer <code>EnumExitMode.SoftExit</code> save-on-quit in <code>vs_debug_session</code>, plus game-driven <code>held_interact</code> right-mouse sync across <code>1.21.6</code>&ndash;<code>1.23.0</code>.</li>
   <li><strong>Root-Allowlist Packaging &amp; Lookup Hints:</strong> Switched <code>vs_package_mod</code> to a strict root allowlist (keeping <code>modinfo.json</code>, <code>modicon.png</code>, <code>assets/</code>, root <code>*.dll</code>, docs; excluding scripts/game DLLs), prioritized exact short-name type matches and added fuzzy member <code>Did you mean:</code> hints in <code>vs_decompile_type</code>, and added <code>inspect:codes</code> runtime code search.</li>
@@ -21,7 +51,7 @@
 <h3>Earlier in v0.2.2</h3>
 <ul>
   <li><strong>Automated In-Game Test Primitives:</strong> <code>vs_debug_session --action interact</code> now includes <code>break_block</code>, <code>insert_slot</code>, <code>set_active_slot</code>, <code>interact_block</code>, enhanced <code>held_interact</code> (<code>face</code>, <code>hitX/Y/Z</code>, <code>callStop</code>), <code>teleport</code>, <code>look_at</code>, <code>read_gui</code>, <code>click_button</code>, and recursive <code>set_block_entity_attr</code> with dotted-path <code>persistedKeys</code>/<code>droppedKeys</code> reporting.</li>
-  <li><strong>Recipe &amp; Block Render Inspection:</strong> <code>inspect:recipes</code> queries registered grid and barrel recipes (cross-version reflection across <code>1.21.6</code>, <code>1.22.7</code>, and <code>1.23.0</code>); <code>inspect:block</code> reports <code>drawType</code>, <code>shape</code>, color maps, <code>vertexFlags</code>, and client <code>tintColorHex</code>.</li>
+  <li><strong>Recipe &amp; Block Render Inspection:</strong> <code>inspect:recipes</code> queries registered grid and barrel recipes (cross-version reflection across <code>1.21.6</code>, <code>1.22.8</code>, and <code>1.23.0</code>); <code>inspect:block</code> reports <code>drawType</code>, <code>shape</code>, color maps, <code>vertexFlags</code>, and client <code>tintColorHex</code>.</li>
 </ul>
 
 <h3>Earlier in v0.2.0</h3>
@@ -54,7 +84,7 @@
     <tr>
       <td><strong>Multi-Version Registry</strong></td>
       <td><code>vs_list_installs</code>, <code>vs_register_install</code></td>
-      <td>Register multiple local Vintage Story installs (<code>1.21.x</code>, <code>1.22.7</code>, <code>1.23.0-pre</code>) with aliases, TFM detection, and modpack paths.</td>
+      <td>Register multiple local Vintage Story installs (<code>1.21.x</code>, <code>1.22.8</code>, <code>1.23.0-rc.1</code>) with aliases, TFM detection, and modpack paths.</td>
     </tr>
     <tr>
       <td><strong>Asset &amp; C# API Inspection</strong></td>
@@ -79,12 +109,12 @@
     <tr>
       <td><strong>Porting &amp; Version Diff</strong></td>
       <td><code>vs_diff_versions</code></td>
-      <td>Binary C# API signature/<code>[Obsolete]</code> diff, vanilla JSON schema diff, built-in <code>1.22.7 &lt;-&gt; 1.23.0</code> migration rules, and mod folder/<code>.zip</code> porting audit.</td>
+      <td>Binary C# API signature/<code>[Obsolete]</code> diff, vanilla JSON schema diff, built-in <code>1.22.8 &lt;-&gt; 1.23.0</code> migration rules, and mod folder/<code>.zip</code> porting audit.</td>
     </tr>
     <tr>
       <td><strong>Merged Asset Export &amp; Diff</strong></td>
       <td><code>vs_export_merged_assets</code></td>
-      <td>Export post-load merged assets &amp; C# <code>AssetsLoaded</code>/<code>AssetsFinalize</code>/<code>StartServerSide</code> registry snapshots (rewritten per world, excluded from 500 MB <code>cache/</code>+<code>sandbox/</code> cap) across <code>1.21.x</code>, <code>1.22.7</code>, and <code>1.23.0-pre</code>, plus <code>mode='diff'</code> server-vs-client drift comparison.</td>
+      <td>Export post-load merged assets &amp; C# <code>AssetsLoaded</code>/<code>AssetsFinalize</code>/<code>StartServerSide</code> registry snapshots (rewritten per world, excluded from 500 MB <code>cache/</code>+<code>sandbox/</code> cap) across <code>1.21.x</code>, <code>1.22.8</code>, and <code>1.23.0-rc.1</code>, plus <code>mode='diff'</code> server-vs-client drift comparison.</td>
     </tr>
     <tr>
       <td><strong>Release Packaging</strong></td>
@@ -95,7 +125,7 @@
 </table>
 
 <p>
-  Includes <strong>4 optional agent skills</strong> (<code>skills/</code>): <code>modding-vintage-story</code>, <code>authoring-vs-json-assets</code>, <code>building-vs-code-mods</code>, and <code>porting-and-debugging-vs-mods</code>.
+  Includes <strong>4 optional agent skills</strong> (<code>skills/</code>) with <strong>7 on-demand reference guides</strong> (<code>references/*.md</code>): <code>modding-vintage-story</code>, <code>authoring-vs-json-assets</code>, <code>building-vs-code-mods</code>, and <code>porting-and-debugging-vs-mods</code> (covering 1.23 migration rules, networking/config, engine gotchas, runtime traps, visual asset checks, and gameplay testing).
 </p>
 
 <hr>

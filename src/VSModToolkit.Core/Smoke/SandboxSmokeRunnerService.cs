@@ -1077,7 +1077,7 @@ public sealed class SandboxSmokeRunnerService(
             return false;
         }
 
-        if (mode == "multiplayer" &&
+        if ((mode is "client" or "multiplayer") &&
             string.Equals(declaredModSide, "Server", StringComparison.OrdinalIgnoreCase) &&
             string.Equals(disabledOnSide, "Client", StringComparison.OrdinalIgnoreCase))
         {

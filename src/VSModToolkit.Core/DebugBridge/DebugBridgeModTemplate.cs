@@ -53,6 +53,7 @@ public static class DebugBridgeModTemplate
         using System.Runtime.CompilerServices;
         using System.Security.Cryptography;
         using System.Text;
+        using System.Text.RegularExpressions;
         using System.Threading;
         using System.Threading.Tasks;
         using Newtonsoft.Json;
@@ -87,6 +88,7 @@ public static class DebugBridgeModTemplate
                 private int _idleTimeoutSec;
                 private int _disposed;
                 private float? _savedMasterSoundLevel;
+                private readonly SemaphoreSlim _guiGate = new SemaphoreSlim(1, 1);
 
                 public override double ExecuteOrder()
                 {
@@ -573,6 +575,10 @@ public static class DebugBridgeModTemplate
                             return (200, await HandleWaitTicksAsync(body).ConfigureAwait(false));
                         case "/screenshot":
                             return (200, await HandleScreenshotAsync(body).ConfigureAwait(false));
+                        case "/record":
+                            return (200, await HandleRecordAsync(body).ConfigureAwait(false));
+                        case "/audit_clone_parity":
+                            return (200, await HandleAuditCloneParityAsync(body).ConfigureAwait(false));
                         case "/shutdown":
                             return (200, OkPayload(new { shuttingDown = true }));
                         default:
@@ -597,7 +603,10 @@ public static class DebugBridgeModTemplate
                     };
                 }
 
-                private async Task<object> InvokeOnMainThreadAsync(Func<object> action)
+                private Task<object> InvokeOnMainThreadAsync(Func<object> action) =>
+                    InvokeOnMainThreadAsync(action, MainThreadTimeoutMs);
+
+                private async Task<object> InvokeOnMainThreadAsync(Func<object> action, int timeoutMs)
                 {
                     var tcs = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously);
                     _api.Event.EnqueueMainThreadTask(() =>
@@ -612,10 +621,10 @@ public static class DebugBridgeModTemplate
                         }
                     }, "vsmodbridge");
 
-                    var completed = await Task.WhenAny(tcs.Task, Task.Delay(MainThreadTimeoutMs)).ConfigureAwait(false);
+                    var completed = await Task.WhenAny(tcs.Task, Task.Delay(timeoutMs)).ConfigureAwait(false);
                     if (completed != tcs.Task)
                     {
-                        return ErrorPayload($"Main-thread action timed out after {MainThreadTimeoutMs}ms.", "TimeoutException");
+                        return ErrorPayload($"Main-thread action timed out after {timeoutMs}ms.", "TimeoutException");
                     }
 
                     return await tcs.Task.ConfigureAwait(false);
@@ -685,6 +694,7 @@ public static class DebugBridgeModTemplate
                         "entities" => InspectEntities(body),
                         "weather" => InspectWeather(body),
                         "inventory" => InspectInventory(body.Value<string>("playerName")),
+                        "container" => InspectContainer(body.Value<int?>("x") ?? 0, body.Value<int?>("y") ?? 0, body.Value<int?>("z") ?? 0),
                         "recipes" => InspectRecipes(body),
                         "codes" => InspectCodes(body),
                         _ => throw new ArgumentException($"Unsupported inspect target '{target}'.")
@@ -1125,31 +1135,49 @@ public static class DebugBridgeModTemplate
                     {
                         return await HandleHeldInteractAsync(body).ConfigureAwait(false);
                     }
-                    if (kind == "open_gui" && !string.IsNullOrWhiteSpace(body.Value<string>("pageCode")))
+                    bool isGuiKind = kind is "open_gui" or "read_gui" or "list_guis" or "close_guis" or "click_button" or "confirm_character";
+                    if (isGuiKind)
                     {
-                        var deadline = DateTime.UtcNow.AddSeconds(5);
-                        while (true)
+                        await _guiGate.WaitAsync().ConfigureAwait(false);
+                        try
                         {
-                            var resObj = await InvokeOnMainThreadAsync(() =>
-                                OpenGuiOnClient(
-                                    RequireClientApi("open_gui"),
-                                    body.Value<string>("gui") ?? body.Value<string>("dialogName") ?? body.Value<string>("dialog"),
-                                    body.Value<string>("pageCode"),
-                                    body.Value<bool?>("toggle") ?? false)).ConfigureAwait(false);
-                            var json = JObject.FromObject(resObj);
-                            var data = json["data"] as JObject;
-                            bool pageFound = data?.Value<bool?>("pageFound") ?? true;
-                            bool loading = data?.Value<bool?>("loadingPagesAsync") ?? false;
-                            int pageCount = data?.Value<int?>("pageCount") ?? -1;
-                            if (pageFound || (!loading && pageCount != 0) || DateTime.UtcNow >= deadline)
+                            if (kind == "open_gui" && !string.IsNullOrWhiteSpace(body.Value<string>("pageCode")))
                             {
-                                return resObj;
+                                var deadline = DateTime.UtcNow.AddSeconds(5);
+                                while (true)
+                                {
+                                    var resObj = await InvokeOnMainThreadAsync(() =>
+                                        OpenGuiOnClient(
+                                            RequireClientApi("open_gui"),
+                                            body.Value<string>("gui") ?? body.Value<string>("dialogName") ?? body.Value<string>("dialog"),
+                                            body.Value<string>("pageCode"),
+                                            body.Value<bool?>("toggle") ?? false)).ConfigureAwait(false);
+                                    var json = JObject.FromObject(resObj);
+                                    var data = json["data"] as JObject;
+                                    bool pageFound = data?.Value<bool?>("pageFound") ?? true;
+                                    bool loading = data?.Value<bool?>("loadingPagesAsync") ?? false;
+                                    int pageCount = data?.Value<int?>("pageCount") ?? -1;
+                                    if (pageFound || (!loading && pageCount != 0) || DateTime.UtcNow >= deadline)
+                                    {
+                                        return resObj;
+                                    }
+                                    await Task.Delay(200).ConfigureAwait(false);
+                                }
                             }
-                            await Task.Delay(200).ConfigureAwait(false);
+                            return await HandleInteractSyncAsync(kind, body).ConfigureAwait(false);
+                        }
+                        finally
+                        {
+                            _guiGate.Release();
                         }
                     }
 
-                    return await InvokeOnMainThreadAsync(() =>
+                    return await HandleInteractSyncAsync(kind, body).ConfigureAwait(false);
+                }
+
+                private Task<object> HandleInteractSyncAsync(string kind, JObject body)
+                {
+                    return InvokeOnMainThreadAsync(() =>
                     {
                         switch (kind)
                         {
@@ -1278,19 +1306,20 @@ public static class DebugBridgeModTemplate
                                 var pos = new BlockPos(body.Value<int?>("x") ?? 0, body.Value<int?>("y") ?? 0, body.Value<int?>("z") ?? 0);
                                 var be = _api.World.BlockAccessor.GetBlockEntity(pos)
                                          ?? throw new InvalidOperationException($"No block entity at ({pos.X},{pos.Y},{pos.Z}).");
-                                var invProp = be.GetType().GetProperty("Inventory", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-                                var inv = invProp?.GetValue(be) as IInventory
-                                          ?? throw new InvalidOperationException($"BlockEntity '{be.GetType().Name}' has no accessible IInventory 'Inventory' property.");
+                                var inv = ResolveBlockEntityInventory(be);
                                 int slotIndex = body.Value<int?>("slotIndex") ?? body.Value<int?>("slot") ?? 0;
                                 if (slotIndex < 0 || slotIndex >= inv.Count)
                                 {
                                     throw new ArgumentOutOfRangeException($"slotIndex {slotIndex} out of range (0..{inv.Count - 1}).");
                                 }
-                                var stack = CreateItemStack(
-                                    body.Value<string>("itemCode"),
-                                    body.Value<string>("blockCode"),
-                                    body.Value<int?>("count") ?? body.Value<int?>("stackSize") ?? 1,
-                                    body.Value<string>("attributesJson"));
+                                int reqSize = body.Value<int?>("count") ?? body.Value<int?>("stackSize") ?? 1;
+                                var stack = reqSize <= 0
+                                    ? null
+                                    : CreateItemStack(
+                                        body.Value<string>("itemCode"),
+                                        body.Value<string>("blockCode"),
+                                        reqSize,
+                                        body.Value<string>("attributesJson"));
                                 inv[slotIndex].Itemstack = stack;
                                 inv.MarkSlotDirty(slotIndex);
                                 be.MarkDirty(true);
@@ -1302,6 +1331,14 @@ public static class DebugBridgeModTemplate
                                     slot = DescribeSlot(inv[slotIndex])
                                 };
                             }
+                            case "craft_grid":
+                                return HandleCraftGrid(body);
+                            case "move_slot":
+                                return HandleMoveSlot(body);
+                            case "interact_entity":
+                                return HandleInteractEntity(body);
+                            case "attack_entity":
+                                return HandleAttackEntity(body);
                             case "set_active_slot":
                             {
                                 int index = Math.Clamp(body.Value<int?>("index") ?? body.Value<int?>("slotIndex") ?? 0, 0, 9);
@@ -1397,16 +1434,23 @@ public static class DebugBridgeModTemplate
                                 ApplyJsonToTree(tree, patchObj);
                                 be.FromTreeAttributes(tree, _api.World);
                                 be.MarkDirty(true);
+                                _api.World.BlockAccessor.GetChunkAtBlockPos(pos)?.MarkModified();
                                 var verifyTree = new TreeAttribute();
                                 be.ToTreeAttributes(verifyTree);
                                 var persistedKeys = new List<string>();
                                 var droppedKeys = new List<string>();
+                                var reflectedKeys = new List<string>();
                                 CollectKeyPersistence("", patchObj, verifyTree, persistedKeys, droppedKeys);
+                                if (droppedKeys.Count > 0)
+                                {
+                                    TryApplyNonPersistedFields(be, patchObj, droppedKeys, reflectedKeys);
+                                }
                                 return new
                                 {
                                     pos = new { x = pos.X, y = pos.Y, z = pos.Z },
                                     blockEntityType = be.GetType().FullName,
                                     persistedKeys,
+                                    reflectedKeys,
                                     droppedKeys,
                                     blockEntityAttributes = verifyTree.ToJsonToken()
                                 };
@@ -1445,10 +1489,337 @@ public static class DebugBridgeModTemplate
                                 return TriggerHotkeyOnClient(
                                     RequireClientApi("trigger_hotkey"),
                                     body.Value<string>("hotkey") ?? body.Value<string>("code"));
+                            case "set_camera_mode":
+                                return SetCameraModeOnClient(RequireClientApi("set_camera_mode"), body);
+                            case "set_window_size":
+                                return SetWindowSizeOnClient(RequireClientApi("set_window_size"), body);
                             default:
                                 throw new ArgumentException($"Unsupported interact kind '{kind}'.");
                         }
                     });
+                }
+
+                private static IInventory ResolveBlockEntityInventory(BlockEntity be)
+                {
+                    if (be is IBlockEntityContainer container && container.Inventory != null)
+                        return container.Inventory;
+                    var invProp = be.GetType().GetProperty("Inventory", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                    if (invProp?.GetValue(be) is IInventory inv)
+                        return inv;
+                    throw new InvalidOperationException($"BlockEntity '{be.GetType().Name}' does not implement IBlockEntityContainer and has no accessible IInventory 'Inventory' property.");
+                }
+
+                private object InspectContainer(int x, int y, int z)
+                {
+                    var pos = new BlockPos(x, y, z);
+                    var block = _api.World.BlockAccessor.GetBlock(pos);
+                    var be = _api.World.BlockAccessor.GetBlockEntity(pos)
+                             ?? throw new InvalidOperationException($"No block entity at ({x},{y},{z}).");
+                    var inv = ResolveBlockEntityInventory(be);
+                    var slots = new List<object>(inv.Count);
+                    for (int i = 0; i < inv.Count; i++)
+                    {
+                        slots.Add(new
+                        {
+                            slotIndex = i,
+                            stack = inv[i]?.Itemstack != null ? DescribeStack(inv[i].Itemstack) : null
+                        });
+                    }
+                    var tree = new TreeAttribute();
+                    be.ToTreeAttributes(tree);
+                    return new
+                    {
+                        pos = new { x, y, z },
+                        blockCode = block?.Code?.ToString(),
+                        blockEntityType = be.GetType().FullName,
+                        slotCount = inv.Count,
+                        slots,
+                        blockEntityAttributes = tree.ToJsonToken()
+                    };
+                }
+
+                private IInventory ResolveInventorySpec(JObject spec, IPlayer player, out BlockEntity be)
+                {
+                    be = null;
+                    var invName = (spec?.Value<string>("inventory") ?? "").Trim().ToLowerInvariant();
+                    switch (invName)
+                    {
+                        case "hotbar":
+                            return player?.InventoryManager?.GetOwnInventory(GlobalConstants.hotBarInvClassName)
+                                   ?? throw new InvalidOperationException("Player hotbar inventory unavailable.");
+                        case "backpack":
+                            return player?.InventoryManager?.GetOwnInventory(GlobalConstants.backpackInvClassName)
+                                   ?? throw new InvalidOperationException("Player backpack inventory unavailable.");
+                        case "craftinggrid":
+                        case "crafting":
+                            return player?.InventoryManager?.GetOwnInventory(GlobalConstants.craftingInvClassName)
+                                   ?? throw new InvalidOperationException("Player crafting grid inventory unavailable.");
+                        case "container":
+                        {
+                            var pos = new BlockPos(spec.Value<int?>("x") ?? 0, spec.Value<int?>("y") ?? 0, spec.Value<int?>("z") ?? 0);
+                            be = _api.World.BlockAccessor.GetBlockEntity(pos)
+                                 ?? throw new InvalidOperationException($"No block entity at ({pos.X},{pos.Y},{pos.Z}).");
+                            return ResolveBlockEntityInventory(be);
+                        }
+                        default:
+                            throw new ArgumentException($"Unsupported inventory '{invName}'. Use 'hotbar', 'backpack', 'craftinggrid', or 'container'.");
+                    }
+                }
+
+                private static void MarkSlotChanged(IInventory inv, int idx)
+                {
+                    inv.MarkSlotDirty(idx);
+                    if (inv is InventoryBase invBase && inv[idx] != null)
+                        invBase.DidModifyItemSlot(inv[idx]);
+                }
+
+                private object HandleCraftGrid(JObject body)
+                {
+                    var player = ResolvePlayer(body.Value<string>("playerName"))
+                                 ?? throw new InvalidOperationException("No online player found for craft_grid.");
+                    var inv = player.InventoryManager?.GetOwnInventory(GlobalConstants.craftingInvClassName)
+                              ?? throw new InvalidOperationException("Crafting grid inventory unavailable.");
+                    int outputIndex = inv.Count - 1;
+                    bool clearFirst = body.Value<bool?>("clear") ?? false;
+                    if (clearFirst)
+                    {
+                        for (int i = 0; i < outputIndex; i++)
+                        {
+                            inv[i].Itemstack = null;
+                            MarkSlotChanged(inv, i);
+                        }
+                    }
+
+                    if (body["slots"] is JArray slotSpecs)
+                    {
+                        foreach (var tok in slotSpecs)
+                        {
+                            if (tok is not JObject s) continue;
+                            int idx = s.Value<int?>("slotIndex") ?? s.Value<int?>("slot") ?? -1;
+                            if (idx < 0 || idx >= outputIndex)
+                                throw new ArgumentOutOfRangeException($"craft_grid slotIndex {idx} out of range (0..{outputIndex - 1}).");
+                            var itemCode = s.Value<string>("itemCode");
+                            var blockCode = s.Value<string>("blockCode");
+                            if (string.IsNullOrWhiteSpace(itemCode) && string.IsNullOrWhiteSpace(blockCode))
+                            {
+                                inv[idx].Itemstack = null;
+                            }
+                            else
+                            {
+                                inv[idx].Itemstack = CreateItemStack(
+                                    itemCode,
+                                    blockCode,
+                                    s.Value<int?>("count") ?? s.Value<int?>("stackSize") ?? 1,
+                                    s.Value<string>("attributesJson"));
+                            }
+                            MarkSlotChanged(inv, idx);
+                        }
+                    }
+
+                    var findMatch = inv.GetType().GetMethod("FindMatchingRecipe", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                    findMatch?.Invoke(inv, null);
+
+                    var recipeObj = inv.GetType().GetField("MatchingRecipe", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(inv)
+                                    ?? inv.GetType().GetProperty("MatchingRecipe", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(inv);
+                    var matchedRecipe = recipeObj?.GetType().GetProperty("Name")?.GetValue(recipeObj)?.ToString()
+                                        ?? recipeObj?.GetType().GetField("Name")?.GetValue(recipeObj)?.ToString();
+
+                    var outputSlot = inv[outputIndex];
+                    var outputBefore = DescribeSlot(outputSlot);
+                    bool takeOutput = body.Value<bool?>("takeOutput") ?? true;
+                    bool crafted = false;
+                    bool givenToPlayer = false;
+                    bool droppedOverflow = false;
+                    object craftedStack = null;
+
+                    if (takeOutput && outputSlot?.Itemstack != null)
+                    {
+                        var sinkInv = new InventoryGeneric(1, "vsmod-craft-sink", _api);
+                        var sinkSlot = sinkInv[0];
+                        var op = new ItemStackMoveOperation(_api.World, EnumMouseButton.Left, 0, EnumMergePriority.DirectMerge, outputSlot.StackSize)
+                        {
+                            ActingPlayer = player
+                        };
+                        inv.ActivateSlot(outputIndex, sinkSlot, ref op);
+                        if (sinkSlot.Itemstack != null)
+                        {
+                            crafted = true;
+                            craftedStack = DescribeStack(sinkSlot.Itemstack);
+                            givenToPlayer = player.InventoryManager.TryGiveItemstack(sinkSlot.Itemstack, true);
+                            if (sinkSlot.Itemstack != null && sinkSlot.StackSize > 0)
+                            {
+                                _api.World.SpawnItemEntity(sinkSlot.Itemstack, player.Entity.Pos.XYZ);
+                                droppedOverflow = true;
+                            }
+                        }
+                    }
+
+                    if (body.Value<bool?>("clearAfter") ?? false)
+                    {
+                        for (int i = 0; i < outputIndex; i++)
+                        {
+                            inv[i].Itemstack = null;
+                            MarkSlotChanged(inv, i);
+                        }
+                        findMatch?.Invoke(inv, null);
+                    }
+
+                    var inputsAfter = new List<object>();
+                    for (int i = 0; i < outputIndex; i++)
+                    {
+                        if (inv[i]?.Itemstack == null) continue;
+                        inputsAfter.Add(new { slotIndex = i, stack = DescribeStack(inv[i].Itemstack) });
+                    }
+
+                    return new
+                    {
+                        playerName = player.PlayerName,
+                        matchedRecipe,
+                        outputBefore,
+                        crafted,
+                        craftedStack,
+                        givenToPlayer,
+                        droppedOverflow,
+                        inputsAfter,
+                        outputAfter = DescribeSlot(outputSlot)
+                    };
+                }
+
+                private object HandleMoveSlot(JObject body)
+                {
+                    var fromSpec = body["from"] as JObject ?? throw new ArgumentException("Missing 'from' object for move_slot.");
+                    var player = ResolvePlayer(body.Value<string>("playerName"));
+                    var fromInv = ResolveInventorySpec(fromSpec, player, out var fromBe);
+                    int fromIdx = fromSpec.Value<int?>("slotIndex") ?? fromSpec.Value<int?>("slot") ?? 0;
+                    if (fromIdx < 0 || fromIdx >= fromInv.Count)
+                        throw new ArgumentOutOfRangeException($"from.slotIndex {fromIdx} out of range (0..{fromInv.Count - 1}).");
+                    var srcSlot = fromInv[fromIdx];
+
+                    if (body.Value<bool?>("clear") ?? false)
+                    {
+                        srcSlot.Itemstack = null;
+                        MarkSlotChanged(fromInv, fromIdx);
+                        fromBe?.MarkDirty(true);
+                        return new { cleared = true, from = DescribeSlot(srcSlot) };
+                    }
+
+                    var toSpec = body["to"] as JObject ?? throw new ArgumentException("Missing 'to' object for move_slot (or set clear=true).");
+                    var toInv = ResolveInventorySpec(toSpec, player, out var toBe);
+                    int toIdx = toSpec.Value<int?>("slotIndex") ?? toSpec.Value<int?>("slot") ?? 0;
+                    if (toIdx < 0 || toIdx >= toInv.Count)
+                        throw new ArgumentOutOfRangeException($"to.slotIndex {toIdx} out of range (0..{toInv.Count - 1}).");
+                    var dstSlot = toInv[toIdx];
+
+                    int moved = 0;
+                    int? reqCount = body.Value<int?>("count");
+                    if (srcSlot.Itemstack != null)
+                    {
+                        int qty = reqCount.HasValue ? Math.Clamp(reqCount.Value, 1, srcSlot.StackSize) : srcSlot.StackSize;
+                        moved = srcSlot.TryPutInto(_api.World, dstSlot, qty);
+                        if (moved == 0 && !reqCount.HasValue && dstSlot.Itemstack != null)
+                        {
+                            var tmp = dstSlot.Itemstack;
+                            dstSlot.Itemstack = srcSlot.Itemstack;
+                            srcSlot.Itemstack = tmp;
+                            moved = dstSlot.StackSize;
+                        }
+                    }
+
+                    MarkSlotChanged(fromInv, fromIdx);
+                    fromBe?.MarkDirty(true);
+                    MarkSlotChanged(toInv, toIdx);
+                    toBe?.MarkDirty(true);
+
+                    return new
+                    {
+                        moved,
+                        from = DescribeSlot(srcSlot),
+                        to = DescribeSlot(dstSlot)
+                    };
+                }
+
+                private Entity ResolveEntityTarget(JObject body, IPlayer player)
+                {
+                    if (body.Value<long?>("entityId") is long eid)
+                    {
+                        return _api.World.GetEntityById(eid)
+                               ?? throw new InvalidOperationException($"Entity with id {eid} not found.");
+                    }
+
+                    var code = body.Value<string>("code")?.Trim();
+                    if (string.IsNullOrWhiteSpace(code))
+                        throw new ArgumentException("Provide either 'entityId' or 'code'.");
+
+                    var center = body.ContainsKey("x") && body.ContainsKey("y") && body.ContainsKey("z")
+                        ? new Vec3d(body.Value<double>("x"), body.Value<double>("y"), body.Value<double>("z"))
+                        : player?.Entity?.Pos?.XYZ ?? _api.World?.DefaultSpawnPosition?.XYZ ?? new Vec3d(0, 110, 0);
+                    float radius = Math.Clamp(body.Value<float?>("radius") ?? 16f, 1f, 128f);
+                    var found = _api.World.GetEntitiesAround(center, radius, radius) ?? Array.Empty<Entity>();
+                    var target = found
+                        .Where(e => e?.Code != null &&
+                                    (string.Equals(e.Code.ToString(), code, StringComparison.OrdinalIgnoreCase) ||
+                                     e.Code.ToString().IndexOf(code, StringComparison.OrdinalIgnoreCase) >= 0))
+                        .OrderBy(e => e.Pos.DistanceTo(center))
+                        .FirstOrDefault();
+                    return target ?? throw new InvalidOperationException($"No entity matching '{code}' found within {radius} blocks.");
+                }
+
+                private object HandleInteractEntity(JObject body)
+                {
+                    var player = ResolvePlayer(body.Value<string>("playerName"))
+                                 ?? throw new InvalidOperationException("No online player found for interact_entity.");
+                    var entity = ResolveEntityTarget(body, player);
+                    var slot = player.InventoryManager?.ActiveHotbarSlot;
+                    var hitPos = new Vec3d(
+                        body.Value<double?>("hitX") ?? 0,
+                        body.Value<double?>("hitY") ?? 0.5,
+                        body.Value<double?>("hitZ") ?? 0);
+                    var before = entity.WatchedAttributes?.ToJsonToken();
+                    entity.OnInteract(player.Entity, slot, hitPos, EnumInteractMode.Interact);
+                    var after = entity.WatchedAttributes?.ToJsonToken();
+                    return new
+                    {
+                        entityId = entity.EntityId,
+                        code = entity.Code?.ToString(),
+                        watchedAttributesBefore = before,
+                        watchedAttributesAfter = after,
+                        activeSlotAfter = DescribeSlot(slot)
+                    };
+                }
+
+                private object HandleAttackEntity(JObject body)
+                {
+                    var player = ResolvePlayer(body.Value<string>("playerName"))
+                                 ?? throw new InvalidOperationException("No online player found for attack_entity.");
+                    var entity = ResolveEntityTarget(body, player);
+                    float damage = body.Value<float?>("damage") ?? 1.0f;
+                    var typeRaw = body.Value<string>("damageType") ?? "PiercingAttack";
+                    if (!Enum.TryParse<EnumDamageType>(typeRaw, true, out var dmgType))
+                        dmgType = EnumDamageType.PiercingAttack;
+
+                    bool aliveBefore = entity.Alive;
+                    float? healthBefore = entity.WatchedAttributes?.GetTreeAttribute("health")?.GetFloat("currenthealth");
+                    var dmgSource = new DamageSource
+                    {
+                        Source = EnumDamageSource.Player,
+                        SourceEntity = player.Entity,
+                        Type = dmgType
+                    };
+                    bool damageApplied = entity.ReceiveDamage(dmgSource, damage);
+                    float? healthAfter = entity.WatchedAttributes?.GetTreeAttribute("health")?.GetFloat("currenthealth");
+                    return new
+                    {
+                        entityId = entity.EntityId,
+                        code = entity.Code?.ToString(),
+                        damageType = dmgType.ToString(),
+                        damageRequested = damage,
+                        damageApplied,
+                        aliveBefore,
+                        aliveAfter = entity.Alive,
+                        healthBefore,
+                        healthAfter,
+                        watchedAttributesAfter = entity.WatchedAttributes?.ToJsonToken()
+                    };
                 }
 
                 private static BlockFacing ParseFacing(string face) =>
@@ -1605,13 +1976,56 @@ public static class DebugBridgeModTemplate
                     };
                 }
 
+                private static void TryApplyNonPersistedFields(BlockEntity be, JObject patchObj, List<string> droppedKeys, List<string> reflectedKeys)
+                {
+                    const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.IgnoreCase;
+                    var beType = be.GetType();
+                    foreach (var key in droppedKeys.ToList())
+                    {
+                        if (key.Contains('.')) continue;
+                        var prop = patchObj.Properties().FirstOrDefault(p => string.Equals(p.Name, key, StringComparison.OrdinalIgnoreCase));
+                        if (prop == null) continue;
+                        var field = beType.GetField(key, flags);
+                        if (field != null && TryConvertToken(prop.Value, field.FieldType, out var fVal))
+                        {
+                            try { field.SetValue(be, fVal); reflectedKeys.Add(key); droppedKeys.Remove(key); continue; } catch { }
+                        }
+                        var pi = beType.GetProperty(key, flags);
+                        if (pi != null && pi.CanWrite && TryConvertToken(prop.Value, pi.PropertyType, out var pVal))
+                        {
+                            try { pi.SetValue(be, pVal); reflectedKeys.Add(key); droppedKeys.Remove(key); } catch { }
+                        }
+                    }
+                }
+
+                private static bool TryConvertToken(JToken tok, Type targetType, out object value)
+                {
+                    value = null;
+                    var t = Nullable.GetUnderlyingType(targetType) ?? targetType;
+                    try
+                    {
+                        if (tok.Type == JTokenType.Null) { value = null; return !t.IsValueType || Nullable.GetUnderlyingType(targetType) != null; }
+                        if (t == typeof(bool) && tok.Type == JTokenType.Boolean) { value = tok.Value<bool>(); return true; }
+                        if (t == typeof(int) && tok.Type == JTokenType.Integer) { value = tok.Value<int>(); return true; }
+                        if (t == typeof(long) && tok.Type == JTokenType.Integer) { value = tok.Value<long>(); return true; }
+                        if (t == typeof(float) && tok.Type is JTokenType.Integer or JTokenType.Float) { value = tok.Value<float>(); return true; }
+                        if (t == typeof(double) && tok.Type is JTokenType.Integer or JTokenType.Float) { value = tok.Value<double>(); return true; }
+                        if (t == typeof(string) && tok.Type == JTokenType.String) { value = tok.Value<string>(); return true; }
+                    }
+                    catch { }
+                    return false;
+                }
+
                 private static IEnumerable<GuiComposer> EnumerateComposers(GuiDialog dlg)
                 {
                     if (dlg.SingleComposer != null) yield return dlg.SingleComposer;
                     var compProp = dlg.GetType().GetProperty("Composers", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
                     if (compProp?.GetValue(dlg) is System.Collections.IDictionary dict)
                     {
-                        foreach (var val in dict.Values)
+                        List<object> snapshot;
+                        try { snapshot = dict.Values.Cast<object>().ToList(); }
+                        catch { yield break; }
+                        foreach (var val in snapshot)
                         {
                             if (val is GuiComposer c && c != dlg.SingleComposer) yield return c;
                         }
@@ -1676,54 +2090,84 @@ public static class DebugBridgeModTemplate
                 {
                     var capi = (ICoreClientAPI)capiObj;
                     var dialogs = new List<object>();
-                    foreach (var gui in capi.Gui.OpenedGuis)
+                    var guiSnapshot = capi.Gui.OpenedGuis.ToList();
+                    foreach (var gui in guiSnapshot)
                     {
                         if (gui == null) continue;
                         var typeName = gui.GetType().Name;
                         if (!string.IsNullOrWhiteSpace(filter) && typeName.IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0) continue;
 
-                        var buttons = new List<object>();
-                        var texts = new List<object>();
-                        var seenTextKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                        void CollectTexts(IDictionary<string, GuiElement> elems)
+                        try
                         {
-                            if (elems == null) return;
-                            foreach (var kv in elems)
+                            var buttons = new List<object>();
+                            var controls = new List<object>();
+                            var texts = new List<object>();
+                            var seenTextKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                            void CollectTexts(IDictionary<string, GuiElement> elems)
                             {
-                                if (texts.Count >= 50 || kv.Value == null || !seenTextKeys.Add(kv.Key)) continue;
-                                var en = kv.Value.GetType().Name;
-                                if (en.IndexOf("Text", StringComparison.OrdinalIgnoreCase) >= 0
-                                    && en.IndexOf("Button", StringComparison.OrdinalIgnoreCase) < 0)
+                                if (elems == null) return;
+                                List<KeyValuePair<string, GuiElement>> snapshot;
+                                try { snapshot = elems.ToList(); }
+                                catch { return; }
+                                foreach (var kv in snapshot)
                                 {
-                                    var txt = ExtractElementText(kv.Value);
-                                    if (!string.IsNullOrWhiteSpace(txt))
-                                    {
-                                        texts.Add(new { key = kv.Key, type = en, text = txt });
-                                    }
-                                }
-                            }
-                        }
-                        foreach (var comp in EnumerateComposers(gui))
-                        {
-                            var interactive = GetComposerElements(comp, "interactiveElements");
-                            if (interactive != null)
-                            {
-                                foreach (var kv in interactive)
-                                {
-                                    if (buttons.Count >= 50 || kv.Value == null) continue;
+                                    if (texts.Count >= 50 || kv.Value == null || !seenTextKeys.Add(kv.Key)) continue;
                                     var en = kv.Value.GetType().Name;
-                                    if (en.IndexOf("Button", StringComparison.OrdinalIgnoreCase) >= 0)
+                                    if (en.IndexOf("Text", StringComparison.OrdinalIgnoreCase) >= 0
+                                        && en.IndexOf("Button", StringComparison.OrdinalIgnoreCase) < 0)
                                     {
-                                        var enabledProp = kv.Value.GetType().GetProperty("Enabled", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-                                        bool? enabled = enabledProp?.GetValue(kv.Value) as bool?;
-                                        buttons.Add(new { key = kv.Key, type = en, text = ExtractElementText(kv.Value), enabled });
+                                        var txt = ExtractElementText(kv.Value);
+                                        if (!string.IsNullOrWhiteSpace(txt))
+                                        {
+                                            texts.Add(new { key = kv.Key, type = en, text = txt });
+                                        }
                                     }
                                 }
                             }
-                            CollectTexts(interactive);
-                            CollectTexts(GetComposerElements(comp, "staticElements"));
+                            foreach (var comp in EnumerateComposers(gui))
+                            {
+                                var interactive = GetComposerElements(comp, "interactiveElements");
+                                if (interactive != null)
+                                {
+                                    List<KeyValuePair<string, GuiElement>> intSnapshot;
+                                    try { intSnapshot = interactive.ToList(); }
+                                    catch { intSnapshot = new List<KeyValuePair<string, GuiElement>>(); }
+                                    foreach (var kv in intSnapshot)
+                                    {
+                                        if (kv.Value == null) continue;
+                                        var elemType = kv.Value.GetType();
+                                        var en = elemType.Name;
+                                        var enabledProp = elemType.GetProperty("Enabled", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                                        bool? enabled = enabledProp?.GetValue(kv.Value) as bool?;
+                                        var onProp = elemType.GetProperty("On", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                                        bool? on = onProp?.GetValue(kv.Value) as bool?;
+                                        if (en.IndexOf("Button", StringComparison.OrdinalIgnoreCase) >= 0)
+                                        {
+                                            if (buttons.Count < 50)
+                                                buttons.Add(new { key = kv.Key, type = en, text = ExtractElementText(kv.Value), enabled, on });
+                                        }
+                                        else if (controls.Count < 50 &&
+                                                 (en.IndexOf("Toggle", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                                  en.IndexOf("Switch", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                                  en.IndexOf("Tab", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                                  en.IndexOf("Checkbox", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                                  en.IndexOf("Slider", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                                  en.IndexOf("DropDown", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                                  en.IndexOf("Input", StringComparison.OrdinalIgnoreCase) >= 0))
+                                        {
+                                            controls.Add(new { key = kv.Key, type = en, text = ExtractElementText(kv.Value), enabled, on });
+                                        }
+                                    }
+                                }
+                                CollectTexts(interactive);
+                                CollectTexts(GetComposerElements(comp, "staticElements"));
+                            }
+                            dialogs.Add(new { type = typeName, buttons, controls, texts });
                         }
-                        dialogs.Add(new { type = typeName, buttons, texts });
+                        catch (Exception ex)
+                        {
+                            dialogs.Add(new { type = typeName, error = ex.Message });
+                        }
                     }
                     return new { count = dialogs.Count, dialogs };
                 }
@@ -1735,7 +2179,8 @@ public static class DebugBridgeModTemplate
                         throw new ArgumentException("Provide 'key' or 'label' for click_button.");
                     var capi = (ICoreClientAPI)capiObj;
                     const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
-                    foreach (var gui in capi.Gui.OpenedGuis)
+                    var guiSnapshot = capi.Gui.OpenedGuis.ToList();
+                    foreach (var gui in guiSnapshot)
                     {
                         if (gui == null) continue;
                         var typeName = gui.GetType().Name;
@@ -1745,7 +2190,10 @@ public static class DebugBridgeModTemplate
                         {
                             var interactive = GetComposerElements(comp, "interactiveElements");
                             if (interactive == null) continue;
-                            foreach (var kv in interactive)
+                            List<KeyValuePair<string, GuiElement>> intSnapshot;
+                            try { intSnapshot = interactive.ToList(); }
+                            catch { continue; }
+                            foreach (var kv in intSnapshot)
                             {
                                 if (kv.Value == null) continue;
                                 var btnText = ExtractElementText(kv.Value) ?? "";
@@ -1786,12 +2234,12 @@ public static class DebugBridgeModTemplate
                     var capi = (ICoreClientAPI)capiObj;
                     var opened = new List<object>();
                     var loaded = new List<object>();
-                    foreach (var gui in capi.Gui.OpenedGuis)
+                    foreach (var gui in capi.Gui.OpenedGuis.ToList())
                     {
                         if (gui == null) continue;
                         opened.Add(DescribeGui(gui));
                     }
-                    foreach (var gui in capi.Gui.LoadedGuis)
+                    foreach (var gui in capi.Gui.LoadedGuis.ToList())
                     {
                         if (gui == null) continue;
                         loaded.Add(DescribeGui(gui));
@@ -2037,6 +2485,200 @@ public static class DebugBridgeModTemplate
 
                     bool handled = hk.Handler != null && hk.Handler(hk.CurrentMapping);
                     return new { hotkey = hk.Code, handled };
+                }
+
+                [MethodImpl(MethodImplOptions.NoInlining)]
+                private static object SetCameraModeOnClient(object capiObj, JObject body)
+                {
+                    var capi = (ICoreClientAPI)capiObj;
+                    var world = capi.World;
+                    var camField = world.GetType().GetField("MainCamera", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                    var mainCamera = camField?.GetValue(world)
+                                     ?? throw new InvalidOperationException("ClientMain.MainCamera field was not found or is null.");
+                    var camType = mainCamera.GetType();
+                    var baseFlags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+
+                    var modeSpec = body.Value<string>("mode") ?? body.Value<string>("cameraMode");
+                    EnumCameraMode appliedMode = capi.World.Player?.CameraMode ?? EnumCameraMode.FirstPerson;
+                    if (!string.IsNullOrWhiteSpace(modeSpec))
+                    {
+                        var normalized = modeSpec.Trim().ToLowerInvariant();
+                        int modeValue = normalized switch
+                        {
+                            "0" or "first" or "firstperson" or "first_person" => 0,
+                            "1" or "third" or "thirdperson" or "third_person" => 1,
+                            "2" or "overhead" => 2,
+                            _ => throw new ArgumentException($"Unsupported camera mode '{modeSpec}'. Use first, third, or overhead.")
+                        };
+
+                        var enumMode = Enum.ToObject(typeof(EnumCameraMode), modeValue);
+                        appliedMode = (EnumCameraMode)enumMode;
+                        var setModeMi = camType.GetMethod("SetMode", baseFlags, null, new[] { typeof(EnumCameraMode) }, null);
+                        if (setModeMi != null)
+                        {
+                            setModeMi.Invoke(mainCamera, new[] { enumMode });
+                        }
+                        else
+                        {
+                            var modeProp = camType.GetProperty("CameraMode", baseFlags);
+                            var modeField = camType.GetField("CameraMode", baseFlags);
+                            if (modeProp != null) modeProp.SetValue(mainCamera, enumMode);
+                            else if (modeField != null) modeField.SetValue(mainCamera, enumMode);
+                            else throw new MissingMethodException("Camera.SetMode and Camera.CameraMode were not found.");
+                        }
+                    }
+
+                    // 3rd-person distance zoom (set both current and target so OnBeforeRenderFrame3D does not lerp it back)
+                    float? minDist = ReadFloatField(mainCamera, "TppCameraDistanceMin");
+                    float? maxDist = ReadFloatField(mainCamera, "TppCameraDistanceMax");
+                    float? appliedDist = ReadFloatField(mainCamera, "Tppcameradistance");
+                    var reqDist = body.Value<float?>("distance") ?? body.Value<float?>("zoom");
+                    if (reqDist.HasValue)
+                    {
+                        float lo = minDist ?? 0f;
+                        float hi = maxDist ?? 50f;
+                        float clamped = Math.Clamp(reqDist.Value, lo, Math.Max(lo, hi));
+                        WriteFloatField(mainCamera, "Tppcameradistance", clamped);
+                        WriteFloatField(mainCamera, "targetCameraDistance", clamped);
+                        appliedDist = clamped;
+                    }
+
+                    // Lens FOV zoom (10..120 deg) for tight inspection without clipping into the player
+                    var reqFovDeg = body.Value<float?>("fovDegrees") ?? body.Value<float?>("fov");
+                    float? appliedFovDeg = null;
+                    var fovProp = camType.GetProperty("Fov", baseFlags);
+                    if (reqFovDeg.HasValue && fovProp != null)
+                    {
+                        float clampedDeg = Math.Clamp(reqFovDeg.Value, 10f, 120f);
+                        fovProp.SetValue(mainCamera, clampedDeg * (float)(Math.PI / 180.0));
+                        appliedFovDeg = clampedDeg;
+                    }
+                    else if (fovProp?.GetValue(mainCamera) is float currentFovRad)
+                    {
+                        appliedFovDeg = (float)Math.Round(currentFovRad * (180.0 / Math.PI), 2);
+                    }
+
+                    // Direct orbit angle via ClientMain.mouseYaw / mousePitch (read every frame by PlayerCamera)
+                    var reqYaw = body.Value<float?>("yaw");
+                    var reqPitch = body.Value<float?>("pitch");
+                    if (reqYaw.HasValue) WriteFloatField(world, "mouseYaw", reqYaw.Value);
+                    if (reqPitch.HasValue) WriteFloatField(world, "mousePitch", Math.Clamp(reqPitch.Value, -1.55f, 1.55f));
+                    float? appliedYaw = ReadFloatField(world, "mouseYaw");
+                    float? appliedPitch = ReadFloatField(world, "mousePitch");
+
+                    // Optional framing offset on Camera.CameraOffset.Translation (useful for inspecting hands/feet/props)
+                    float? offX = body.Value<float?>("offsetX");
+                    float? offY = body.Value<float?>("offsetY");
+                    float? offZ = body.Value<float?>("offsetZ");
+                    object offsetObj = null;
+                    var offsetField = camType.GetField("CameraOffset", baseFlags);
+                    if (offsetField?.GetValue(mainCamera) is ModelTransform mt)
+                    {
+                        if (offX.HasValue || offY.HasValue || offZ.HasValue)
+                        {
+                            mt.Translation.Set(
+                                offX ?? mt.Translation.X,
+                                offY ?? mt.Translation.Y,
+                                offZ ?? mt.Translation.Z);
+                        }
+                        offsetObj = new { x = mt.Translation.X, y = mt.Translation.Y, z = mt.Translation.Z };
+                    }
+
+                    return new
+                    {
+                        cameraMode = appliedMode.ToString(),
+                        value = (int)appliedMode,
+                        distance = appliedDist,
+                        minDistance = minDist,
+                        maxDistance = maxDist,
+                        fovDegrees = appliedFovDeg,
+                        yaw = appliedYaw,
+                        pitch = appliedPitch,
+                        offset = offsetObj
+                    };
+                }
+
+                private static float? ReadFloatField(object obj, string name)
+                {
+                    var flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+                    var fi = obj.GetType().GetField(name, flags);
+                    if (fi == null) return null;
+                    var v = fi.GetValue(obj);
+                    if (v is float f) return f;
+                    if (v is int i) return i;
+                    return null;
+                }
+
+                private static void WriteFloatField(object obj, string name, float value)
+                {
+                    var flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+                    var fi = obj.GetType().GetField(name, flags);
+                    if (fi == null) return;
+                    if (fi.FieldType == typeof(float)) fi.SetValue(obj, value);
+                    else if (fi.FieldType == typeof(int)) fi.SetValue(obj, (int)Math.Round(value));
+                }
+
+                [MethodImpl(MethodImplOptions.NoInlining)]
+                private static object SetWindowSizeOnClient(object capiObj, JObject body)
+                {
+                    int reqW = body.Value<int?>("width") ?? throw new ArgumentException("Missing 'width' for set_window_size (e.g. {\"width\":1280,\"height\":720}).");
+                    int reqH = body.Value<int?>("height") ?? throw new ArgumentException("Missing 'height' for set_window_size (e.g. {\"width\":1280,\"height\":720}).");
+                    int w = Math.Clamp(reqW, 256, 3840);
+                    int h = Math.Clamp(reqH, 240, 2160);
+
+                    var platform = ResolveScreenManagerPlatform(capiObj);
+                    // Exit maximized/fullscreen state when possible so ClientSize resize takes effect cleanly.
+                    try
+                    {
+                        var winField = platform.GetType().GetField("window", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                        var win = winField?.GetValue(platform);
+                        var stateProp = win?.GetType().GetProperty("WindowState", BindingFlags.Instance | BindingFlags.Public);
+                        if (stateProp != null && stateProp.CanWrite && stateProp.PropertyType.IsEnum)
+                        {
+                            var normalVal = Enum.ToObject(stateProp.PropertyType, 0);
+                            stateProp.SetValue(win, normalVal);
+                        }
+                    }
+                    catch { }
+
+                    var setSizeMi = platform.GetType().GetMethod("SetWindowSize", BindingFlags.Instance | BindingFlags.Public, null, new[] { typeof(int), typeof(int) }, null)
+                                    ?? throw new MissingMethodException("Platform.SetWindowSize(int, int) was not found.");
+                    setSizeMi.Invoke(platform, new object[] { w, h });
+
+                    var capi = (ICoreClientAPI)capiObj;
+                    return new
+                    {
+                        requestedWidth = w,
+                        requestedHeight = h,
+                        frameWidth = capi.Render.FrameWidth,
+                        frameHeight = capi.Render.FrameHeight
+                    };
+                }
+
+                private static object ResolveScreenManagerPlatform(object capiObj = null)
+                {
+                    if (capiObj is ICoreClientAPI capi && capi.World != null)
+                    {
+                        var worldPlatField = capi.World.GetType().GetField("Platform", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                        var worldPlatProp = capi.World.GetType().GetProperty("Platform", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                        var worldPlat = worldPlatField != null ? worldPlatField.GetValue(capi.World) : worldPlatProp?.GetValue(capi.World);
+                        if (worldPlat != null) return worldPlat;
+                    }
+
+                    Type smType = null;
+                    foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+                    {
+                        smType = asm.GetType("Vintagestory.Client.ScreenManager", false)
+                                 ?? asm.GetType("Vintagestory.Client.NoObf.ScreenManager", false);
+                        if (smType != null) break;
+                    }
+                    if (smType == null)
+                        throw new MissingMethodException("Neither ClientMain.Platform nor ScreenManager was found.");
+
+                    var platformProp = smType.GetProperty("Platform", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                    var platformField = smType.GetField("Platform", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                    return (platformProp != null ? platformProp.GetValue(null) : platformField?.GetValue(null))
+                           ?? throw new InvalidOperationException("ScreenManager.Platform is null.");
                 }
 
                 private const int HandInteractStartHeldItemUse = 0; // EnumHandInteractNw.StartHeldItemUse (namespace moved in 1.22+)
@@ -2288,7 +2930,8 @@ public static class DebugBridgeModTemplate
                     int? height = body.Value<int?>("height");
                     bool scaleScreenshot = body.Value<bool?>("scaleScreenshot") ?? false;
                     bool flip = body.Value<bool?>("flip") ?? true;
-                    return CaptureScreenshotOnClientAsync(_capiObj, outputPath, width, height, scaleScreenshot, flip);
+                    bool hideGui = body.Value<bool?>("hideGui") ?? false;
+                    return CaptureScreenshotOnClientAsync(_capiObj, outputPath, width, height, scaleScreenshot, flip, hideGui);
                 }
 
                 [MethodImpl(MethodImplOptions.NoInlining)]
@@ -2298,17 +2941,19 @@ public static class DebugBridgeModTemplate
                     int? width,
                     int? height,
                     bool scaleScreenshot,
-                    bool flip)
+                    bool flip,
+                    bool hideGui)
                 {
                     var capi = (ICoreClientAPI)capiObj;
+                    var stage = hideGui ? EnumRenderStage.AfterFinalComposition : EnumRenderStage.Done;
                     var tcs = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously);
-                    var renderer = new OneShotScreenshotRenderer(capi, outputPath, width, height, scaleScreenshot, flip, tcs, OkPayload, ErrorPayload);
+                    var renderer = new OneShotScreenshotRenderer(capi, outputPath, width, height, scaleScreenshot, flip, hideGui, stage, tcs, OkPayload, ErrorPayload);
 
                     capi.Event.EnqueueMainThreadTask(() =>
                     {
                         try
                         {
-                            capi.Event.RegisterRenderer(renderer, EnumRenderStage.Done, "vsmodbridge-screenshot");
+                            capi.Event.RegisterRenderer(renderer, stage, "vsmodbridge-screenshot");
                         }
                         catch (Exception ex)
                         {
@@ -2322,7 +2967,7 @@ public static class DebugBridgeModTemplate
                         try
                         {
                             capi.Event.EnqueueMainThreadTask(() =>
-                                capi.Event.UnregisterRenderer(renderer, EnumRenderStage.Done),
+                                capi.Event.UnregisterRenderer(renderer, stage),
                                 "vsmodbridge-screenshot-cleanup");
                         }
                         catch { }
@@ -2340,6 +2985,8 @@ public static class DebugBridgeModTemplate
                     private readonly int? _height;
                     private readonly bool _scaleScreenshot;
                     private readonly bool _flip;
+                    private readonly bool _hideGui;
+                    private readonly EnumRenderStage _stage;
                     private readonly TaskCompletionSource<object> _tcs;
                     private readonly System.Func<object, object> _ok;
                     private readonly System.Func<string, string, string, object> _err;
@@ -2355,6 +3002,8 @@ public static class DebugBridgeModTemplate
                         int? height,
                         bool scaleScreenshot,
                         bool flip,
+                        bool hideGui,
+                        EnumRenderStage stage,
                         TaskCompletionSource<object> tcs,
                         System.Func<object, object> ok,
                         System.Func<string, string, string, object> err)
@@ -2365,6 +3014,8 @@ public static class DebugBridgeModTemplate
                         _height = height;
                         _scaleScreenshot = scaleScreenshot;
                         _flip = flip;
+                        _hideGui = hideGui;
+                        _stage = stage;
                         _tcs = tcs;
                         _ok = ok;
                         _err = err;
@@ -2394,7 +3045,9 @@ public static class DebugBridgeModTemplate
                                     path = _outputPath,
                                     width = bitmap.Width,
                                     height = bitmap.Height,
-                                    bytes
+                                    bytes,
+                                    hideGui = _hideGui,
+                                    renderStage = _stage.ToString()
                                 }));
                             }
                         }
@@ -2404,48 +3057,829 @@ public static class DebugBridgeModTemplate
                         }
                         finally
                         {
-                            try { _capi.Event.UnregisterRenderer(this, EnumRenderStage.Done); } catch { }
+                            try { _capi.Event.UnregisterRenderer(this, _stage); } catch { }
                         }
-                    }
-
-                    private static object GrabScreenshotCrossVersion(ICoreClientAPI capi, int w, int h, bool scaleScreenshot, bool flip)
-                    {
-                        var argTypes = new[] { typeof(int), typeof(int), typeof(bool), typeof(bool), typeof(bool) };
-                        var args = new object[] { w, h, scaleScreenshot, flip, false };
-
-                        // Path A: 1.22.7+ / 1.23.0+ IRenderAPI.GrabScreenshot
-                        var renderMi = capi.Render.GetType().GetMethod("GrabScreenshot", BindingFlags.Instance | BindingFlags.Public, null, argTypes, null);
-                        if (renderMi != null)
-                        {
-                            return renderMi.Invoke(capi.Render, args);
-                        }
-
-                        // Path B: 1.21.x ScreenManager.Platform.GrabScreenshot fallback
-                        Type smType = null;
-                        foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
-                        {
-                            smType = asm.GetType("Vintagestory.Client.NoObf.ScreenManager", false);
-                            if (smType != null) break;
-                        }
-                        if (smType == null)
-                        {
-                            throw new MissingMethodException("Neither IRenderAPI.GrabScreenshot nor ScreenManager.Platform.GrabScreenshot was found.");
-                        }
-
-                        var platformProp = smType.GetProperty("Platform", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
-                        var platformField = smType.GetField("Platform", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
-                        var platform = platformProp != null ? platformProp.GetValue(null) : platformField?.GetValue(null);
-                        if (platform == null)
-                        {
-                            throw new InvalidOperationException("ScreenManager.Platform is null.");
-                        }
-
-                        var platMi = platform.GetType().GetMethod("GrabScreenshot", BindingFlags.Instance | BindingFlags.Public, null, argTypes, null)
-                                     ?? throw new MissingMethodException("Platform.GrabScreenshot(int,int,bool,bool,bool) not found.");
-                        return platMi.Invoke(platform, args);
                     }
 
                     public void Dispose() { }
+                }
+
+                private Task<object> HandleRecordAsync(JObject body)
+                {
+                    if (_capiObj == null)
+                    {
+                        return Task.FromResult(ErrorPayload("record requires a client bridge (mode='client' or 'multiplayer' with side='client')."));
+                    }
+
+                    var framesDir = body.Value<string>("framesDir");
+                    if (string.IsNullOrWhiteSpace(framesDir))
+                    {
+                        return Task.FromResult(ErrorPayload("Missing required 'framesDir'."));
+                    }
+
+                    double durationSeconds = Math.Clamp(body.Value<double?>("durationSeconds") ?? 10.0, 0.5, 60.0);
+                    int fps = Math.Clamp(body.Value<int?>("fps") ?? 8, 1, 30);
+                    int? width = body.Value<int?>("width") ?? 1280;
+                    int? height = body.Value<int?>("height") ?? 720;
+                    bool scaleScreenshot = body.Value<bool?>("scaleScreenshot") ?? true;
+                    bool flip = body.Value<bool?>("flip") ?? true;
+                    return RecordVideoOnClientAsync(_capiObj, framesDir, durationSeconds, fps, width, height, scaleScreenshot, flip);
+                }
+
+                [MethodImpl(MethodImplOptions.NoInlining)]
+                private async Task<object> RecordVideoOnClientAsync(
+                    object capiObj,
+                    string framesDir,
+                    double durationSeconds,
+                    int fps,
+                    int? width,
+                    int? height,
+                    bool scaleScreenshot,
+                    bool flip)
+                {
+                    var capi = (ICoreClientAPI)capiObj;
+                    Directory.CreateDirectory(framesDir);
+                    var tcs = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    var renderer = new MultiFrameCaptureRenderer(capi, framesDir, durationSeconds, fps, width, height, scaleScreenshot, flip, tcs, OkPayload, ErrorPayload);
+
+                    capi.Event.EnqueueMainThreadTask(() =>
+                    {
+                        try
+                        {
+                            capi.Event.RegisterRenderer(renderer, EnumRenderStage.Done, "vsmodbridge-record");
+                        }
+                        catch (Exception ex)
+                        {
+                            tcs.TrySetResult(ErrorPayload(ex.Message, ex.GetType().Name, ex.StackTrace));
+                        }
+                    }, "vsmodbridge-record-reg");
+
+                    int timeoutMs = (int)Math.Ceiling(durationSeconds * 1000.0) + 15000;
+                    var completed = await Task.WhenAny(tcs.Task, Task.Delay(timeoutMs)).ConfigureAwait(false);
+                    if (completed != tcs.Task)
+                    {
+                        try
+                        {
+                            capi.Event.EnqueueMainThreadTask(() =>
+                                capi.Event.UnregisterRenderer(renderer, EnumRenderStage.Done),
+                                "vsmodbridge-record-cleanup");
+                        }
+                        catch { }
+                        return ErrorPayload($"Video recording timed out after {timeoutMs}ms waiting for rendered frames.", "TimeoutException");
+                    }
+
+                    return await tcs.Task.ConfigureAwait(false);
+                }
+
+                private sealed class MultiFrameCaptureRenderer : IRenderer
+                {
+                    private readonly ICoreClientAPI _capi;
+                    private readonly string _framesDir;
+                    private readonly double _durationMs;
+                    private readonly double _frameIntervalMs;
+                    private readonly int _targetFps;
+                    private readonly int _maxFrames;
+                    private readonly int? _width;
+                    private readonly int? _height;
+                    private readonly bool _scaleScreenshot;
+                    private readonly bool _flip;
+                    private readonly TaskCompletionSource<object> _tcs;
+                    private readonly System.Func<object, object> _ok;
+                    private readonly System.Func<string, string, string, object> _err;
+                    private readonly System.Diagnostics.Stopwatch _sw = new System.Diagnostics.Stopwatch();
+                    private double _nextCaptureMs;
+                    private int _frameCount;
+                    private int _actualWidth;
+                    private int _actualHeight;
+                    private int _done;
+
+                    public double RenderOrder => 1.0;
+                    public int RenderRange => 0;
+
+                    public MultiFrameCaptureRenderer(
+                        ICoreClientAPI capi,
+                        string framesDir,
+                        double durationSeconds,
+                        int fps,
+                        int? width,
+                        int? height,
+                        bool scaleScreenshot,
+                        bool flip,
+                        TaskCompletionSource<object> tcs,
+                        System.Func<object, object> ok,
+                        System.Func<string, string, string, object> err)
+                    {
+                        _capi = capi;
+                        _framesDir = framesDir;
+                        _durationMs = durationSeconds * 1000.0;
+                        _targetFps = fps;
+                        _frameIntervalMs = 1000.0 / fps;
+                        _maxFrames = Math.Max(1, (int)Math.Ceiling(durationSeconds * fps) + 2);
+                        _width = width;
+                        _height = height;
+                        _scaleScreenshot = scaleScreenshot;
+                        _flip = flip;
+                        _tcs = tcs;
+                        _ok = ok;
+                        _err = err;
+                    }
+
+                    public void OnRenderFrame(float deltaTime, EnumRenderStage stage)
+                    {
+                        if (Volatile.Read(ref _done) != 0) return;
+                        if (!_sw.IsRunning) _sw.Start();
+
+                        double elapsedMs = _sw.Elapsed.TotalMilliseconds;
+                        try
+                        {
+                            if (_frameCount < _maxFrames && elapsedMs >= _nextCaptureMs)
+                            {
+                                int w = Math.Clamp(_width ?? _capi.Render.FrameWidth, 64, 3840);
+                                int h = Math.Clamp(_height ?? _capi.Render.FrameHeight, 64, 2160);
+                                var bitmapObj = GrabScreenshotCrossVersion(_capi, w, h, _scaleScreenshot, _flip);
+                                if (!(bitmapObj is BitmapRef bitmap))
+                                {
+                                    throw new InvalidOperationException("GrabScreenshot returned null or unexpected type.");
+                                }
+
+                                using (bitmap)
+                                {
+                                    _actualWidth = bitmap.Width;
+                                    _actualHeight = bitmap.Height;
+                                    _frameCount++;
+                                    var framePath = Path.Combine(_framesDir, $"frame_{_frameCount:D5}.png");
+                                    bitmap.Save(framePath);
+                                }
+
+                                _nextCaptureMs = Math.Max(_nextCaptureMs + _frameIntervalMs, _sw.Elapsed.TotalMilliseconds);
+                            }
+
+                            if (elapsedMs >= _durationMs || _frameCount >= _maxFrames)
+                            {
+                                if (Interlocked.Exchange(ref _done, 1) != 0) return;
+                                try { _capi.Event.UnregisterRenderer(this, EnumRenderStage.Done); } catch { }
+
+                                double actualDurationSeconds = Math.Max(0.001, _sw.Elapsed.TotalSeconds);
+                                double actualFps = Math.Round(_frameCount / actualDurationSeconds, 2);
+                                _tcs.TrySetResult(_ok(new
+                                {
+                                    framesDir = _framesDir,
+                                    frameCount = _frameCount,
+                                    width = _actualWidth,
+                                    height = _actualHeight,
+                                    targetFps = _targetFps,
+                                    durationSeconds = Math.Round(_durationMs / 1000.0, 2),
+                                    actualDurationSeconds = Math.Round(actualDurationSeconds, 2),
+                                    actualFps
+                                }));
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            if (Interlocked.Exchange(ref _done, 1) != 0) return;
+                            try { _capi.Event.UnregisterRenderer(this, EnumRenderStage.Done); } catch { }
+                            _tcs.TrySetResult(_err(ex.Message, ex.GetType().Name, ex.StackTrace));
+                        }
+                    }
+
+                    public void Dispose() { }
+                }
+
+                private Task<object> HandleAuditCloneParityAsync(JObject body)
+                {
+                    if (_capiObj == null)
+                    {
+                        return Task.FromResult(ErrorPayload("audit_clone_parity requires a client bridge (mode='client' or 'multiplayer')."));
+                    }
+
+                    var modDomainRaw = body.Value<string>("modDomain") ?? "";
+                    var domains = modDomainRaw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                        .Select(d => d.ToLowerInvariant())
+                        .Distinct()
+                        .ToList();
+                    if (domains.Count == 0)
+                    {
+                        return Task.FromResult(ErrorPayload("Missing required 'modDomain'."));
+                    }
+
+                    var autoPattern = body.Value<string>("autoPattern");
+                    if (string.IsNullOrWhiteSpace(autoPattern))
+                    {
+                        autoPattern = @"^(?<kind>seeds|prod|crop)-(?<tier>wild|superb)-(?<rest>.+)$";
+                    }
+
+                    var explicitPairs = body["cloneMap"] as JArray;
+                    int timeoutMs = Math.Clamp(body.Value<int?>("timeoutMs") ?? 60000, 10000, 120000);
+
+                    return InvokeOnMainThreadAsync(() => RunCloneParityAudit((ICoreClientAPI)_capiObj, domains, explicitPairs, autoPattern), timeoutMs);
+                }
+
+                private object RunCloneParityAudit(ICoreClientAPI capi, List<string> domains, JArray explicitPairs, string autoPattern)
+                {
+                    var issues = new List<object>();
+                    void AddIssue(string severity, string category, string source, string clone, string field, string expected, string actual, string note)
+                    {
+                        issues.Add(new { severity, category, source, clone, field, expected, actual, note });
+                    }
+
+                    var world = capi.World;
+                    var allCollectibles = new Dictionary<string, CollectibleObject>(StringComparer.OrdinalIgnoreCase);
+                    if (world.Items != null)
+                    {
+                        foreach (var item in world.Items)
+                        {
+                            var code = item?.Code?.ToString();
+                            if (!string.IsNullOrEmpty(code)) allCollectibles[code] = item;
+                        }
+                    }
+                    if (world.Blocks != null)
+                    {
+                        foreach (var block in world.Blocks)
+                        {
+                            var code = block?.Code?.ToString();
+                            if (!string.IsNullOrEmpty(code)) allCollectibles[code] = block;
+                        }
+                    }
+
+                    var pairs = new List<(CollectibleObject Source, CollectibleObject Clone, double? ExpectedNutritionMul, HashSet<string> Ignored)>();
+                    if (explicitPairs != null && explicitPairs.Count > 0)
+                    {
+                        foreach (var tok in explicitPairs.OfType<JObject>())
+                        {
+                            var sCode = tok.Value<string>("source") ?? "";
+                            var cCode = tok.Value<string>("clone") ?? "";
+                            if (!allCollectibles.TryGetValue(sCode, out var srcObj) || !allCollectibles.TryGetValue(cCode, out var clnObj))
+                            {
+                                AddIssue("ERROR", "properties", sCode, cCode, "code", "both loaded", $"{allCollectibles.ContainsKey(sCode)}/{allCollectibles.ContainsKey(cCode)}", "Clone-map pair could not be resolved in loaded world.");
+                                continue;
+                            }
+                            var ignored = new HashSet<string>(
+                                (tok["ignoredFields"]?.Values<string>() ?? Array.Empty<string>()).Where(s => !string.IsNullOrWhiteSpace(s)),
+                                StringComparer.OrdinalIgnoreCase);
+                            pairs.Add((srcObj, clnObj, tok.Value<double?>("expectedNutritionMul"), ignored));
+                        }
+                    }
+                    else
+                    {
+                        var rx = new Regex(autoPattern, RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(250));
+                        foreach (var kv in allCollectibles)
+                        {
+                            var loc = kv.Value.Code;
+                            if (loc == null || !domains.Contains(loc.Domain.ToLowerInvariant())) continue;
+                            var m = rx.Match(loc.Path);
+                            if (!m.Success) continue;
+
+                            var kind = m.Groups["kind"].Success ? m.Groups["kind"].Value : "";
+                            var rest = m.Groups["rest"].Success ? m.Groups["rest"].Value : "";
+                            CollectibleObject srcObj = FindAutoSource(allCollectibles, loc.Domain, kind, rest);
+                            if (srcObj != null && srcObj != kv.Value)
+                            {
+                                pairs.Add((srcObj, kv.Value, null, new HashSet<string>(StringComparer.OrdinalIgnoreCase)));
+                            }
+                        }
+                    }
+
+                    // Pre-index recipes once for Category 4
+                    var gridRecipes = world.GridRecipes?.ToList() ?? new List<GridRecipe>();
+                    var regSys = _api.ModLoader.GetModSystem("Vintagestory.GameContent.RecipeRegistrySystem");
+                    var barrelRecipes = ReadRecipeList(regSys, "BarrelRecipes");
+                    var cookingRecipes = ReadRecipeList(regSys, "CookingRecipes");
+
+                    var dummySlotSrc = new DummySlot();
+                    var dummySlotCln = new DummySlot();
+                    var woodBucketObj = allCollectibles.TryGetValue("game:woodbucket", out var wb) ? wb : null;
+                    var pieBlockObj = allCollectibles.TryGetValue("game:pie-perfect", out var pb) ? pb : null;
+
+                    foreach (var pair in pairs)
+                    {
+                        var src = pair.Source;
+                        var cln = pair.Clone;
+                        var sCode = src.Code.ToString();
+                        var cCode = cln.Code.ToString();
+                        var ignored = pair.Ignored;
+
+                        // 1. Textures & Atlases
+                        AuditCloneTextures(capi, src, cln, sCode, cCode, ignored, AddIssue);
+
+                        // 2. Translation Strings
+                        AuditCloneTranslations(capi, domains, src, cln, sCode, cCode, dummySlotSrc, dummySlotCln, woodBucketObj, pieBlockObj, cookingRecipes, ignored, AddIssue);
+
+                        // 3. Property Parity & Unrewritten Target Codes
+                        AuditCloneProperties(src, cln, sCode, cCode, pair.ExpectedNutritionMul, ignored, AddIssue);
+
+                        // 4. Recipe & Handbook Parity
+                        AuditCloneRecipes(src, cln, sCode, cCode, gridRecipes, barrelRecipes, cookingRecipes, ignored, AddIssue);
+
+                        // 5. Hand / Transform Centering Parity
+                        AuditCloneTransforms(capi, src, cln, sCode, cCode, ignored, AddIssue);
+                    }
+
+                    var modsLoaded = _api.ModLoader?.Mods?
+                        .Select(m => $"{m.Info?.ModID}@{m.Info?.Version}")
+                        .Where(s => !string.IsNullOrEmpty(s))
+                        .OrderBy(s => s, StringComparer.OrdinalIgnoreCase)
+                        .ToList() ?? new List<string>();
+
+                    return new
+                    {
+                        vsVersion = GameVersion.OverallVersion,
+                        modsLoaded,
+                        pairsAudited = pairs.Count,
+                        issues
+                    };
+                }
+
+                private static CollectibleObject FindAutoSource(Dictionary<string, CollectibleObject> all, string cloneDomain, string kind, string rest)
+                {
+                    var candidates = new List<string>();
+                    int dunderIdx = rest.IndexOf("__", StringComparison.Ordinal);
+                    if (dunderIdx > 0)
+                    {
+                        var srcDomain = rest.Substring(0, dunderIdx);
+                        var srcRest = rest.Substring(dunderIdx + 2);
+                        if (!string.IsNullOrEmpty(kind)) candidates.Add($"{srcDomain}:{kind}-{srcRest}");
+                        candidates.Add($"{srcDomain}:{srcRest}");
+                    }
+                    if (!string.IsNullOrEmpty(kind))
+                    {
+                        candidates.Add($"game:{kind}-{rest}");
+                        candidates.Add($"{cloneDomain}:{kind}-{rest}");
+                    }
+                    candidates.Add($"game:{rest}");
+                    candidates.Add($"{cloneDomain}:{rest}");
+
+                    foreach (var cand in candidates)
+                    {
+                        if (all.TryGetValue(cand, out var found)) return found;
+                    }
+                    return null;
+                }
+
+                private static void AuditCloneTextures(
+                    ICoreClientAPI capi,
+                    CollectibleObject src,
+                    CollectibleObject cln,
+                    string sCode,
+                    string cCode,
+                    HashSet<string> ignored,
+                    Action<string, string, string, string, string, string, string, string> addIssue)
+                {
+                    void CheckTexLoc(string field, string texPath, string severityIfMissing, bool allowBlockAtlas = false)
+                    {
+                        if (ignored.Contains(field) || string.IsNullOrWhiteSpace(texPath)) return;
+                        var loc = AssetLocation.Create(texPath, cln.Code.Domain);
+                        var texLoc = loc.Clone();
+                        if (!texLoc.Path.StartsWith("textures/", StringComparison.OrdinalIgnoreCase))
+                            texLoc.Path = "textures/" + texLoc.Path;
+                        if (!texLoc.Path.EndsWith(".png", StringComparison.OrdinalIgnoreCase))
+                            texLoc.Path += ".png";
+                        if (capi.Assets.Exists(texLoc)) return;
+                        if (allowBlockAtlas)
+                        {
+                            try
+                            {
+                                var atlasPos = capi.BlockTextureAtlas[loc];
+                                if (atlasPos != null && atlasPos != capi.BlockTextureAtlas.UnknownTexturePosition) return;
+                            }
+                            catch { }
+                        }
+                        addIssue(severityIfMissing, "textures", sCode, cCode, field, texLoc.ToString(), "missing asset", "Texture asset does not exist in AssetManager.");
+                    }
+
+                    // Atlas check for primary texture
+                    if (!ignored.Contains("atlas"))
+                    {
+                        var atlas = cln is Block ? (ITextureAtlasAPI)capi.BlockTextureAtlas : capi.ItemTextureAtlas;
+                        try
+                        {
+                            var pos = cln is Block blk ? capi.BlockTextureAtlas.GetPosition(blk, blk.Textures?.Keys?.FirstOrDefault() ?? "all")
+                                    : capi.ItemTextureAtlas.GetPosition((Item)cln, ((Item)cln).Textures?.Keys?.FirstOrDefault() ?? "all");
+                            if (pos == null || (atlas.Positions != null && atlas.Positions.Length > 0 && pos == atlas.Positions[0]))
+                            {
+                                addIssue("ERROR", "textures", sCode, cCode, "atlas", "valid atlas TextureAtlasPosition", pos == null ? "null" : "unknown(0)", "Clone resolved to missing or unknown atlas texture.");
+                            }
+                        }
+                        catch { }
+                    }
+
+                    // Shape asset check
+                    var shapeObj = cln is Block cb ? cb.Shape : (cln as Item)?.Shape;
+                    if (!ignored.Contains("shape") && shapeObj?.Base != null)
+                    {
+                        var shapeLoc = shapeObj.Base.Clone();
+                        if (!shapeLoc.Path.StartsWith("shapes/", StringComparison.OrdinalIgnoreCase))
+                            shapeLoc.Path = "shapes/" + shapeLoc.Path;
+                        if (!shapeLoc.Path.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+                            shapeLoc.Path += ".json";
+                        if (!capi.Assets.Exists(shapeLoc))
+                        {
+                            addIssue("ERROR", "textures", sCode, cCode, "shape.base", shapeLoc.ToString(), "missing asset", "Shape JSON asset does not exist.");
+                        }
+                    }
+
+                    // Nested attribute texture paths
+                    if (cln.Attributes != null)
+                    {
+                        CheckTexLoc("waterTightContainerProps.texture.base", cln.Attributes["waterTightContainerProps"]?["texture"]?["base"]?.AsString(), "ERROR", allowBlockAtlas: true);
+                        CheckTexLoc("inContainerTexture.base", cln.Attributes["inContainerTexture"]?["base"]?.AsString(), "WARN", allowBlockAtlas: true);
+                        var pieTex = cln.Attributes["inPieProperties"]?["texture"]?.AsString();
+                        if (!string.IsNullOrWhiteSpace(pieTex))
+                        {
+                            if (pieTex.Contains("{bakeLevel}"))
+                            {
+                                foreach (var lvl in new[] { "1", "2", "3", "4" })
+                                    CheckTexLoc($"inPieProperties.texture[{lvl}]", pieTex.Replace("{bakeLevel}", lvl), "ERROR");
+                            }
+                            else
+                            {
+                                CheckTexLoc("inPieProperties.texture", pieTex, "ERROR");
+                            }
+                        }
+                    }
+                }
+
+                private static void AuditCloneTranslations(
+                    ICoreClientAPI capi,
+                    List<string> domains,
+                    CollectibleObject src,
+                    CollectibleObject cln,
+                    string sCode,
+                    string cCode,
+                    DummySlot srcSlot,
+                    DummySlot clnSlot,
+                    CollectibleObject woodBucketObj,
+                    CollectibleObject pieBlockObj,
+                    List<object> cookingRecipes,
+                    HashSet<string> ignored,
+                    Action<string, string, string, string, string, string, string, string> addIssue)
+                {
+                    bool HasRawKey(string text)
+                    {
+                        if (string.IsNullOrEmpty(text)) return false;
+                        if (text.IndexOf("meal-ingredient-", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+                        if (text.IndexOf("incontainer-", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+                        foreach (var d in domains)
+                        {
+                            if (text.IndexOf(d + ":", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+                        }
+                        return false;
+                    }
+
+                    clnSlot.Itemstack = new ItemStack(cln, 1);
+                    if (!ignored.Contains("GetHeldItemName"))
+                    {
+                        var heldName = cln.GetHeldItemName(clnSlot.Itemstack) ?? "";
+                        if (HasRawKey(heldName))
+                            addIssue("ERROR", "translations", sCode, cCode, "GetHeldItemName", "localized string", heldName, "Raw/untranslated key visible in held item name.");
+                    }
+
+                    if (cln is Block cBlk && !ignored.Contains("GetPlacedBlockName"))
+                    {
+                        try
+                        {
+                            var placedName = cBlk.GetPlacedBlockName(capi.World, capi.World.Player?.Entity?.Pos?.AsBlockPos ?? new BlockPos(0, 0, 0)) ?? "";
+                            if (HasRawKey(placedName))
+                                addIssue("ERROR", "translations", sCode, cCode, "GetPlacedBlockName", "localized string", placedName, "Raw/untranslated key visible in placed block name.");
+                        }
+                        catch { }
+                    }
+
+                    if (!ignored.Contains("GetHeldItemInfo"))
+                    {
+                        try
+                        {
+                            var sb = new StringBuilder();
+                            cln.GetHeldItemInfo(clnSlot, sb, capi.World, false);
+                            var info = sb.ToString();
+                            if (HasRawKey(info))
+                                addIssue("ERROR", "translations", sCode, cCode, "GetHeldItemInfo", "localized info text", info.Length > 120 ? info.Substring(0, 120) : info, "Raw/untranslated key found in item tooltip/info.");
+                        }
+                        catch { }
+                    }
+
+                    // Liquid container GetContentInfo via reflection
+                    if (woodBucketObj != null && cln.Attributes?["waterTightContainerProps"].Exists == true && !ignored.Contains("GetContentInfo"))
+                    {
+                        try
+                        {
+                            var getInfoMi = woodBucketObj.GetType().GetMethod("GetContentInfo", BindingFlags.Instance | BindingFlags.Public);
+                            var setContentsMi = woodBucketObj.GetType().GetMethod("SetContents", BindingFlags.Instance | BindingFlags.Public, null, new[] { typeof(ItemStack), typeof(ItemStack) }, null);
+                            if (getInfoMi != null && setContentsMi != null)
+                            {
+                                var bucketStack = new ItemStack(woodBucketObj, 1);
+                                setContentsMi.Invoke(woodBucketObj, new object[] { bucketStack, new ItemStack(cln, 100) });
+                                var contentInfo = getInfoMi.Invoke(woodBucketObj, new object[] { bucketStack })?.ToString() ?? "";
+                                if (HasRawKey(contentInfo))
+                                    addIssue("ERROR", "translations", sCode, cCode, "BlockLiquidContainerBase.GetContentInfo", "localized content name", contentInfo, "Liquid container displays raw/untranslated key.");
+                            }
+                        }
+                        catch { }
+                    }
+
+                    // Pie name check across bake levels
+                    if (pieBlockObj != null && cln.Attributes?["inPieProperties"].Exists == true && !ignored.Contains("BlockPie.GetHeldItemName"))
+                    {
+                        foreach (var lvl in new[] { "raw", "partbaked", "perfect", "charred" })
+                        {
+                            var key = $"recipeingredient-item-{cln.Code.Path}-insturmentalcase";
+                            try
+                            {
+                                var pieKey = Lang.GetIfExists($"{cln.Code.Domain}:pie-filling-{cln.Code.Path}") ?? Lang.GetMatchingIfExists($"{cln.Code.Domain}:meal-ingredient-*{cln.Code.Path}*");
+                                if (pieKey != null && HasRawKey(pieKey))
+                                    addIssue("ERROR", "translations", sCode, cCode, $"BlockPie[{lvl}]", "localized pie filling name", pieKey, "Raw key in pie filling translation.");
+                            }
+                            catch { }
+                        }
+                    }
+
+                    // CookingRecipe.GetOutputName check
+                    if (!ignored.Contains("CookingRecipe.GetOutputName"))
+                    {
+                        foreach (var cr in cookingRecipes)
+                        {
+                            try
+                            {
+                                var getOut = cr.GetType().GetMethod("GetOutputName", BindingFlags.Instance | BindingFlags.Public, null, new[] { typeof(IWorldAccessor), typeof(ItemStack[]) }, null);
+                                if (getOut != null && RecipeReferencesCode(cr, cCode))
+                                {
+                                    var outName = getOut.Invoke(cr, new object[] { capi.World, new[] { clnSlot.Itemstack } })?.ToString() ?? "";
+                                    if (HasRawKey(outName))
+                                        addIssue("ERROR", "translations", sCode, cCode, "CookingRecipe.GetOutputName", "localized meal name", outName, "CookingRecipe output name contains raw/untranslated key.");
+                                }
+                            }
+                            catch { }
+                        }
+                    }
+                }
+
+                private static void AuditCloneProperties(
+                    CollectibleObject src,
+                    CollectibleObject cln,
+                    string sCode,
+                    string cCode,
+                    double? expectedNutritionMul,
+                    HashSet<string> ignored,
+                    Action<string, string, string, string, string, string, string, string> addIssue)
+                {
+                    void Cmp(string field, string expected, string actual, string sev = "WARN", string note = "Clone property differs from source.")
+                    {
+                        if (ignored.Contains(field)) return;
+                        if (!string.Equals(expected, actual, StringComparison.Ordinal))
+                            addIssue(sev, "properties", sCode, cCode, field, expected, actual, note);
+                    }
+
+                    // Behaviors
+                    var sBeh = string.Join(",", (src.CollectibleBehaviors ?? Array.Empty<CollectibleBehavior>()).Select(b => b.GetType().Name).OrderBy(n => n));
+                    var cBeh = string.Join(",", (cln.CollectibleBehaviors ?? Array.Empty<CollectibleBehavior>()).Select(b => b.GetType().Name).OrderBy(n => n));
+                    Cmp("CollectibleBehaviors", sBeh, cBeh, "WARN", "Behavior set/count differs from source.");
+                    Cmp("StorageFlags", src.StorageFlags.ToString(), cln.StorageFlags.ToString());
+                    Cmp("MatterState", src.MatterState.ToString(), cln.MatterState.ToString());
+                    Cmp("MaxStackSize", src.MaxStackSize.ToString(), cln.MaxStackSize.ToString());
+                    Cmp("MaterialDensity", src.MaterialDensity.ToString(), cln.MaterialDensity.ToString());
+                    Cmp("HeldLeftTpIdleAnimation", src.HeldLeftTpIdleAnimation ?? "", cln.HeldLeftTpIdleAnimation ?? "");
+                    Cmp("HeldRightTpIdleAnimation", src.HeldRightTpIdleAnimation ?? "", cln.HeldRightTpIdleAnimation ?? "");
+                    Cmp("HeldTpUseAnimation", src.HeldTpUseAnimation ?? "", cln.HeldTpUseAnimation ?? "");
+                    Cmp("HeldTpHitAnimation", src.HeldTpHitAnimation ?? "", cln.HeldTpHitAnimation ?? "");
+
+                    var sTabs = string.Join(",", (src.CreativeInventoryTabs ?? Array.Empty<string>()).OrderBy(t => t));
+                    var cTabs = string.Join(",", (cln.CreativeInventoryTabs ?? Array.Empty<string>()).OrderBy(t => t));
+                    Cmp("CreativeInventoryTabs", sTabs, cTabs, "WARN", "Creative inventory tabs differ from source.");
+
+                    // Attributes top-level key diff
+                    if (!ignored.Contains("Attributes") && src.Attributes?.Token is JObject sAttr && cln.Attributes?.Token is JObject cAttr)
+                    {
+                        var missingKeys = sAttr.Properties().Select(p => p.Name).Except(cAttr.Properties().Select(p => p.Name), StringComparer.OrdinalIgnoreCase).ToList();
+                        if (missingKeys.Count > 0)
+                            addIssue("WARN", "properties", sCode, cCode, "Attributes.keys", string.Join(",", missingKeys), "missing", "Top-level attribute keys present on source are missing on clone.");
+                    }
+
+                    // Nutrition scaling check
+                    if (expectedNutritionMul.HasValue && !ignored.Contains("NutritionProps") && src.NutritionProps != null && cln.NutritionProps != null && src.NutritionProps.Satiety > 0)
+                    {
+                        double actualMul = Math.Round((double)cln.NutritionProps.Satiety / src.NutritionProps.Satiety, 3);
+                        if (Math.Abs(actualMul - expectedNutritionMul.Value) > 0.05)
+                            addIssue("WARN", "properties", sCode, cCode, "NutritionProps.SatietyRatio", expectedNutritionMul.Value.ToString("0.###"), actualMul.ToString("0.###"), "Nutrition multiplier deviates from expected scale.");
+                    }
+
+                    // CRITICAL: Unrewritten target codes still pointing to source
+                    void CheckTargetCode(string field, string targetCode)
+                    {
+                        if (ignored.Contains(field) || string.IsNullOrWhiteSpace(targetCode)) return;
+                        if (string.Equals(targetCode, sCode, StringComparison.OrdinalIgnoreCase))
+                            addIssue("ERROR", "properties", sCode, cCode, field, $"rewritten clone target (not {sCode})", targetCode, "Unrewritten target code still points to source item/block!");
+                    }
+
+                    CheckTargetCode("waterTightContainerProps.whenSpilled.stack.code", cln.Attributes?["waterTightContainerProps"]?["whenSpilled"]?["stack"]?["code"]?.AsString());
+                    CheckTargetCode("juiceableProperties.pressedStack.code", cln.Attributes?["juiceableProperties"]?["pressedStack"]?["code"]?.AsString());
+                    CheckTargetCode("juiceableProperties.liquidStack.code", cln.Attributes?["juiceableProperties"]?["liquidStack"]?["code"]?.AsString());
+                    CheckTargetCode("Squeezable.liquidItemCode", cln.Attributes?["squeezable"]?["liquidItemCode"]?.AsString());
+                    CheckTargetCode("GrindingProps.GroundStack.Code", cln.GrindingProps?.GroundStack?.Code?.ToString());
+                    CheckTargetCode("CombustibleProps.SmeltedStack.Code", cln.CombustibleProps?.SmeltedStack?.Code?.ToString());
+                    if (cln.TransitionableProps != null)
+                    {
+                        for (int i = 0; i < cln.TransitionableProps.Length; i++)
+                        {
+                            var trCode = cln.TransitionableProps[i]?.TransitionedStack?.Code?.ToString();
+                            CheckTargetCode($"TransitionableProps[{i}].TransitionedStack.Code", trCode);
+                        }
+                    }
+                }
+
+                private static void AuditCloneRecipes(
+                    CollectibleObject src,
+                    CollectibleObject cln,
+                    string sCode,
+                    string cCode,
+                    List<GridRecipe> gridRecipes,
+                    List<object> barrelRecipes,
+                    List<object> cookingRecipes,
+                    HashSet<string> ignored,
+                    Action<string, string, string, string, string, string, string, string> addIssue)
+                {
+                    if (!ignored.Contains("GridRecipe"))
+                    {
+                        int sGrid = gridRecipes.Count(r => GridRecipeReferences(r, sCode));
+                        int cGrid = gridRecipes.Count(r => GridRecipeReferences(r, cCode));
+                        if (cGrid < sGrid)
+                            addIssue("WARN", "recipes_handbook", sCode, cCode, "GridRecipe.count", sGrid.ToString(), cGrid.ToString(), "Clone participates in fewer GridRecipes than source.");
+                    }
+
+                    if (!ignored.Contains("BarrelRecipe"))
+                    {
+                        int sBarrel = barrelRecipes.Count(r => RecipeReferencesCode(r, sCode));
+                        int cBarrel = barrelRecipes.Count(r => RecipeReferencesCode(r, cCode));
+                        if (cBarrel < sBarrel)
+                            addIssue("WARN", "recipes_handbook", sCode, cCode, "BarrelRecipe.count", sBarrel.ToString(), cBarrel.ToString(), "Clone participates in fewer BarrelRecipes than source.");
+                    }
+
+                    if (!ignored.Contains("CookingRecipe"))
+                    {
+                        int sCook = cookingRecipes.Count(r => RecipeReferencesCode(r, sCode));
+                        int cCook = cookingRecipes.Count(r => RecipeReferencesCode(r, cCode));
+                        if (cCook < sCook)
+                            addIssue("WARN", "recipes_handbook", sCode, cCode, "CookingRecipe.count", sCook.ToString(), cCook.ToString(), "Clone participates in fewer CookingRecipes than source.");
+                    }
+                }
+
+                private static void AuditCloneTransforms(
+                    ICoreClientAPI capi,
+                    CollectibleObject src,
+                    CollectibleObject cln,
+                    string sCode,
+                    string cCode,
+                    HashSet<string> ignored,
+                    Action<string, string, string, string, string, string, string, string> addIssue)
+                {
+                    var sCenter = ComputeShapeCenter(capi, src) ?? new Vec3f(0.5f, 0.5f, 0.5f);
+                    var cCenter = ComputeShapeCenter(capi, cln) ?? new Vec3f(0.5f, 0.5f, 0.5f);
+
+                    var tfChecks = new (string Name, ModelTransform Src, ModelTransform Cln, bool IsHeld)[]
+                    {
+                        ("FpHandTransform", src.FpHandTransform, cln.FpHandTransform, true),
+                        ("TpHandTransform", src.TpHandTransform, cln.TpHandTransform, true),
+                        ("TpOffHandTransform", src.TpOffHandTransform, cln.TpOffHandTransform, true),
+                        ("GuiTransform", src.GuiTransform, cln.GuiTransform, false),
+                        ("GroundTransform", src.GroundTransform, cln.GroundTransform, false)
+                    };
+
+                    foreach (var tf in tfChecks)
+                    {
+                        if (ignored.Contains(tf.Name) || tf.Src == null || tf.Cln == null) continue;
+                        var sMat = tf.IsHeld ? ComputeHeldItemMatrix(tf.Src) : tf.Src.AsMatrix;
+                        var cMat = tf.IsHeld ? ComputeHeldItemMatrix(tf.Cln) : tf.Cln.AsMatrix;
+                        var sWorld = Mat4f.MulWithVec4(sMat, new[] { sCenter.X, sCenter.Y, sCenter.Z, 1f });
+                        var cWorld = Mat4f.MulWithVec4(cMat, new[] { cCenter.X, cCenter.Y, cCenter.Z, 1f });
+                        double dx = cWorld[0] - sWorld[0];
+                        double dy = cWorld[1] - sWorld[1];
+                        double dz = cWorld[2] - sWorld[2];
+                        double drift = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+                        if (drift > 0.01)
+                        {
+                            addIssue("WARN", "transforms", sCode, cCode, tf.Name,
+                                $"({sWorld[0]:0.000},{sWorld[1]:0.000},{sWorld[2]:0.000})",
+                                $"({cWorld[0]:0.000},{cWorld[1]:0.000},{cWorld[2]:0.000})",
+                                $"World-center drift {drift:0.000} exceeds 0.01.");
+                        }
+                    }
+                }
+
+                // Match EntityShapeRenderer.LoadHeldItemModelMatrix order: O * S * (a + T) * RotateByXYZ(aRot + r) * -O
+                private static float[] ComputeHeldItemMatrix(ModelTransform transform)
+                {
+                    var tf = transform.EnsureDefaultValues();
+                    var o = tf.Origin;
+                    var s = tf.ScaleXYZ;
+                    var t = tf.Translation;
+                    var r = tf.Rotation;
+                    const float deg2Rad = (float)(Math.PI / 180.0);
+                    var mat = new Matrixf();
+                    mat.Translate(o.X, o.Y, o.Z)
+                        .Scale(s.X, s.Y, s.Z)
+                        .Translate(t.X, t.Y, t.Z)
+                        .Rotate(r.X * deg2Rad, (-180f + r.Y) * deg2Rad, r.Z * deg2Rad)
+                        .Translate(-o.X, -o.Y, -o.Z);
+                    return mat.Values;
+                }
+
+                private static Vec3f ComputeShapeCenter(ICoreClientAPI capi, CollectibleObject obj)
+                {
+                    var shapeBase = (obj is Block b ? b.Shape : (obj as Item)?.Shape)?.Base;
+                    if (shapeBase == null) return null;
+                    try
+                    {
+                        var shapeLoc = shapeBase.Clone();
+                        if (!shapeLoc.Path.StartsWith("shapes/", StringComparison.OrdinalIgnoreCase))
+                            shapeLoc.Path = "shapes/" + shapeLoc.Path;
+                        if (!shapeLoc.Path.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+                            shapeLoc.Path += ".json";
+                        var shape = Shape.TryGet(capi, shapeLoc);
+                        if (shape?.Elements == null || shape.Elements.Length == 0) return null;
+
+                        double minX = double.MaxValue, minY = double.MaxValue, minZ = double.MaxValue;
+                        double maxX = double.MinValue, maxY = double.MinValue, maxZ = double.MinValue;
+                        foreach (var el in shape.Elements)
+                        {
+                            if (el?.From == null || el.To == null || el.From.Length < 3 || el.To.Length < 3) continue;
+                            minX = Math.Min(minX, Math.Min(el.From[0], el.To[0]));
+                            minY = Math.Min(minY, Math.Min(el.From[1], el.To[1]));
+                            minZ = Math.Min(minZ, Math.Min(el.From[2], el.To[2]));
+                            maxX = Math.Max(maxX, Math.Max(el.From[0], el.To[0]));
+                            maxY = Math.Max(maxY, Math.Max(el.From[1], el.To[1]));
+                            maxZ = Math.Max(maxZ, Math.Max(el.From[2], el.To[2]));
+                        }
+                        if (minX > maxX) return null;
+                        return new Vec3f((float)((minX + maxX) / 32.0), (float)((minY + maxY) / 32.0), (float)((minZ + maxZ) / 32.0));
+                    }
+                    catch { return null; }
+                }
+
+                private static List<object> ReadRecipeList(object regSys, string name)
+                {
+                    var result = new List<object>();
+                    if (regSys == null) return result;
+                    var t = regSys.GetType();
+                    var val = (t.GetField(name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(regSys)
+                            ?? t.GetProperty(name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(regSys));
+                    if (val is System.Collections.IEnumerable en)
+                    {
+                        foreach (var item in en)
+                            if (item != null) result.Add(item);
+                    }
+                    return result;
+                }
+
+                private static bool GridRecipeReferences(GridRecipe r, string code)
+                {
+                    if (r == null) return false;
+                    if (string.Equals(r.Output?.Code?.ToString(), code, StringComparison.OrdinalIgnoreCase)) return true;
+                    if (r.Ingredients != null)
+                    {
+                        foreach (var ing in r.Ingredients.Values)
+                            if (string.Equals(ing?.Code?.ToString(), code, StringComparison.OrdinalIgnoreCase)) return true;
+                    }
+                    return false;
+                }
+
+                private static bool RecipeReferencesCode(object recipe, string code)
+                {
+                    if (recipe == null) return false;
+                    var t = recipe.GetType();
+                    var outObj = t.GetField("Output")?.GetValue(recipe) ?? t.GetProperty("Output")?.GetValue(recipe);
+                    var outCode = outObj?.GetType().GetField("Code")?.GetValue(outObj)?.ToString()
+                               ?? outObj?.GetType().GetProperty("Code")?.GetValue(outObj)?.ToString();
+                    if (string.Equals(outCode, code, StringComparison.OrdinalIgnoreCase)) return true;
+
+                    var ingsObj = t.GetField("Ingredients")?.GetValue(recipe) ?? t.GetProperty("Ingredients")?.GetValue(recipe);
+                    if (ingsObj is System.Collections.IEnumerable en)
+                    {
+                        foreach (var ing in en)
+                        {
+                            if (ing == null) continue;
+                            var it = ing.GetType();
+                            var iCode = (it.GetField("Code")?.GetValue(ing) ?? it.GetProperty("Code")?.GetValue(ing))?.ToString();
+                            if (string.Equals(iCode, code, StringComparison.OrdinalIgnoreCase)) return true;
+                        }
+                    }
+                    return false;
+                }
+
+                private static object GrabScreenshotCrossVersion(ICoreClientAPI capi, int w, int h, bool scaleScreenshot, bool flip)
+                {
+                    var argTypes = new[] { typeof(int), typeof(int), typeof(bool), typeof(bool), typeof(bool) };
+                    var args = new object[] { w, h, scaleScreenshot, flip, false };
+
+                    // Path A: 1.22.x / 1.23.0+ IRenderAPI.GrabScreenshot
+                    var renderMi = capi.Render.GetType().GetMethod("GrabScreenshot", BindingFlags.Instance | BindingFlags.Public, null, argTypes, null);
+                    if (renderMi != null)
+                    {
+                        return renderMi.Invoke(capi.Render, args);
+                    }
+
+                    // Path B: 1.21.x ScreenManager.Platform.GrabScreenshot fallback
+                    var platform = ResolveScreenManagerPlatform(capi);
+                    var platMi = platform.GetType().GetMethod("GrabScreenshot", BindingFlags.Instance | BindingFlags.Public, null, argTypes, null)
+                                 ?? throw new MissingMethodException("Platform.GrabScreenshot(int,int,bool,bool,bool) not found.");
+                    return platMi.Invoke(platform, args);
                 }
 
                 private ItemStack CreateItemStack(string itemCode, string blockCode, int stackSize, string attributesJson)
@@ -2473,10 +3907,20 @@ public static class DebugBridgeModTemplate
                     var stack = new ItemStack(obj, size);
                     if (!string.IsNullOrWhiteSpace(attributesJson))
                     {
-                        var attr = JsonObject.FromJson(attributesJson).ToAttribute();
-                        if (attr is ITreeAttribute tree)
+                        try
                         {
+                            var jObj = JObject.Parse(attributesJson);
+                            var tree = new TreeAttribute();
+                            ApplyJsonToTree(tree, jObj);
                             stack.Attributes = tree;
+                        }
+                        catch (JsonException)
+                        {
+                            var attr = JsonObject.FromJson(attributesJson).ToAttribute();
+                            if (attr is ITreeAttribute tree)
+                            {
+                                stack.Attributes = tree;
+                            }
                         }
                     }
                     return stack;

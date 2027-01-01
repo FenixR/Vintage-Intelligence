@@ -41,6 +41,19 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 dotnet publish (Join-Path $root 'src/VSModToolkit.CLI/VSModToolkit.CLI.csproj') @commonArgs -o $cliOut
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+if (-not $Runtime) {
+    # Keep only Vintage Story desktop RIDs (drops ~45 MB of mobile/exotic e_sqlite3 natives).
+    $keepRids = @('win-x64', 'linux-x64', 'osx-x64', 'osx-arm64')
+    foreach ($outDir in @($mcpOut, $cliOut)) {
+        $runtimesDir = Join-Path $outDir 'runtimes'
+        if (Test-Path $runtimesDir) {
+            Get-ChildItem -Path $runtimesDir -Directory | Where-Object { $_.Name -notin $keepRids } | ForEach-Object {
+                Remove-Item -Recurse -Force $_.FullName
+            }
+        }
+    }
+}
+
 Write-Host "[publish] Staging standalone plugin bundle at $pluginOut..."
 New-Item -ItemType Directory -Force -Path $pluginOut | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $pluginOut 'bin') | Out-Null

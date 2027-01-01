@@ -56,7 +56,7 @@ public sealed class ToolsFormattingTests
         Assert.Contains("fallback note", formatted);
         Assert.Contains("bad\\|msg", formatted);
         Assert.Contains("Did you mean: `FooBar`", formatted);
-        Assert.Contains("Built-In 1.22.7 <-> 1.23.0 Migration Rules", formatted);
+        Assert.Contains("Built-In 1.22.8 <-> 1.23.0 Migration Rules", formatted);
 
         var emptyLive = report with
         {

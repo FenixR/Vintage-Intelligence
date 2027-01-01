@@ -160,6 +160,9 @@ public sealed class DebugBridgeTests : IDisposable
         var profile = _registry.ResolveInstall("test123");
         PreSeedBridgeCache(profile);
 
+        Directory.CreateDirectory(_paths.SandboxClientDataDirectory);
+        File.WriteAllText(Path.Combine(_paths.SandboxClientDataDirectory, "clientsettings.json"), "{}");
+
         var http = new FakeBridgeHttpClient();
         var launcher = new FakeProcessLauncher();
         var s1 = new DebugBridgeSessionService(_registry, _logAnalyzer, _hygiene, http, launcher, _paths);
@@ -243,6 +246,9 @@ public sealed class DebugBridgeTests : IDisposable
         var profile = _registry.ResolveInstall("test123");
         PreSeedBridgeCache(profile);
 
+        Directory.CreateDirectory(_paths.SandboxClientDataDirectory);
+        File.WriteAllText(Path.Combine(_paths.SandboxClientDataDirectory, "clientsettings.json"), "{}");
+
         var http = new FakeBridgeHttpClient();
         var launcher = new FakeProcessLauncher();
         var service = new DebugBridgeSessionService(_registry, _logAnalyzer, _hygiene, http, launcher, _paths);
@@ -322,6 +328,9 @@ public sealed class DebugBridgeTests : IDisposable
     {
         var profile = _registry.ResolveInstall("test123");
         PreSeedBridgeCache(profile);
+
+        Directory.CreateDirectory(_paths.SandboxClientDataDirectory);
+        File.WriteAllText(Path.Combine(_paths.SandboxClientDataDirectory, "clientsettings.json"), "{}");
 
         var http = new FakeBridgeHttpClient();
         var launcher = new FakeProcessLauncher();
@@ -444,6 +453,9 @@ public sealed class DebugBridgeTests : IDisposable
     {
         var profile = _registry.ResolveInstall("test123");
         PreSeedBridgeCache(profile);
+
+        Directory.CreateDirectory(_paths.SandboxClientDataDirectory);
+        File.WriteAllText(Path.Combine(_paths.SandboxClientDataDirectory, "clientsettings.json"), "{}");
 
         var http = new FakeBridgeHttpClient();
         var launcher = new FakeProcessLauncher();
@@ -750,10 +762,99 @@ public sealed class DebugBridgeTests : IDisposable
         var source = DebugBridgeModTemplate.BuildSourceCode();
         Assert.Contains("case \"/screenshot\":", source);
         Assert.Contains("EnumRenderStage.Done", source);
+        Assert.Contains("EnumRenderStage.AfterFinalComposition", source);
+        Assert.Contains("hideGui", source);
         Assert.Contains("GetMethod(\"GrabScreenshot\"", source);
         Assert.Contains("Vintagestory.Client.NoObf.ScreenManager", source);
         Assert.Contains("UnregisterRenderer", source);
         Assert.Contains("bitmap.Save(_outputPath)", source);
+    }
+
+    [Fact]
+    public void ScreenshotCropHelpers_ParseClampAndBuildCenterCropArgs()
+    {
+        var none = DebugBridgeSessionService.ParseRequestedOutputSize(null);
+        Assert.Null(none.Width);
+        Assert.Null(none.Height);
+
+        var square = DebugBridgeSessionService.ParseRequestedOutputSize(new JObject { ["outputWidth"] = 480 });
+        Assert.Equal((480, 480), square);
+
+        var clamped = DebugBridgeSessionService.ParseRequestedOutputSize(new JObject { ["outputWidth"] = 10, ["outputHeight"] = 9999 });
+        Assert.Equal((64, 2160), clamped);
+
+        var args = DebugBridgeSessionService.BuildScreenshotCropArguments("in.png", "out.png", 480, 480);
+        Assert.Contains("scale=480:480:force_original_aspect_ratio=increase,crop=480:480", args);
+        Assert.Contains("\"in.png\"", args);
+        Assert.Contains("\"out.png\"", args);
+    }
+
+    [Fact]
+    public async Task CaptureScreenshot_MissingFfmpegFailsFastWhenOutputSizeRequested()
+    {
+        var profile = _registry.ResolveInstall("test123");
+        PreSeedBridgeCache(profile);
+        Directory.CreateDirectory(_paths.SandboxClientDataDirectory);
+        File.WriteAllText(Path.Combine(_paths.SandboxClientDataDirectory, "clientsettings.json"), "{}");
+
+        var http = new FakeBridgeHttpClient();
+        var launcher = new FakeProcessLauncher();
+        var service = new DebugBridgeSessionService(_registry, _logAnalyzer, _hygiene, http, launcher, _paths);
+        var started = await service.StartSessionAsync(new DebugSessionStartRequest(Mode: "client", Version: "test123", TimeoutSeconds: 20));
+        Assert.True(started.IsSuccess, started.Summary);
+
+        var oldFfmpeg = Environment.GetEnvironmentVariable("VSMOD_FFMPEG_PATH");
+        try
+        {
+            Environment.SetEnvironmentVariable("VSMOD_FFMPEG_PATH", Path.Combine(_tempRoot, "missing-ffmpeg.exe"));
+            var res = await service.CaptureScreenshotAsync(
+                started.SessionId!,
+                Path.Combine(_tempRoot, "out.png"),
+                new JObject { ["hideGui"] = true, ["outputWidth"] = 480, ["outputHeight"] = 480 });
+            Assert.False(res.IsSuccess);
+            Assert.Contains("ffmpeg", res.Summary);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("VSMOD_FFMPEG_PATH", oldFfmpeg);
+            await service.StopSessionAsync(started.SessionId!);
+        }
+    }
+
+    [Fact]
+    public async Task CropScreenshotWithFfmpegAsync_CoversSuccessAndFailurePaths()
+    {
+        var target = Path.Combine(_tempRoot, "shot.png");
+        await File.WriteAllBytesAsync(target, [1, 2, 3, 4]);
+        var baseOk = new DebugSessionActionResult(true, "screenshot", "dbg_1", "ok", new JObject { ["hideGui"] = true });
+
+        var failErr = await DebugBridgeSessionService.CropScreenshotWithFfmpegAsync(
+            "dbg_1", baseOk, target, "ffmpeg", 480, 480,
+            (_, _, _) => Task.FromResult<string?>("boom"), CancellationToken.None);
+        Assert.False(failErr.IsSuccess);
+        Assert.Contains("boom", failErr.Summary);
+
+        var failNoFile = await DebugBridgeSessionService.CropScreenshotWithFfmpegAsync(
+            "dbg_1", baseOk, target, "ffmpeg", 480, 480,
+            (_, _, _) => Task.FromResult<string?>(null), CancellationToken.None);
+        Assert.False(failNoFile.IsSuccess);
+        Assert.Contains("no output file produced", failNoFile.Summary);
+
+        var ok = await DebugBridgeSessionService.CropScreenshotWithFfmpegAsync(
+            "dbg_1", baseOk, target, "ffmpeg", 480, 480,
+            async (_, args, _) =>
+            {
+                var parts = args.Split('"');
+                var outPath = parts[parts.Length - 2];
+                await File.WriteAllBytesAsync(outPath, [9, 8, 7, 6, 5, 4]);
+                return null;
+            },
+            CancellationToken.None);
+        Assert.True(ok.IsSuccess, ok.Summary);
+        Assert.Equal(480, ok.Data?.Value<int>("width"));
+        Assert.Equal(480, ok.Data?.Value<int>("height"));
+        Assert.True(ok.Data?.Value<bool>("cropped"));
+        Assert.Equal(6, new FileInfo(target).Length);
     }
 
     [Theory]
@@ -1148,5 +1249,247 @@ public sealed class DebugBridgeTests : IDisposable
         SandboxSmokeRunnerService.CleanupRunArtifacts(
             "client", Path.Combine(_paths.SandboxRunsDirectory, "ephemeral"), _paths.SandboxClientDataDirectory, "client-persist", keepLogs: false, keepWorld: false);
         Assert.False(File.Exists(saveFile));
+    }
+
+    [Fact]
+    public void DebugBridgeModTemplate_AndToolDescription_ExposeGameplayExpansionHandlers()
+    {
+        var source = DebugBridgeModTemplate.BuildSourceCode();
+        Assert.Contains("ResolveBlockEntityInventory", source);
+        Assert.Contains("IBlockEntityContainer", source);
+        Assert.Contains("InspectContainer", source);
+        Assert.Contains("\"container\" => InspectContainer", source);
+        Assert.Contains("HandleCraftGrid", source);
+        Assert.Contains("case \"craft_grid\":", source);
+        Assert.Contains("HandleMoveSlot", source);
+        Assert.Contains("case \"move_slot\":", source);
+        Assert.Contains("HandleInteractEntity", source);
+        Assert.Contains("case \"interact_entity\":", source);
+        Assert.Contains("HandleAttackEntity", source);
+        Assert.Contains("case \"attack_entity\":", source);
+        Assert.Contains("FindMatchingRecipe", source);
+        Assert.Contains("ActivateSlot", source);
+        Assert.Contains("ReceiveDamage", source);
+
+        var method = typeof(DebugBridgeTools).GetMethod(nameof(DebugBridgeTools.DebugSession))!;
+        var targetParam = method.GetParameters().First(p => p.Name == "target");
+        var desc = targetParam.GetCustomAttributes(typeof(System.ComponentModel.DescriptionAttribute), false)
+            .Cast<System.ComponentModel.DescriptionAttribute>()
+            .Single().Description;
+        foreach (var expected in new[] { "container", "craft_grid", "move_slot", "interact_entity", "attack_entity" })
+        {
+            Assert.Contains(expected, desc);
+        }
+    }
+
+    [Theory]
+    [InlineData("server", "interact:craft_grid", "server")]
+    [InlineData("server", "interact:move_slot", "server")]
+    [InlineData("server", "interact:interact_entity", "server")]
+    [InlineData("server", "interact:attack_entity", "server")]
+    [InlineData("server", "inspect:container", "server")]
+    [InlineData("client", "interact:craft_grid", "client")]
+    [InlineData("multiplayer", "interact:craft_grid", "server")]
+    [InlineData("multiplayer", "interact:move_slot", "server")]
+    [InlineData("multiplayer", "interact:interact_entity", "server")]
+    [InlineData("multiplayer", "interact:attack_entity", "server")]
+    [InlineData("multiplayer", "inspect:container", "server")]
+    public void ResolveTargetPort_RoutesNewGameplayActionsToAuthoritativeSide(string mode, string actionHint, string expectedSide)
+    {
+        var desc = new DebugSessionDescriptor(
+            SessionId: "s1",
+            Pid: 1,
+            CompanionPid: mode == "multiplayer" ? 2 : null,
+            Mode: mode,
+            TargetVersion: "1.23.0",
+            ModId: null,
+            ModSide: null,
+            ServerPort: mode == "client" ? null : 5001,
+            ClientPort: mode == "server" ? null : (mode == "multiplayer" ? 5002 : 5001),
+            Token: "tok",
+            RunDir: _tempRoot,
+            DataPath: _tempRoot,
+            LogPath: _tempRoot,
+            ClientLogPath: null,
+            ClientWorldName: null,
+            CreatedUtc: DateTime.UtcNow,
+            ExpiresAtUtc: DateTime.UtcNow.AddMinutes(5),
+            KeepLogs: false);
+
+        var port = DebugBridgeSessionService.ResolveTargetPort(desc, actionHint, "auto", out var resolvedSide, out var error);
+        Assert.Null(error);
+        Assert.Equal(expectedSide, resolvedSide);
+        Assert.Equal(5001, port);
+    }
+
+    [Fact]
+    public void RecordVideo_ValidatesExtensionsProtectedPathsAndFfmpegArgs()
+    {
+        var profile = _registry.ResolveInstall("test123");
+        Assert.Throws<InvalidOperationException>(() =>
+            DebugBridgeSessionService.ResolveAndValidateVideoPath("dbg_1", Path.Combine(_tempRoot, "clip.avi"), profile));
+        Assert.Throws<InvalidOperationException>(() =>
+            DebugBridgeSessionService.ResolveAndValidateVideoPath("dbg_1", Path.Combine(_fakeGameDir, "clip.mp4"), profile));
+
+        var mp4Path = Path.Combine(_tempRoot, "clip.mp4");
+        var webmPath = Path.Combine(_tempRoot, "clip.webm");
+        Assert.Equal(Path.GetFullPath(mp4Path), DebugBridgeSessionService.ResolveAndValidateVideoPath("dbg_1", mp4Path, profile));
+        Assert.Equal(Path.GetFullPath(webmPath), DebugBridgeSessionService.ResolveAndValidateVideoPath("dbg_1", webmPath, profile));
+        Assert.EndsWith(".mp4", DebugBridgeSessionService.ResolveAndValidateVideoPath("dbg_1", null, profile));
+
+        var mp4Args = DebugBridgeSessionService.BuildFfmpegArguments(_tempRoot, 5.5, mp4Path);
+        Assert.Contains("libx264", mp4Args);
+        Assert.Contains("-framerate 5.5", mp4Args);
+        Assert.Contains("min(1280\\,iw)", mp4Args);
+        var webmArgs = DebugBridgeSessionService.BuildFfmpegArguments(_tempRoot, 5, webmPath, 960);
+        Assert.Contains("libvpx-vp9", webmArgs);
+        Assert.Contains("-framerate 5", webmArgs);
+        Assert.Contains("min(960\\,iw)", webmArgs);
+    }
+
+    [Fact]
+    public void ResolveFfmpegPath_UsesExplicitExistingOverridePathSearchAndReturnsNullWhenMissing()
+    {
+        var fakeExe = Path.Combine(_tempRoot, "fake-ffmpeg.exe");
+        File.WriteAllText(fakeExe, "");
+        Assert.Equal(Path.GetFullPath(fakeExe), DebugBridgeSessionService.ResolveFfmpegPath(fakeExe));
+        Assert.Null(DebugBridgeSessionService.ResolveFfmpegPath(Path.Combine(_tempRoot, "does-not-exist-ffmpeg.exe")));
+
+        var binDir = Path.Combine(_tempRoot, "ffmpeg-bin");
+        Directory.CreateDirectory(binDir);
+        var pathExe = Path.Combine(binDir, OperatingSystem.IsWindows() ? "ffmpeg.cmd" : "ffmpeg");
+        File.WriteAllText(pathExe, "");
+        Assert.Equal(pathExe, DebugBridgeSessionService.ResolveFfmpegPath(null, binDir));
+        Assert.Null(DebugBridgeSessionService.ResolveFfmpegPath(null, Path.Combine(_tempRoot, "empty-dir")));
+    }
+
+    [Fact]
+    public async Task RecordVideo_CoversMissingFfmpegZeroFramesEncodingFailureAndSuccess()
+    {
+        var profile = _registry.ResolveInstall("test123");
+        PreSeedBridgeCache(profile);
+
+        Directory.CreateDirectory(_paths.SandboxClientDataDirectory);
+        File.WriteAllText(Path.Combine(_paths.SandboxClientDataDirectory, "clientsettings.json"), "{}");
+
+        var http = new FakeBridgeHttpClient();
+        var launcher = new FakeProcessLauncher();
+        var service = new DebugBridgeSessionService(_registry, _logAnalyzer, _hygiene, http, launcher, _paths);
+        var started = await service.StartSessionAsync(new DebugSessionStartRequest(Mode: "client", Version: "test123", TimeoutSeconds: 20));
+        Assert.True(started.IsSuccess);
+
+        var prevOverride = Environment.GetEnvironmentVariable("VSMOD_FFMPEG_PATH");
+        try
+        {
+            var outMp4 = Path.Combine(_tempRoot, "encoded.mp4");
+
+            // 1. Missing ffmpeg fails fast before calling /record.
+            Environment.SetEnvironmentVariable("VSMOD_FFMPEG_PATH", Path.Combine(_tempRoot, "missing-ffmpeg.exe"));
+            http.Calls.Clear();
+            var missingRes = await service.RecordVideoAsync(started.SessionId!, outMp4);
+            Assert.False(missingRes.IsSuccess);
+            Assert.Contains("ffmpeg", missingRes.Summary);
+            Assert.Empty(http.Calls);
+
+            // 2. Fake ffmpeg succeeding encodes output and cleans up framesDir.
+            var okScript = Path.Combine(_tempRoot, OperatingSystem.IsWindows() ? "ok-ffmpeg.cmd" : "ok-ffmpeg.sh");
+            File.WriteAllText(okScript, OperatingSystem.IsWindows()
+                ? "@echo off\r\necho encoded> \"" + outMp4 + "\"\r\nexit /b 0\r\n"
+                : "#!/bin/sh\necho encoded > '" + outMp4 + "'\n");
+            Environment.SetEnvironmentVariable("VSMOD_FFMPEG_PATH", okScript);
+
+            http.Handler = (port, method, path, body) =>
+                path == "/record"
+                    ? new DebugBridgeResponse(true, "client", new JObject { ["frameCount"] = 2, ["actualFps"] = 5, ["framesDir"] = "x" }, null, null, null)
+                    : new DebugBridgeResponse(true, "client", new JObject { ["ready"] = true }, null, null, null);
+            var okRes = await service.RecordVideoAsync(started.SessionId!, outMp4);
+            Assert.True(okRes.IsSuccess);
+            Assert.True(File.Exists(outMp4));
+            Assert.Null(okRes.Data?["framesDir"]);
+
+            // 3. Zero frames fails cleanly.
+            http.Handler = (port, method, path, body) =>
+                path == "/record"
+                    ? new DebugBridgeResponse(true, "client", new JObject { ["frameCount"] = 0, ["actualFps"] = 0 }, null, null, null)
+                    : new DebugBridgeResponse(true, "client", new JObject { ["ready"] = true }, null, null, null);
+            var zeroRes = await service.RecordVideoAsync(started.SessionId!, Path.Combine(_tempRoot, "zero.mp4"));
+            Assert.False(zeroRes.IsSuccess);
+            Assert.Contains("No frames", zeroRes.Summary);
+
+            // 4. Failing ffmpeg cleans up partial output file.
+            var failOut = Path.Combine(_tempRoot, "fail.mp4");
+            var failScript = Path.Combine(_tempRoot, OperatingSystem.IsWindows() ? "fail-ffmpeg.cmd" : "fail-ffmpeg.sh");
+            File.WriteAllText(failScript, OperatingSystem.IsWindows()
+                ? "@echo off\r\necho boom 1>&2\r\necho partial> \"" + failOut + "\"\r\nexit /b 2\r\n"
+                : "#!/bin/sh\necho boom >&2\necho partial > '" + failOut + "'\nexit 2\n");
+            Environment.SetEnvironmentVariable("VSMOD_FFMPEG_PATH", failScript);
+            http.Handler = (port, method, path, body) =>
+                path == "/record"
+                    ? new DebugBridgeResponse(true, "client", new JObject { ["frameCount"] = 2, ["actualFps"] = 5 }, null, null, null)
+                    : new DebugBridgeResponse(true, "client", new JObject { ["ready"] = true }, null, null, null);
+            var failRes = await service.RecordVideoAsync(started.SessionId!, failOut);
+            Assert.False(failRes.IsSuccess);
+            Assert.Contains("exit code 2", failRes.Summary);
+            Assert.False(File.Exists(failOut));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("VSMOD_FFMPEG_PATH", prevOverride);
+            await service.StopSessionAsync(started.SessionId!);
+        }
+    }
+
+    [Fact]
+    public void DebugBridgeModTemplate_AndToolDescription_ExposeVideoRecordSupport()
+    {
+        var template = DebugBridgeModTemplate.BuildSourceCode();
+        Assert.Contains("case \"/record\":", template);
+        Assert.Contains("HandleRecordAsync", template);
+        Assert.Contains("MultiFrameCaptureRenderer", template);
+        Assert.Contains("GrabScreenshotCrossVersion", template);
+        Assert.Contains("SetCameraModeOnClient", template);
+        Assert.Contains("targetCameraDistance", template);
+        Assert.Contains("Tppcameradistance", template);
+        Assert.Contains("mouseYaw", template);
+        Assert.Contains("CameraOffset", template);
+        Assert.Contains("SetWindowSizeOnClient", template);
+        Assert.Contains("SetWindowSize", template);
+        Assert.Contains("ResolveScreenManagerPlatform", template);
+
+        var method = typeof(DebugBridgeTools).GetMethod(nameof(DebugBridgeTools.DebugSession));
+        Assert.NotNull(method);
+        var actionParam = method!.GetParameters().Single(p => p.Name == "action");
+        var desc = actionParam.GetCustomAttributes(typeof(System.ComponentModel.DescriptionAttribute), false)
+            .Cast<System.ComponentModel.DescriptionAttribute>().Single().Description;
+        Assert.Contains("record", desc);
+    }
+
+    [Fact]
+    public async Task RecordVideo_RefusesHeadlessServerSession()
+    {
+        var profile = _registry.ResolveInstall("test123");
+        PreSeedBridgeCache(profile);
+
+        Directory.CreateDirectory(_paths.SandboxClientDataDirectory);
+        File.WriteAllText(Path.Combine(_paths.SandboxClientDataDirectory, "clientsettings.json"), "{}");
+
+        var http = new FakeBridgeHttpClient();
+        var launcher = new FakeProcessLauncher();
+        var service = new DebugBridgeSessionService(_registry, _logAnalyzer, _hygiene, http, launcher, _paths);
+
+        var started = await service.StartSessionAsync(new DebugSessionStartRequest(Mode: "server", Version: "test123", TimeoutSeconds: 20));
+        Assert.True(started.IsSuccess);
+        http.Calls.Clear();
+        try
+        {
+            var rec = await service.RecordVideoAsync(started.SessionId!);
+            Assert.False(rec.IsSuccess);
+            Assert.Contains("client bridge", rec.Summary);
+            Assert.Empty(http.Calls);
+        }
+        finally
+        {
+            await service.StopSessionAsync(started.SessionId!);
+        }
     }
 }

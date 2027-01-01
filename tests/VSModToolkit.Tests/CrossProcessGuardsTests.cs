@@ -241,8 +241,11 @@ public sealed class CrossProcessGuardsTests : IDisposable
         Assert.False(waiter.IsCompleted);
         Assert.Contains(notices, n => n.Contains("position 2") && n.Contains("exp_first"));
 
-        // Clear earlier ticket so waiter acquires and reports queuing behind it.
-        File.Delete(earlierTicket);
+        // Clear earlier ticket under the queue lock so waiter polls cannot race File.Delete on Windows.
+        using (CrossProcessFileLock.Acquire(Path.Combine(locksDir, ".queue.lock"), TimeSpan.FromSeconds(5)))
+        {
+            File.Delete(earlierTicket);
+        }
         using var acquired = await waiter;
         Assert.Contains("exp_first", acquired.FormatWaitNote());
     }

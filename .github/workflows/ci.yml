@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  push:
+    branches: [master, dev]
+  pull_request:
+    branches: [master, dev]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Restore
+        run: dotnet restore VSModToolkit.slnx
+
+      - name: Build
+        run: dotnet build VSModToolkit.slnx --configuration Release --no-restore --nologo
+
+      - name: Test
+        run: dotnet test VSModToolkit.slnx --configuration Release --no-build --nologo

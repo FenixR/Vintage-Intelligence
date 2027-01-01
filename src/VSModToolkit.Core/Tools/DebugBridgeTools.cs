@@ -10,10 +10,39 @@ namespace VSModToolkit.Core.Tools;
 [McpServerToolType]
 public sealed class DebugBridgeTools(DebugBridgeSessionService service)
 {
+    [McpServerTool(Name = "vs_audit_clone_parity", Title = "Audit Cloned Variant Parity (Client Runtime)")]
+    [Description("Run a generic 5-category client-side clone-parity audit (textures/atlases, translations, property parity & unrewritten target codes, recipes/handbook, hand transform centering) on any registered VS version and mod combo, writing a YAML+Markdown report.")]
+    public async Task<string> AuditCloneParity(
+        [Description("Target mod domain(s) to audit, comma-separated (e.g. 'wildwildcrops').")]
+        string modDomain,
+        [Description("Optional active client debug session ID (if omitted, starts and stops a temporary client session automatically).")]
+        string? sessionId = null,
+        [Description("Optional path to target mod folder or .zip to stage when sessionId is omitted.")]
+        string? modPath = null,
+        [Description("Registered VS version ID or alias (defaults to the active default install).")]
+        string? version = null,
+        [Description("Optional comma-separated extra mod folders or .zip paths to load alongside the session.")]
+        string? extraModPathsCsv = null,
+        [Description("Optional path to explicit clone-map JSON array ([{source, clone, tier?, expectedScale?, expectedNutritionMul?, ignoredFields?}]).")]
+        string? cloneMapPath = null,
+        [Description("Optional regex fallback for auto-discovering clones when cloneMapPath is omitted.")]
+        string? autoPattern = null,
+        [Description("Optional output directory for the Markdown report (defaults to <cwd>/reports/).")]
+        string? outputDir = null,
+        [Description("Startup readiness timeout in seconds when starting a temporary client session (30-600, default 180).")]
+        int timeoutSeconds = 180,
+        [Description("Cancellation token for aborting the operation.")]
+        CancellationToken cancellationToken = default)
+    {
+        var result = await service.AuditCloneParityAsync(
+            modDomain, sessionId, modPath, version, extraModPathsCsv, cloneMapPath, autoPattern, outputDir, timeoutSeconds, cancellationToken).ConfigureAwait(false);
+        return FormatResult(result);
+    }
+
     [McpServerTool(Name = "vs_debug_session", Title = "Interactive Vintage Story Sandbox Debug Session")]
     [Description("Start, inspect, interact with, probe tooltips, read live logs from, and stop an isolated loopback Vintage Story debug session (server default, client, or multiplayer).")]
     public async Task<string> DebugSession(
-        [Description("Action to perform: start, status, exec, inspect, probe_tooltip, interact, wait_ticks, screenshot, logs, or stop.")]
+        [Description("Action to perform: start, status, exec, inspect, probe_tooltip, interact, wait_ticks, screenshot, record, logs, or stop.")]
         string action,
         [Description("Active session ID returned by action='start' (required for all actions except start).")]
         string? sessionId = null,
@@ -27,9 +56,9 @@ public sealed class DebugBridgeTools(DebugBridgeSessionService service)
         string side = "auto",
         [Description("Slash command or chat message for action='exec'.")]
         string? command = null,
-        [Description("Target for action='inspect' (world, player, block, entities, weather, inventory, recipes, codes) or kind for action='interact' (spawn_item, give_item, drop_active, held_interact, set_block, break_block, insert_slot, set_active_slot, interact_block, teleport, look_at, set_block_entity_attr, list_guis, close_guis, read_gui, click_button, confirm_character, open_gui, trigger_hotkey).")]
+        [Description("Target for action='inspect' (world, player, block, entities, weather, inventory, container, recipes, codes) or kind for action='interact' (spawn_item, give_item, drop_active, held_interact, set_block, break_block, insert_slot, move_slot, craft_grid, interact_entity, attack_entity, set_active_slot, interact_block, teleport, look_at, set_block_entity_attr, list_guis, close_guis, read_gui, click_button, confirm_character, open_gui, trigger_hotkey, set_camera_mode, set_window_size).")]
         string? target = null,
-        [Description("Optional JSON object string with action-specific parameters (e.g. coordinates, itemCode, stackSize, attributesJson, holdDurationMs for held_interact, ticks & timeoutMs for wait_ticks, withDebugInfo).")]
+        [Description("Optional JSON object string with action-specific parameters (e.g. coordinates, itemCode, stackSize, attributesJson, holdDurationMs for held_interact, ticks & timeoutMs for wait_ticks, hideGui/outputWidth/outputHeight for screenshot, durationSeconds/fps/outputPath for record, mode/distance/fovDegrees/yaw/pitch/offsetX/Y/Z for set_camera_mode, width/height for set_window_size, withDebugInfo).")]
         string? payloadJson = null,
         [Description("Also add the install's configured modPaths via --addModPath (default false).")]
         bool includeInstalledModpack = false,
@@ -59,7 +88,7 @@ public sealed class DebugBridgeTools(DebugBridgeSessionService service)
             includeInstalledModpack, extraModPathsCsv, buildCode, keepLogs, timeoutSeconds,
             maxLifetimeSeconds, autoOpClient, worldName, cancellationToken).ConfigureAwait(false);
         return result is null
-            ? $"ERROR: Unsupported action '{action}'. Use start, status, exec, inspect, probe_tooltip, interact, wait_ticks, screenshot, logs, or stop."
+            ? $"ERROR: Unsupported action '{action}'. Use start, status, exec, inspect, probe_tooltip, interact, wait_ticks, screenshot, record, logs, or stop."
             : FormatResult(result);
     }
 
@@ -115,6 +144,7 @@ public sealed class DebugBridgeTools(DebugBridgeSessionService service)
             ["interact"] = () => DispatchInteractAsync(sid, target, payload, side, cancellationToken),
             ["wait_ticks"] = () => Wrap(service.WaitTicksAsync(sid, payload?.Value<int?>("ticks") ?? 10, side, cancellationToken, payload?.Value<int?>("timeoutMs"))),
             ["screenshot"] = () => Wrap(service.CaptureScreenshotAsync(sid, payload?.Value<string>("outputPath"), payload, cancellationToken)),
+            ["record"] = () => Wrap(service.RecordVideoAsync(sid, payload?.Value<string>("outputPath"), payload, cancellationToken)),
             ["logs"] = () => Task.FromResult<DebugSessionActionResult?>(service.GetLogs(sid)),
             ["stop"] = () => Wrap(service.StopSessionAsync(sid, cancellationToken))
         };

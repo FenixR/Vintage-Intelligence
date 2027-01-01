@@ -35,7 +35,7 @@ public sealed class McpAndCliParityTests : IDisposable
             .Where(x => x.Attr is not null)
             .ToList();
 
-        Assert.Equal(15, expectedTools.Count);
+        Assert.Equal(16, expectedTools.Count);
 
         var discovered = CliRunner.DiscoverTools(coreAssembly);
         Assert.Equal(expectedTools.Count, discovered.Count);

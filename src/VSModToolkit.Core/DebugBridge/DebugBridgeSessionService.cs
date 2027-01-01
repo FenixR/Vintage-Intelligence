@@ -409,6 +409,102 @@ public sealed class DebugBridgeSessionService
     public Task<DebugSessionActionResult> InspectAsync(string sessionId, string target, JObject? payload = null, string side = "auto", CancellationToken cancellationToken = default) =>
         DispatchTargetPostAsync(sessionId, "inspect", "/inspect", "target", target, payload, side, cancellationToken);
 
+    public async Task<DebugSessionActionResult> AuditCloneParityAsync(
+        string modDomain,
+        string? sessionId = null,
+        string? modPath = null,
+        string? version = null,
+        string? extraModPathsCsv = null,
+        string? cloneMapPath = null,
+        string? autoPattern = null,
+        string? outputDir = null,
+        int timeoutSeconds = 180,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(modDomain))
+            return new DebugSessionActionResult(false, "audit_clone_parity", sessionId ?? "", "'modDomain' is required.");
+
+        var effectivePattern = string.IsNullOrWhiteSpace(autoPattern)
+            ? CloneParityPairMatcher.DefaultAutoPattern
+            : autoPattern.Trim();
+        if (!CloneParityPairMatcher.IsValidAutoPattern(effectivePattern, out var rxError))
+            return new DebugSessionActionResult(false, "audit_clone_parity", sessionId ?? "", $"Invalid autoPattern regex: {rxError}");
+
+        IReadOnlyList<CloneMapEntry> cloneMap;
+        try
+        {
+            cloneMap = CloneParityPairMatcher.LoadCloneMap(cloneMapPath);
+        }
+        catch (Exception ex)
+        {
+            return new DebugSessionActionResult(false, "audit_clone_parity", sessionId ?? "", ex.Message);
+        }
+
+        var startedTemp = false;
+        var activeSid = sessionId?.Trim() ?? "";
+        try
+        {
+            if (string.IsNullOrEmpty(activeSid))
+            {
+                var extraMods = string.IsNullOrWhiteSpace(extraModPathsCsv)
+                    ? null
+                    : extraModPathsCsv.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                var startRes = await StartSessionAsync(
+                    new DebugSessionStartRequest(modPath, version, "client", false, extraMods, true, false, Math.Clamp(timeoutSeconds, 30, 600), 600, false, null),
+                    cancellationToken).ConfigureAwait(false);
+                if (!startRes.IsSuccess || string.IsNullOrWhiteSpace(startRes.SessionId))
+                    return new DebugSessionActionResult(false, "audit_clone_parity", "", $"Failed to start temporary client session: {startRes.Summary}");
+                activeSid = startRes.SessionId;
+                startedTemp = true;
+            }
+
+            var body = new JObject
+            {
+                ["modDomain"] = modDomain.Trim(),
+                ["autoPattern"] = effectivePattern,
+                ["timeoutMs"] = 60_000
+            };
+            if (cloneMap.Count > 0)
+            {
+                body["cloneMap"] = JArray.FromObject(cloneMap);
+            }
+
+            var auditRes = await DispatchBridgePostAsync(
+                activeSid, "audit_clone_parity", "/audit_clone_parity", "client", body, cancellationToken,
+                actionHint: "audit_clone_parity", httpTimeout: TimeSpan.FromSeconds(75)).ConfigureAwait(false);
+            if (!auditRes.IsSuccess || auditRes.Data is not JObject dataObj)
+                return auditRes;
+
+            var report = CloneParityPairMatcher.ParseBridgeReport(modDomain.Trim(), dataObj);
+            var reportPath = CloneParityReportFormatter.ResolveReportPath(outputDir, report.ModDomain, report.VsVersion, DateTime.UtcNow);
+            await File.WriteAllTextAsync(reportPath, CloneParityReportFormatter.FormatMarkdown(report), new System.Text.UTF8Encoding(false), cancellationToken).ConfigureAwait(false);
+
+            var payload = new JObject
+            {
+                ["reportPath"] = reportPath,
+                ["vsVersion"] = report.VsVersion,
+                ["pairsAudited"] = report.PairsAudited,
+                ["countsBySeverity"] = JObject.FromObject(report.CountsBySeverity),
+                ["countsByCategory"] = JObject.FromObject(report.CountsByCategory),
+                ["issueCount"] = report.Issues.Count
+            };
+
+            return new DebugSessionActionResult(
+                true,
+                "audit_clone_parity",
+                activeSid,
+                $"Audited {report.PairsAudited} clone pair(s) on {report.VsVersion}: {report.CountsBySeverity["ERROR"]} error(s), {report.CountsBySeverity["WARN"]} warning(s), {report.CountsBySeverity["INFO"]} info. Report: {reportPath}",
+                payload);
+        }
+        finally
+        {
+            if (startedTemp && !string.IsNullOrEmpty(activeSid))
+            {
+                try { await StopSessionAsync(activeSid, CancellationToken.None).ConfigureAwait(false); } catch { }
+            }
+        }
+    }
+
     public Task<DebugSessionActionResult> ProbeTooltipAsync(string sessionId, JObject? payload = null, string side = "auto", CancellationToken cancellationToken = default) =>
         DispatchBridgePostAsync(sessionId, "probe_tooltip", "/probe_tooltip", side, payload ?? new JObject(), cancellationToken);
 
@@ -536,26 +632,302 @@ public sealed class DebugBridgeSessionService
             return new DebugSessionActionResult(false, "screenshot", sessionId, ex.Message);
         }
 
+        if (!TryPrepareScreenshotCrop(sessionId, options, out var cropWidth, out var cropHeight, out var ffmpegPath, out var cropError))
+            return cropError!;
+
         var body = options is null ? new JObject() : (JObject)options.DeepClone();
         body["outputPath"] = targetPath;
 
         var resp = await _httpClient.SendAsync(desc.ClientPort.Value, desc.Token, "POST", "/screenshot", body, TimeSpan.FromSeconds(20), cancellationToken).ConfigureAwait(false);
-        return ToActionResult("screenshot", sessionId, "client", resp);
+        var result = ToActionResult("screenshot", sessionId, "client", resp);
+        if (!result.IsSuccess || ffmpegPath is null)
+            return result;
+
+        return await CropScreenshotWithFfmpegAsync(sessionId, result, targetPath, ffmpegPath, cropWidth!.Value, cropHeight!.Value, RunFfmpegAsync, cancellationToken).ConfigureAwait(false);
     }
 
-    internal static string ResolveAndValidateScreenshotPath(string sessionId, string? outputPath, VsInstallProfile? profile)
+    private static bool TryPrepareScreenshotCrop(
+        string sessionId,
+        JObject? options,
+        out int? width,
+        out int? height,
+        out string? ffmpegPath,
+        out DebugSessionActionResult? failure)
     {
+        (width, height) = ParseRequestedOutputSize(options);
+        ffmpegPath = null;
+        failure = null;
+        if (!width.HasValue)
+            return true;
+
+        ffmpegPath = ResolveFfmpegPath();
+        if (ffmpegPath is not null)
+            return true;
+
+        failure = new DebugSessionActionResult(
+            false,
+            "screenshot",
+            sessionId,
+            "outputWidth/outputHeight cropping requires ffmpeg on PATH (or VSMOD_FFMPEG_PATH). Install it with 'winget install --id Gyan.FFmpeg -e' or rerun scripts/setup.ps1 -InstallFfmpeg.");
+        return false;
+    }
+
+    internal static (int? Width, int? Height) ParseRequestedOutputSize(JObject? options)
+    {
+        var reqW = options?.Value<int?>("outputWidth");
+        var reqH = options?.Value<int?>("outputHeight");
+        if (!reqW.HasValue && !reqH.HasValue)
+            return (null, null);
+
+        var w = Math.Clamp(reqW ?? reqH!.Value, 64, 2160);
+        var h = Math.Clamp(reqH ?? reqW!.Value, 64, 2160);
+        return (w, h);
+    }
+
+    internal static string BuildScreenshotCropArguments(string inputPath, string outputPath, int width, int height)
+    {
+        var filter = $"scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height}";
+        return $"-y -i \"{inputPath}\" -vf \"{filter}\" -frames:v 1 \"{outputPath}\"";
+    }
+
+    internal static async Task<DebugSessionActionResult> CropScreenshotWithFfmpegAsync(
+        string sessionId,
+        DebugSessionActionResult captureResult,
+        string targetPath,
+        string ffmpegPath,
+        int width,
+        int height,
+        Func<string, string, CancellationToken, Task<string?>> runner,
+        CancellationToken cancellationToken)
+    {
+        var tempPath = $"{targetPath}.tmp_{Guid.NewGuid():N}.png";
+        try
+        {
+            var err = await runner(ffmpegPath, BuildScreenshotCropArguments(targetPath, tempPath, width, height), cancellationToken).ConfigureAwait(false);
+            if (err is not null || !File.Exists(tempPath))
+                return new DebugSessionActionResult(false, "screenshot", sessionId, $"ffmpeg crop/scale failed: {err ?? "no output file produced"}");
+
+            File.Move(tempPath, targetPath, overwrite: true);
+            var bytes = new FileInfo(targetPath).Length;
+            var data = captureResult.Data is JObject obj ? (JObject)obj.DeepClone() : new JObject();
+            data["path"] = targetPath;
+            data["width"] = width;
+            data["height"] = height;
+            data["bytes"] = bytes;
+            data["cropped"] = true;
+            return new DebugSessionActionResult(true, "screenshot", sessionId, $"Captured and center-cropped screenshot to '{targetPath}' ({width}x{height}, {bytes} bytes).", data);
+        }
+        finally
+        {
+            try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+        }
+    }
+
+    public async Task<DebugSessionActionResult> RecordVideoAsync(
+        string sessionId,
+        string? outputPath = null,
+        JObject? options = null,
+        CancellationToken cancellationToken = default)
+    {
+        var (desc, err) = LoadLiveDescriptor(sessionId);
+        if (desc is null)
+            return new DebugSessionActionResult(false, "record", sessionId, err!);
+
+        if (!TryValidateVideoRequest(desc, sessionId, outputPath, out var ffmpegPath, out var targetPath, out var failResult))
+            return failResult!;
+
+        double durationSeconds = Math.Clamp(options?.Value<double?>("durationSeconds") ?? 10.0, 0.5, 60.0);
+        bool keepFrames = options?.Value<bool?>("keepFrames") ?? false;
+        int maxWidth = Math.Clamp(options?.Value<int?>("width") ?? 1280, 160, 3840);
+        var framesDir = CreateTempFramesDirectory(targetPath);
+
+        try
+        {
+            var body = options is null ? new JObject() : (JObject)options.DeepClone();
+            body["framesDir"] = framesDir;
+            body["durationSeconds"] = durationSeconds;
+            var resp = await _httpClient.SendAsync(desc.ClientPort!.Value, desc.Token, "POST", "/record", body, TimeSpan.FromSeconds(durationSeconds + 30.0), cancellationToken).ConfigureAwait(false);
+            var captureResult = ToActionResult("record", sessionId, "client", resp);
+            return captureResult.IsSuccess && captureResult.Data is JObject captureData
+                ? await EncodeCapturedFramesAsync(sessionId, captureData, framesDir, targetPath, ffmpegPath, maxWidth, keepFrames, cancellationToken).ConfigureAwait(false)
+                : captureResult;
+        }
+        finally
+        {
+            TryDeleteDirectory(framesDir, keepFrames);
+        }
+    }
+
+    private bool TryValidateVideoRequest(
+        DebugSessionDescriptor desc,
+        string sessionId,
+        string? outputPath,
+        out string ffmpegPath,
+        out string targetPath,
+        out DebugSessionActionResult? failure)
+    {
+        ffmpegPath = "";
+        targetPath = "";
+        if (string.Equals(desc.Mode, "server", StringComparison.OrdinalIgnoreCase) || !desc.ClientPort.HasValue)
+        {
+            failure = new DebugSessionActionResult(false, "record", sessionId, "record requires a client bridge (mode='client' or 'multiplayer').");
+            return false;
+        }
+
+        var resolvedFfmpeg = ResolveFfmpegPath();
+        if (resolvedFfmpeg is null)
+        {
+            failure = new DebugSessionActionResult(false, "record", sessionId, "ffmpeg was not found on PATH (or VSMOD_FFMPEG_PATH). Install it with 'winget install --id Gyan.FFmpeg -e' or rerun scripts/setup.ps1 -InstallFfmpeg.");
+            return false;
+        }
+
+        VsInstallProfile? profile = null;
+        try { profile = _registry.ResolveInstall(desc.TargetVersion); }
+        catch { /* Fall back to OS-level protected-path checks. */ }
+
+        try
+        {
+            targetPath = ResolveAndValidateVideoPath(sessionId, outputPath, profile);
+            ffmpegPath = resolvedFfmpeg;
+            failure = null;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            failure = new DebugSessionActionResult(false, "record", sessionId, ex.Message);
+            return false;
+        }
+    }
+
+    private static string CreateTempFramesDirectory(string targetPath)
+    {
+        var targetDir = Path.GetDirectoryName(targetPath) ?? Directory.GetCurrentDirectory();
+        Directory.CreateDirectory(targetDir);
+        var framesDir = Path.Combine(targetDir, $".vsmod_frames_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(framesDir);
+        return framesDir;
+    }
+
+    private static void TryDeleteDirectory(string path, bool keep)
+    {
+        if (keep || !Directory.Exists(path)) return;
+        try { Directory.Delete(path, recursive: true); } catch { }
+    }
+
+    private static async Task<DebugSessionActionResult> EncodeCapturedFramesAsync(
+        string sessionId,
+        JObject captureData,
+        string framesDir,
+        string targetPath,
+        string ffmpegPath,
+        int maxWidth,
+        bool keepFrames,
+        CancellationToken cancellationToken)
+    {
+        int frameCount = captureData.Value<int?>("frameCount") ?? 0;
+        if (frameCount <= 0)
+            return new DebugSessionActionResult(false, "record", sessionId, "No frames were captured during recording.");
+
+        double actualFps = Math.Max(0.5, captureData.Value<double?>("actualFps") ?? 5.0);
+        var encodeError = await RunFfmpegAsync(ffmpegPath, BuildFfmpegArguments(framesDir, actualFps, targetPath, maxWidth), cancellationToken).ConfigureAwait(false);
+        if (encodeError is not null)
+        {
+            try { if (File.Exists(targetPath)) File.Delete(targetPath); } catch { }
+            return new DebugSessionActionResult(false, "record", sessionId, $"ffmpeg encoding failed: {encodeError}");
+        }
+
+        var bytes = new FileInfo(targetPath).Length;
+        var data = (JObject)captureData.DeepClone();
+        data["path"] = targetPath;
+        data["bytes"] = bytes;
+        data["ffmpegPath"] = ffmpegPath;
+        if (!keepFrames) data.Remove("framesDir");
+        return new DebugSessionActionResult(true, "record", sessionId, $"Recorded {frameCount} frames to '{targetPath}' ({bytes} bytes).", data);
+    }
+
+    internal static string? ResolveFfmpegPath(string? overridePath = null, string? pathEnvOverride = null)
+    {
+        var candidate = overridePath ?? Environment.GetEnvironmentVariable("VSMOD_FFMPEG_PATH");
+        if (!string.IsNullOrWhiteSpace(candidate))
+            return File.Exists(candidate) ? Path.GetFullPath(candidate) : null;
+
+        var pathEnv = pathEnvOverride ?? Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
+        var exeNames = OperatingSystem.IsWindows() ? new[] { "ffmpeg.exe", "ffmpeg.cmd", "ffmpeg" } : new[] { "ffmpeg" };
+        return FindExecutableOnPath(pathEnv, exeNames);
+    }
+
+    private static string? FindExecutableOnPath(string pathEnv, string[] exeNames)
+    {
+        foreach (var dir in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var found = exeNames.Select(exe => Path.Combine(dir, exe)).FirstOrDefault(File.Exists);
+            if (found is not null) return found;
+        }
+        return null;
+    }
+
+    internal static string BuildFfmpegArguments(string framesDir, double fps, string outputPath, int maxWidth = 1280)
+    {
+        var inputPattern = Path.Combine(framesDir, "frame_%05d.png");
+        var fpsStr = fps.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+        var scaleFilter = $"scale=trunc(min({maxWidth}\\,iw)/2)*2:trunc(ow/a/2)*2";
+        return outputPath.EndsWith(".webm", StringComparison.OrdinalIgnoreCase)
+            ? $"-y -framerate {fpsStr} -i \"{inputPattern}\" -vf \"{scaleFilter}\" -c:v libvpx-vp9 -pix_fmt yuv420p \"{outputPath}\""
+            : $"-y -framerate {fpsStr} -i \"{inputPattern}\" -vf \"{scaleFilter}\" -c:v libx264 -pix_fmt yuv420p -movflags +faststart \"{outputPath}\"";
+    }
+
+    private static async Task<string?> RunFfmpegAsync(string ffmpegPath, string arguments, CancellationToken cancellationToken)
+    {
+        using var proc = new Process
+        {
+            StartInfo = new ProcessStartInfo
+            {
+                FileName = ffmpegPath,
+                Arguments = arguments,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            }
+        };
+        if (!proc.Start())
+            return "Failed to start ffmpeg process.";
+
+        var stderrTask = proc.StandardError.ReadToEndAsync(cancellationToken);
+        var stdoutTask = proc.StandardOutput.ReadToEndAsync(cancellationToken);
+        await proc.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+        var stderr = await stderrTask.ConfigureAwait(false);
+        _ = await stdoutTask.ConfigureAwait(false);
+        return proc.ExitCode == 0 ? null : $"exit code {proc.ExitCode}: {stderr.Trim()}";
+    }
+
+    internal static string ResolveAndValidateScreenshotPath(string sessionId, string? outputPath, VsInstallProfile? profile) =>
+        ResolveAndValidateMediaPath(sessionId, outputPath, profile, "vs-screenshots", "Screenshot", ".png");
+
+    internal static string ResolveAndValidateVideoPath(string sessionId, string? outputPath, VsInstallProfile? profile) =>
+        ResolveAndValidateMediaPath(sessionId, outputPath, profile, "vs-videos", "Video", ".mp4", ".webm");
+
+    private static string ResolveAndValidateMediaPath(
+        string sessionId,
+        string? outputPath,
+        VsInstallProfile? profile,
+        string defaultFolder,
+        string label,
+        params string[] allowedExtensions)
+    {
+        var defaultExt = allowedExtensions[0];
         var target = string.IsNullOrWhiteSpace(outputPath)
             ? Path.Combine(
                 Directory.GetCurrentDirectory(),
                 "temp",
-                "vs-screenshots",
-                $"{ToolkitPaths.SanitizeVersionId(sessionId)}_{DateTime.UtcNow:yyyyMMdd_HHmmss}.png")
+                defaultFolder,
+                $"{ToolkitPaths.SanitizeVersionId(sessionId)}_{DateTime.UtcNow:yyyyMMdd_HHmmss}{defaultExt}")
             : Path.GetFullPath(outputPath.Trim());
 
-        if (!target.EndsWith(".png", StringComparison.OrdinalIgnoreCase))
+        if (!allowedExtensions.Any(ext => target.EndsWith(ext, StringComparison.OrdinalIgnoreCase)))
         {
-            throw new InvalidOperationException($"Screenshot outputPath '{target}' must end with '.png'.");
+            var extList = string.Join(" or ", allowedExtensions.Select(e => $"'{e}'"));
+            throw new InvalidOperationException($"{label} outputPath '{target}' must end with {extList}.");
         }
 
         var targetDir = Path.GetDirectoryName(target) ?? target;
@@ -668,7 +1040,10 @@ public sealed class DebugBridgeSessionService
         "interact:held_interact", "interact:set_active_slot", "interact:look_at",
         "interact:list_guis", "interact:close_guis", "interact:read_gui",
         "interact:click_button", "interact:confirm_character", "interact:open_gui",
-        "interact:trigger_hotkey"
+        "interact:trigger_hotkey",
+        "interact:set_camera_mode",
+        "interact:set_window_size",
+        "audit_clone_parity"
     };
 
     internal static int? ResolveTargetPort(DebugSessionDescriptor desc, string actionHint, string side, out string resolvedSide, out string? error)

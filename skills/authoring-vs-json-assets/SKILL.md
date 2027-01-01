@@ -15,16 +15,10 @@ Inspect live vanilla or mod assets with `vs_search_assets` and `vs_read_asset` b
 | **Relaxed JSON (`BR-02`)** | Vintage Story parses `.json` via `Newtonsoft.Json` (unquoted keys, `//` comments, trailing commas are valid). Never reject target files with strict RFC 8259 parsers. |
 | **`*byType` Ordering (`BR-06`)** | First-match wins top-to-bottom. Specific patterns (`"*-meteoriciron"`) MUST precede catch-all `"*"`. |
 | **Variant Explosion** | Cap multi-group `variantgroups` combinations using `allowedVariants` or `skipVariants`. |
-| **1.23 Armor & Wearables** | `ItemWearable` is `[Obsolete]`. Omit `"class": "ItemWearable"`; attach `behaviors`: `Wearable` + `ArmorBitStats` (`protectionModifiers` -> `protectionTiersByType` using `BluntAttack`, `SlashingAttack`, `Tearing`, `PiercingAttack`). Read `survival:itemtypes/wearable/seraph/armor.json` via `vs_read_asset` for exact keys. |
-| **1.23 Entity `multiply`** | Prefix every entry in `requiresNearbyEntityCodes`, `spawnEntityCodes`, and `spawnEntityCode` with an explicit `<domain>:` (e.g. `"game:wolf-male"`). 1.23 defaults omitted domains to the entity's own mod domain, not `game:`. |
-| **1.23 `$type` Assets** | For `abilities/*.json` and `statetrees/*.json`, verify concrete `*Definition` `$type` names with `vs_search_api`. |
-| **Localization (`lang/en.json`)** | Add English keys for items/blocks, creative tabs (`tabname-<modid>`), meal ingredients (`meal-ingredient-*`), and pie fillings (`pie-single-*` / `recipeingredient-*`). |
-| **Creative Tab & Handbook** | Put mod items in a localized `creativeinventory` tab (`tabname-<modid>`). Add handbook guides for multi-step recipes and verify tooltip claims match real stats. |
-| **Vanilla Parity** | When copying/varianting vanilla items, check every touchpoint: interactions (right-click plant/fill), on-hand animations, colors/tints, and recipes (pot/pie/flour/bread/quern/barrel/juice). |
 
 ## VS-Extended `JsonPatch` (`assets/<modid>/patches/*.json`)
 
-Root is a JSON array of patch objects targeting raw, unexpanded source files (`"file": "<domain>:<path>.json"`):
+Root is a JSON array targeting raw, unexpanded source files (`"file": "<domain>:<path>.json"`):
 
 ```json
 [
@@ -39,11 +33,16 @@ Root is a JSON array of patch objects targeting raw, unexpanded source files (`"
 ```
 
 - **Ops:** `add`, `addmerge`, `addeach`, `remove`, `replace`, `copy`, `move` (with `fromPath`).
-- **Gating:** Use `"dependsOn": [{ "modid": "<id>" }]` (optional `"invert": true`), `"side"` (omit on shared stats like `miningSpeedByType`), or `"condition": { "when": "<worldConfig>", "isValue": "<val>" }`.
-- **Full-file compat overrides:** Place overrides under `assets/<modid>/compatibility/<otherModId>/...` (loaded only when `<otherModId>` is active).
+- **Gating:** `"dependsOn": [{ "modid": "<id>" }]` (optional `"invert": true`), `"side"` (omit on shared stats), or `"condition": { "when": "<worldConfig>", "isValue": "<val>" }`.
+- **Compat overrides:** Place full-file overrides under `assets/<modid>/compatibility/<otherModId>/...`.
+
+## References (Load on Demand)
+
+- [references/schemas-and-recipes.md](references/schemas-and-recipes.md) — 1.23 armor/wearables, entity `multiply`, `$type` data assets, `lang/en.json`, creative tabs, handbook, and downstream recipe parity.
+- [references/visual-assets-guide.md](references/visual-assets-guide.md) — `TextureSource` crashes, shapes/Z-fighting/unshaded flags, hand/GUI/ground transforms, colors, tints, and `lightHsv`.
 
 ## Mandatory Verification Gate
 
-Before finishing any Tier 1–3 change:
-1. Run `vs_validate_mod` (`BR-02` relaxed JSON, `BR-06` `*byType` reachability, variant explosion, 1.23 `multiply` & `$type` checks).
-2. Run `vs_simulate_patches` (pass `includeInstalledModpack: true` when targeting a modpack) to verify exact diffs and zero load-order collisions.
+1. Run `vs_validate_mod` (`BR-02`, `BR-06`, variant explosion, 1.23 `multiply` & `$type`, lang/tab checks).
+2. Run `vs_simulate_patches` (`includeInstalledModpack: true` for modpacks) to verify diffs and zero load-order collisions.
+3. Run a live client visual/gameplay check (`vs_debug_session` screenshot) before claiming visual assets look right.

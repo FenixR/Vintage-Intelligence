@@ -182,6 +182,8 @@ public sealed partial class ModValidatorService(
                 norm, root, diagnostics,
                 propRef => ResolveWorldPropertyVariantCount(propRef, assetDomain, modId, modWorldProps, profile, worldPropCache));
             CheckMissingAssetReferences(norm, root, modId, modAssets, profile, diagnostics);
+            CheckUnrewrittenCloneTargets(norm, root, assetDomain, diagnostics);
+            CheckInPieProperties(norm, root, diagnostics);
         }
 
         if (IsAssetCategory(norm, "entities"))
@@ -189,6 +191,94 @@ public sealed partial class ModValidatorService(
 
         if (IsAssetCategory(norm, "abilities") || IsAssetCategory(norm, "statetrees"))
             CheckDollarTypes(norm, root, profile, modDefinedTypes, diagnostics);
+    }
+
+    private static readonly Regex CloneCodeRegex = new(
+        @"^(?<kind>[a-z]+)-(?<tier>wild|superb)-(?<rest>.+)$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    internal static void CheckInPieProperties(
+        string relPath,
+        JToken root,
+        List<ValidationDiagnostic> diagnostics)
+    {
+        if (root is not JObject obj) return;
+        var pieTex = obj["attributes"]?["inPieProperties"]?["texture"];
+        if (pieTex is JObject)
+        {
+            diagnostics.Add(new ValidationDiagnostic(
+                "PIE-TEXTURE-OBJECT",
+                ValidationSeverity.Warning,
+                relPath,
+                null,
+                "attributes.inPieProperties.texture must be a plain string path, not a JSON object (e.g. {\"base\": ...}).",
+                "Replace with a string such as \"domain:block/food/pie/filling{bakeLevel}\" (where {bakeLevel} expands to 1..4)."));
+        }
+    }
+
+    internal static void CheckUnrewrittenCloneTargets(
+        string relPath,
+        JToken root,
+        string? assetDomain,
+        List<ValidationDiagnostic> diagnostics)
+    {
+        if (root is not JObject obj) return;
+        var code = obj.Value<string>("code");
+        if (string.IsNullOrWhiteSpace(code)) return;
+
+        var m = CloneCodeRegex.Match(code);
+        if (!m.Success) return;
+
+        var expectedBase = BuildCloneBaseCandidate(m.Groups["kind"].Value, m.Groups["rest"].Value);
+        if (obj["attributes"] is not JObject attrs) return;
+
+        CheckStaticCloneTarget(relPath, assetDomain, expectedBase,
+            "waterTightContainerProps.whenSpilled.stack.code",
+            attrs["waterTightContainerProps"]?["whenSpilled"]?["stack"]?.Value<string>("code"),
+            diagnostics);
+        CheckStaticCloneTarget(relPath, assetDomain, expectedBase,
+            "juiceableProperties.pressedStack.code",
+            attrs["juiceableProperties"]?["pressedStack"]?.Value<string>("code"),
+            diagnostics);
+        CheckStaticCloneTarget(relPath, assetDomain, expectedBase,
+            "juiceableProperties.liquidStack.code",
+            attrs["juiceableProperties"]?["liquidStack"]?.Value<string>("code"),
+            diagnostics);
+    }
+
+    private static string BuildCloneBaseCandidate(string kind, string rest)
+    {
+        var dunderIdx = rest.IndexOf("__", StringComparison.Ordinal);
+        return dunderIdx > 0
+            ? $"{rest[..dunderIdx]}:{rest[(dunderIdx + 2)..]}"
+            : $"{kind}-{rest}";
+    }
+
+    private static void CheckStaticCloneTarget(
+        string relPath,
+        string? assetDomain,
+        string expectedBase,
+        string fieldPath,
+        string? targetCode,
+        List<ValidationDiagnostic> diagnostics)
+    {
+        if (string.IsNullOrWhiteSpace(targetCode)) return;
+        var normTarget = targetCode.Trim();
+        var isForeignBase = expectedBase.Contains(':') && string.Equals(normTarget, expectedBase, StringComparison.OrdinalIgnoreCase);
+        var isSameDomainBase = !expectedBase.Contains(':') &&
+            (string.Equals(normTarget, expectedBase, StringComparison.OrdinalIgnoreCase) ||
+             (assetDomain is not null && string.Equals(normTarget, $"{assetDomain}:{expectedBase}", StringComparison.OrdinalIgnoreCase)) ||
+             string.Equals(normTarget, $"game:{expectedBase}", StringComparison.OrdinalIgnoreCase));
+
+        if (!isForeignBase && !isSameDomainBase) return;
+
+        diagnostics.Add(new ValidationDiagnostic(
+            "CLONE-TARGET-STATIC",
+            ValidationSeverity.Warning,
+            relPath,
+            null,
+            $"Cloned variant field '{fieldPath}' still points to base code '{normTarget}'.",
+            "Rewrite it to the clone's own code or verify with vs_audit_clone_parity at client runtime."));
     }
 
     private static bool IsWildcardCheckedCategory(string normPath) =>
@@ -918,6 +1008,7 @@ public sealed partial class ModValidatorService(
             RedirectStandardError = true,
             UseShellExecute = false
         };
+        psi.Environment["VINTAGE_STORY"] = gamePath;
 
         using var proc = Process.Start(psi);
         if (proc is null)
@@ -1122,6 +1213,41 @@ public sealed partial class ModValidatorService(
         {
             CheckTabNameKey(enLangPath, enEntry.Content, modId, diagnostics);
         }
+
+        if (contentEntries.Any(e => e.Content.Contains("\"inPieProperties\"", StringComparison.OrdinalIgnoreCase) ||
+                                    e.Content.Contains("inPieProperties:", StringComparison.OrdinalIgnoreCase)))
+        {
+            CheckPieLangKeys(jsonEntries, diagnostics);
+        }
+    }
+
+    private static void CheckPieLangKeys(
+        List<(string RelPath, string Content)> jsonEntries,
+        List<ValidationDiagnostic> diagnostics)
+    {
+        const string gameLangPath = "assets/game/lang/en.json";
+        var gameLangEntry = jsonEntries.FirstOrDefault(e =>
+            e.RelPath.Replace('\\', '/').Equals(gameLangPath, StringComparison.OrdinalIgnoreCase));
+        if (gameLangEntry.Content is not null)
+        {
+            try
+            {
+                if (RelaxedJsonParser.Parse(gameLangEntry.Content) is JObject langObj &&
+                    langObj.Properties().Any(p => p.Name.StartsWith("pie-single-", StringComparison.OrdinalIgnoreCase)))
+                {
+                    return;
+                }
+            }
+            catch { return; }
+        }
+
+        diagnostics.Add(new ValidationDiagnostic(
+            "LANG-PIE-MISSING",
+            ValidationSeverity.Warning,
+            gameLangPath,
+            null,
+            "Mod defines 'inPieProperties' but has no 'pie-single-*' keys in 'assets/game/lang/en.json'.",
+            "Add 'pie-single-<modid>:<item>-<state>' entries to 'assets/game/lang/en.json' (Vintage Story resolves pie filling names under the 'game' domain)."));
     }
 
     private static bool IsContentCategory(string normPath) =>

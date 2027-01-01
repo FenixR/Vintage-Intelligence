@@ -36,6 +36,7 @@ bin/
 obj/
 publish/
 dist/
+releases/
 *.suo
 *.user
 .vs/
@@ -59,7 +60,7 @@ graphify-out/
 sandbox/
 scratch/
 cache/
-References/
+/References/
 Reports/
 temp/
 logs/

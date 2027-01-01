@@ -820,4 +820,199 @@ public sealed class ModValidatorTests : IDisposable
         Assert.DoesNotContain(diagnostics, d => d.RuleId == "CSHARP-BUILD-FAILED");
         Assert.True(File.Exists(Path.Combine(copyDir, "OutDirSepMod.dll")));
     }
+
+    [Fact]
+    public void TryBuildCsproj_SetsVintageStoryEnvVar_EvenWhenUnsetInCaller()
+    {
+        var modDir = Path.Combine(_tempRoot, "vs_env_mod");
+        var outDir = Path.Combine(_tempRoot, "vs_env_out");
+        var fakeGameDir = Path.Combine(_tempRoot, "vs_env_game");
+        Directory.CreateDirectory(modDir);
+        Directory.CreateDirectory(outDir);
+        Directory.CreateDirectory(fakeGameDir);
+
+        var markerPath = Path.Combine(fakeGameDir, "env_check.txt");
+        var csprojPath = Path.Combine(modDir, "VsEnvMod.csproj");
+        File.WriteAllText(csprojPath, $$"""
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <TargetFramework>net10.0</TargetFramework>
+              </PropertyGroup>
+              <Target Name="VerifyEnv" BeforeTargets="Build">
+                <Error Condition="'$(VINTAGE_STORY)' == ''" Text="VINTAGE_STORY env var was empty" />
+                <WriteLinesToFile File="{{markerPath}}" Lines="$(VINTAGE_STORY)" Overwrite="true" />
+              </Target>
+            </Project>
+            """);
+        File.WriteAllText(Path.Combine(modDir, "Dummy.cs"), "public sealed class VsEnvDummy {}");
+
+        var prevEnv = Environment.GetEnvironmentVariable("VINTAGE_STORY");
+        try
+        {
+            Environment.SetEnvironmentVariable("VINTAGE_STORY", null);
+            var dlls = new List<(string DisplayPath, string DiskPath, bool IsTemp)>();
+            var diagnostics = new List<ValidationDiagnostic>();
+
+            ModValidatorService.TryBuildCsproj(csprojPath, fakeGameDir, outDir, modDir, dlls, diagnostics);
+
+            Assert.DoesNotContain(diagnostics, d => d.RuleId == "CSHARP-BUILD-FAILED");
+            Assert.True(File.Exists(markerPath));
+            Assert.Equal(fakeGameDir, File.ReadAllText(markerPath).Trim());
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("VINTAGE_STORY", prevEnv);
+        }
+    }
+
+    [Fact]
+    public void CheckUnrewrittenCloneTargets_FlagsBaseTargets_AndAllowsRewrittenOrNormal()
+    {
+        var diagnostics = new List<ValidationDiagnostic>();
+
+        // 1. Foreign-domain compat clone with unrewritten whenSpilled -> WARN
+        var foreignJson = Newtonsoft.Json.Linq.JObject.Parse("""
+            {
+              "code": "prod-wild-dar__oil",
+              "attributes": {
+                "waterTightContainerProps": {
+                  "whenSpilled": { "stack": { "code": "dar:oil" } }
+                }
+              }
+            }
+            """);
+        ModValidatorService.CheckUnrewrittenCloneTargets("assets/mymod/itemtypes/oil.json", foreignJson, "mymod", diagnostics);
+        Assert.Single(diagnostics, d => d.RuleId == "CLONE-TARGET-STATIC" && d.Message.Contains("whenSpilled.stack.code"));
+
+        // 2. Same-domain clone with unrewritten juiceableProperties -> WARN x2
+        diagnostics.Clear();
+        var sameJson = Newtonsoft.Json.Linq.JObject.Parse("""
+            {
+              "code": "prod-superb-berry",
+              "attributes": {
+                "juiceableProperties": {
+                  "pressedStack": { "code": "game:prod-berry" },
+                  "liquidStack": { "code": "mymod:prod-berry" }
+                }
+              }
+            }
+            """);
+        ModValidatorService.CheckUnrewrittenCloneTargets("assets/mymod/itemtypes/berry.json", sameJson, "mymod", diagnostics);
+        Assert.Equal(2, diagnostics.Count(d => d.RuleId == "CLONE-TARGET-STATIC"));
+
+        // 3. Properly rewritten target + non-clone item -> ZERO warnings
+        diagnostics.Clear();
+        var cleanJson = Newtonsoft.Json.Linq.JObject.Parse("""
+            {
+              "code": "prod-wild-dar__oil",
+              "attributes": {
+                "waterTightContainerProps": {
+                  "whenSpilled": { "stack": { "code": "mymod:prod-wild-dar__oil" } }
+                }
+              }
+            }
+            """);
+        var normalJson = Newtonsoft.Json.Linq.JObject.Parse("""
+            {
+              "code": "oil",
+              "attributes": {
+                "waterTightContainerProps": {
+                  "whenSpilled": { "stack": { "code": "dar:oil" } }
+                }
+              }
+            }
+            """);
+        var wrongForeignJson = Newtonsoft.Json.Linq.JObject.Parse("""
+            {
+              "code": "prod-wild-dar__oil",
+              "attributes": {
+                "waterTightContainerProps": {
+                  "whenSpilled": { "stack": { "code": "dar:other" } }
+                }
+              }
+            }
+            """);
+        var dunderStartJson = Newtonsoft.Json.Linq.JObject.Parse("""
+            {
+              "code": "prod-wild-__oil",
+              "attributes": {
+                "waterTightContainerProps": {
+                  "whenSpilled": { "stack": { "code": ":oil" } }
+                }
+              }
+            }
+            """);
+        var singleCharDomainJson = Newtonsoft.Json.Linq.JObject.Parse("""
+            {
+              "code": "prod-wild-a__oil",
+              "attributes": {
+                "waterTightContainerProps": {
+                  "whenSpilled": { "stack": { "code": "a:oil" } }
+                }
+              }
+            }
+            """);
+        var foreignSameDomainJson = Newtonsoft.Json.Linq.JObject.Parse("""
+            {
+              "code": "prod-wild-berry",
+              "attributes": {
+                "waterTightContainerProps": {
+                  "whenSpilled": { "stack": { "code": "other:prod-berry" } }
+                }
+              }
+            }
+            """);
+        ModValidatorService.CheckUnrewrittenCloneTargets("assets/mymod/itemtypes/clean.json", cleanJson, "mymod", diagnostics);
+        ModValidatorService.CheckUnrewrittenCloneTargets("assets/mymod/itemtypes/normal.json", normalJson, "mymod", diagnostics);
+        ModValidatorService.CheckUnrewrittenCloneTargets("assets/mymod/itemtypes/wrong_foreign.json", wrongForeignJson, "mymod", diagnostics);
+        ModValidatorService.CheckUnrewrittenCloneTargets("assets/mymod/itemtypes/dunder_start.json", dunderStartJson, "mymod", diagnostics);
+        ModValidatorService.CheckUnrewrittenCloneTargets("assets/mymod/itemtypes/foreign_same.json", foreignSameDomainJson, "mymod", diagnostics);
+        Assert.Empty(diagnostics);
+
+        ModValidatorService.CheckUnrewrittenCloneTargets("assets/mymod/itemtypes/single_char.json", singleCharDomainJson, "mymod", diagnostics);
+        Assert.Single(diagnostics, d => d.RuleId == "CLONE-TARGET-STATIC");
+    }
+
+    [Fact]
+    public void CheckInPieProperties_AndPieLangKeys_FlagsObjectTextureAndMissingGameLang()
+    {
+        var diags = new List<ValidationDiagnostic>();
+        var objTex = Newtonsoft.Json.Linq.JObject.Parse("""
+            {
+              "code": "jam-berry",
+              "attributes": {
+                "inPieProperties": {
+                  "texture": { "base": "mymod:block/food/pie/jam{bakeLevel}" }
+                }
+              }
+            }
+            """);
+        var strTex = Newtonsoft.Json.Linq.JObject.Parse("""
+            {
+              "code": "jam-apple",
+              "attributes": {
+                "inPieProperties": {
+                  "texture": "mymod:block/food/pie/jam{bakeLevel}"
+                }
+              }
+            }
+            """);
+        ModValidatorService.CheckInPieProperties("assets/mymod/itemtypes/jam.json", objTex, diags);
+        ModValidatorService.CheckInPieProperties("assets/mymod/itemtypes/apple.json", strTex, diags);
+        Assert.Single(diags, d => d.RuleId == "PIE-TEXTURE-OBJECT" && d.Severity == ValidationSeverity.Warning);
+
+        var modDir = Path.Combine(_tempRoot, "piemod");
+        Directory.CreateDirectory(Path.Combine(modDir, "assets", "piemod", "lang"));
+        Directory.CreateDirectory(Path.Combine(modDir, "assets", "piemod", "itemtypes"));
+        File.WriteAllText(Path.Combine(modDir, "modinfo.json"), """{ "type": "Content", "modid": "piemod", "name": "Pie Mod", "version": "1.0.0" }""");
+        File.WriteAllText(Path.Combine(modDir, "assets", "piemod", "lang", "en.json"), """{ "item-jam": "Jam" }""");
+        File.WriteAllText(Path.Combine(modDir, "assets", "piemod", "itemtypes", "jam.json"), """{ "code": "jam", "attributes": { "inPieProperties": { "texture": "piemod:block/food/pie/jam{bakeLevel}" } } }""");
+        var missingPieLangReport = _validator.ValidateMod(modDir, buildCode: false);
+        Assert.Contains(missingPieLangReport.Diagnostics, d => d.RuleId == "LANG-PIE-MISSING" && d.Severity == ValidationSeverity.Warning);
+
+        Directory.CreateDirectory(Path.Combine(modDir, "assets", "game", "lang"));
+        File.WriteAllText(Path.Combine(modDir, "assets", "game", "lang", "en.json"), """{ "pie-single-piemod:jam-raw": "Raw jam pie" }""");
+        var cleanReport = _validator.ValidateMod(modDir, buildCode: false);
+        Assert.DoesNotContain(cleanReport.Diagnostics, d => d.RuleId == "LANG-PIE-MISSING");
+    }
 }

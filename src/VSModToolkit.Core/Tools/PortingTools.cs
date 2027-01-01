@@ -9,16 +9,16 @@ namespace VSModToolkit.Core.Tools;
 [McpServerToolType]
 public sealed class PortingTools(VersionDiffService diffService)
 {
-    [McpServerTool(Name = "vs_diff_versions", Title = "Diff Vintage Story Versions & Audit Mod Porting (1.22.7 <-> 1.23.0)")]
+    [McpServerTool(Name = "vs_diff_versions", Title = "Diff Vintage Story Versions & Audit Mod Porting (1.22.8 <-> 1.23.0)")]
     [Description(
         "Diff C# public/protected API signatures (including [Obsolete] & ref BinarySpanReader changes) and vanilla relaxed-JSON asset paths/schemas " +
-        "between two registered Vintage Story installs, and/or audit a mod folder or .zip against built-in 1.22.7 <-> 1.23.0 migration rules (BR-09) " +
+        "between two registered Vintage Story installs, and/or audit a mod folder or .zip against built-in 1.22.8 <-> 1.23.0 migration rules (BR-09) " +
         "plus live target-install binary MemberRef/TypeRef and JsonPatch target verification.")]
     public string DiffVersions(
-        [Description("Source Vintage Story version or alias (e.g. '1.22.7', 'v121'). Defaults to '1.22.7' for mod audits or the next-older registered install.")] string? fromVersion = null,
-        [Description("Target Vintage Story version or alias (e.g. 'pre123', '1.23.0-pre.3'). Defaults to the default registered install.")] string? toVersion = null,
-        [Description("Optional path to an unpacked mod directory or packaged .zip archive to run 1.22.7 <-> 1.23.0 porting & target-compatibility audit.")] string? modPath = null,
-        [Description("Diff scope: 'all' (default), 'api' (C# assemblies only), 'assets' (vanilla assets only), or 'rules' (built-in 1.22.7 <-> 1.23.0 guide).")] string scope = "all",
+        [Description("Source Vintage Story version or alias (e.g. '1.22.8', 'v121'). Defaults to '1.22.8' for mod audits or the next-older registered install.")] string? fromVersion = null,
+        [Description("Target Vintage Story version or alias (e.g. 'rc123', '1.23.0-rc.1'). Defaults to the default registered install.")] string? toVersion = null,
+        [Description("Optional path to an unpacked mod directory or packaged .zip archive to run 1.22.8 <-> 1.23.0 porting & target-compatibility audit.")] string? modPath = null,
+        [Description("Diff scope: 'all' (default), 'api' (C# assemblies only), 'assets' (vanilla assets only), or 'rules' (built-in 1.22.8 <-> 1.23.0 guide).")] string scope = "all",
         [Description("Optional substring filter applied to type names, member signatures, asset paths, or schema change summaries.")] string? query = null,
         [Description("Optional core assembly filter for API diff (e.g. 'VintagestoryAPI', 'VSSurvivalMod', 'VSEssentials').")] string? assemblyName = null,
         [Description("Optional asset domain filter for vanilla asset diff (e.g. 'game', 'survival', 'creative').")] string? domain = null,
@@ -146,7 +146,7 @@ public sealed class PortingTools(VersionDiffService diffService)
     {
         if (report.BuiltInMigrationRules.Count == 0) return;
         sb.AppendLine();
-        sb.AppendLine("### Built-In 1.22.7 <-> 1.23.0 Migration Rules");
+        sb.AppendLine("### Built-In 1.22.8 <-> 1.23.0 Migration Rules");
         sb.AppendLine("| Rule | Title | Summary | Remediation |");
         sb.AppendLine("| :--- | :--- | :--- | :--- |");
         foreach (var r in report.BuiltInMigrationRules)
